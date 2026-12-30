@@ -9,15 +9,16 @@
     The portal asks for an app, the shell puts the question to the user, and the compositor gives out what was chosen as
     sources for ext_image_copy_capture_v1. The portal has no other way to a picture of a display or a window. The
     compositor keeps the list of what is shared and ends it: when the user presses stop, all pictures end before the portal
-    is told, so one that hangs shows nothing more. Only a cast can be followed, and that is in the bar. Every other purpose
-    gives one picture.
+    is told, so one that hangs shows nothing more. Only a cast can be followed, and that is in the bar. So are the two that
+    are about the user's hands: control, with which an app moves the pointer and types, and capture, with which it gets what
+    the user does at the edge of a display. Every other purpose gives one picture.
 
     Access. The global is there for the portal, by its file and its unit, and no other client sees it.
 
     Races. What is said about a share that is over is ignored.
   </description>
 
-  <interface name="dwerg_share_manager_v1" version="1">
+  <interface name="dwerg_share_manager_v1" version="2">
     <description summary="makes shares, and says which apps have windows"/>
 
     <request name="destroy" type="destructor">
@@ -52,14 +53,14 @@
     </event>
   </interface>
 
-  <interface name="dwerg_share_v1" version="1">
+  <interface name="dwerg_share_v1" version="2">
     <description summary="something of the session that an app is shown">
       Set up, then asked for once. The answer is granted, after display and window for each thing chosen, or refused.
       From granted on it lasts until the object is destroyed, its connection ends, or ended.
 
       A cast that is restored is granted while the session is locked too. No picture of it goes out before the unlock.
 
-      For any purpose but cast there is one picture of each source. Its sessions stop once one of them has given it, and a
+      For area, picture and colour there is one picture of each source. Its sessions stop once one of them has given it, and a
       new one is stopped at once. After a frame that failed another can be asked for. The pictures go into shared memory
       only, and ended comes ten seconds after granted.
     </description>
@@ -70,6 +71,16 @@
              summary="one picture of all displays. Not a question: the frontend of the portal has asked the user already"/>
       <entry name="area" value="2" summary="one picture of a display or of a piece of it, which the user marks"/>
       <entry name="colour" value="3" summary="the colour of one pixel, which the user presses"/>
+      <entry name="control" value="4" since="2"
+             summary="the app does what hands do, with the devices that were set. With kinds it is a cast as well"/>
+      <entry name="capture" value="5" since="2"
+             summary="the app gets what the user does with the devices that were set, once the pointer is pushed over a barrier"/>
+    </enum>
+
+    <enum name="device" bitfield="true" since="2">
+      <entry name="keyboard" value="1"/>
+      <entry name="pointer" value="2"/>
+      <entry name="touch" value="4"/>
     </enum>
 
     <enum name="kind" bitfield="true">
@@ -152,6 +163,35 @@
       <arg name="index" type="uint"/>
     </request>
 
+    <request name="set_devices" since="2">
+      <description summary="what the app wants to use or to hear of">
+        For control and capture, of which one without a device is refused.
+      </description>
+      <arg name="devices" type="uint" enum="device"/>
+    </request>
+
+    <request name="restore_devices" since="2">
+      <description summary="the devices that the user has allowed this app before">
+        For control and capture. It is granted without a question when these are at least the ones that are set, and all displays and
+        windows that are named to be restored are there. One with kinds needs at least one of those.
+      </description>
+      <arg name="devices" type="uint" enum="device"/>
+    </request>
+
+    <request name="get_control" since="2">
+      <description summary="the way in for what the app does">
+        Before ask, so that its zones come before granted.
+      </description>
+      <arg name="id" type="new_id" interface="dwerg_control_v1"/>
+    </request>
+
+    <request name="get_capture" since="2">
+      <description summary="the way out for what the user does">
+        Before ask, for the same reason.
+      </description>
+      <arg name="id" type="new_id" interface="dwerg_capture_v1"/>
+    </request>
+
     <event name="display">
       <description summary="a display is part of it"/>
       <arg name="index" type="uint" summary="counts what was chosen, from 0"/>
@@ -211,6 +251,230 @@
       <description summary="it is over">
         The user has ended it, all of it is gone, or the time for its pictures is over. Its sessions have stopped before.
       </description>
+    </event>
+  </interface>
+
+  <interface name="dwerg_control_v1" version="2">
+    <description summary="what an app does in place of the user's hands">
+      All of it goes the way of a real device, shortcuts of the desktop and hotkeys included. Nothing happens before the share
+      is granted or after it is over, with a device that was not set, while the session is locked, in a window that is hidden
+      from casts, or in what the desktop itself asks the user. What is down when the share ends is let go.
+
+      A place is in logical pixels from the upper left corner of the display or window with this index in the share, or of
+      the desktop when the index is -1.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="let go of what is down"/>
+    </request>
+
+    <request name="move_by">
+      <description summary="the pointer goes this far"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+
+    <request name="move_to">
+      <description summary="the pointer goes to a place"/>
+      <arg name="index" type="int"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+
+    <request name="button">
+      <description summary="a button goes down or up"/>
+      <arg name="button" type="uint" summary="from linux/input-event-codes.h"/>
+      <arg name="pressed" type="uint"/>
+    </request>
+
+    <request name="scroll">
+      <description summary="fingers scroll this far, to the right and down"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+
+    <request name="scroll_stop">
+      <description summary="the fingers have stopped"/>
+    </request>
+
+    <request name="turn">
+      <description summary="a wheel turns, to the right and down"/>
+      <arg name="x" type="int" summary="120ths of a click"/>
+      <arg name="y" type="int"/>
+    </request>
+
+    <request name="key">
+      <description summary="a key goes down or up"/>
+      <arg name="key" type="uint" summary="from linux/input-event-codes.h"/>
+      <arg name="pressed" type="uint"/>
+    </request>
+
+    <request name="symbol">
+      <description summary="the key with this symbol goes down or up">
+        On the layout in use, with Shift where the symbol needs it. One that no key of that layout has is typed as it is.
+      </description>
+      <arg name="symbol" type="uint" summary="a keysym of xkbcommon"/>
+      <arg name="pressed" type="uint"/>
+    </request>
+
+    <request name="touch_down">
+      <description summary="a finger touches a place"/>
+      <arg name="finger" type="uint" summary="less than 32"/>
+      <arg name="index" type="int"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+
+    <request name="touch_move">
+      <description summary="and goes on to another"/>
+      <arg name="finger" type="uint"/>
+      <arg name="index" type="int"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+
+    <request name="touch_up">
+      <description summary="and leaves"/>
+      <arg name="finger" type="uint"/>
+    </request>
+
+    <event name="zone">
+      <description summary="where a display is on the desktop">
+        One for each, before granted.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+  </interface>
+
+  <interface name="dwerg_capture_v1" version="2">
+    <description summary="what the user does, for an app that has it after a barrier">
+      For a program that hands mouse and keyboard on to another computer. It says at which edges of the displays the pointer
+      leaves them. Once it is pushed over one while the capture is enabled, what the hands do with the devices of the share goes to
+      the app and to nothing else, and the desktop keeps a device that is not among them, until the app releases it. The user gets out with the shortcuts "stop-input-capture" and "restore-shortcuts",
+      which no app hears of, and with the stop in the bar.
+
+      What went down before stays the desktop's until it is let go. What is down at the end is let go for the app first.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="release and end it"/>
+    </request>
+
+    <request name="clear_barriers">
+      <description summary="take all barriers away, and disable it"/>
+    </request>
+
+    <request name="add_barrier">
+      <description summary="a line at the edge of a display that the pointer can be pushed over">
+        Level or upright, from its first to its last pixel. One on the right or lower edge has the number that comes after
+        the last pixel. Ignored where the pointer could go on to another display.
+      </description>
+      <arg name="barrier" type="uint" summary="the number that captured has"/>
+      <arg name="x1" type="int"/>
+      <arg name="y1" type="int"/>
+      <arg name="x2" type="int"/>
+      <arg name="y2" type="int"/>
+    </request>
+
+    <request name="enable">
+      <description summary="the barriers work from now on"/>
+    </request>
+
+    <request name="disable">
+      <description summary="they do not, and what is captured is released"/>
+    </request>
+
+    <request name="release">
+      <description summary="the desktop has the hands again"/>
+      <arg name="activation" type="uint" summary="ignored when it is not the one that captured had"/>
+    </request>
+
+    <request name="release_at">
+      <description summary="the same, with the pointer at this place or the next one to it on a display"/>
+      <arg name="activation" type="uint"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+
+    <event name="zone">
+      <description summary="where a display is on the desktop"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="zones">
+      <description summary="the end of a list of zones, which replaces the one before">
+        Before granted, and whenever the displays change. The barriers are gone then and it is disabled.
+      </description>
+      <arg name="set" type="uint" summary="another number each time"/>
+    </event>
+
+    <event name="captured">
+      <description summary="the pointer was pushed over a barrier"/>
+      <arg name="activation" type="uint" summary="more than the one before"/>
+      <arg name="barrier" type="uint"/>
+      <arg name="x" type="fixed" summary="where the pointer would be, which is on no display"/>
+      <arg name="y" type="fixed"/>
+    </event>
+
+    <event name="released">
+      <description summary="it is over, whoever ended it"/>
+      <arg name="activation" type="uint"/>
+      <arg name="x" type="fixed" summary="where the pointer is"/>
+      <arg name="y" type="fixed"/>
+    </event>
+
+    <event name="disabled">
+      <description summary="the user or a change of the displays has disabled it"/>
+    </event>
+
+    <event name="move">
+      <description summary="the pointer went this far"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </event>
+
+    <event name="button">
+      <description summary="as in dwerg_control_v1"/>
+      <arg name="button" type="uint"/>
+      <arg name="pressed" type="uint"/>
+    </event>
+
+    <event name="scroll">
+      <description summary="as in dwerg_control_v1"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </event>
+
+    <event name="scroll_stop">
+      <description summary="as in dwerg_control_v1"/>
+    </event>
+
+    <event name="turn">
+      <description summary="as in dwerg_control_v1"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+    </event>
+
+    <event name="key">
+      <description summary="as in dwerg_control_v1"/>
+      <arg name="key" type="uint"/>
+      <arg name="pressed" type="uint"/>
+    </event>
+
+    <event name="modifiers">
+      <description summary="what is held, as in wl_keyboard">
+        After captured, and after a key that changes it.
+      </description>
+      <arg name="depressed" type="uint"/>
+      <arg name="latched" type="uint"/>
+      <arg name="locked" type="uint"/>
+      <arg name="group" type="uint"/>
     </event>
   </interface>
 </protocol>

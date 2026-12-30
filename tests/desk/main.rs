@@ -12,6 +12,7 @@
 //! | `idle`, `lock` | 2K |
 //! | `cast`, `sharing` | 3B |
 //! | `emoji` | 2I |
+//! | `housekeeping` | 4F |
 //! | `clipboard_history` | 4C |
 //! | `frame_ring` | 2A |
 //! | `game_panel` | 3M |
@@ -24,6 +25,7 @@
 //! | `displays` | 2T |
 //! | `drag` | 2Q |
 //! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
+//! | `plugins` | 4B |
 //! | `preview` | 3L |
 //! | `private` | 3N |
 //! | `protocols` | 2D |
@@ -66,6 +68,7 @@ mod game_panel;
 mod guests;
 mod hanging;
 mod headphones;
+mod housekeeping;
 mod idle;
 mod input;
 mod latch;
@@ -78,6 +81,7 @@ mod osd;
 mod overview;
 mod panel;
 mod plugin_layout;
+mod plugins;
 mod preview;
 mod previews;
 mod private;

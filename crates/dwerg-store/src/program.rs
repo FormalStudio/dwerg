@@ -152,9 +152,24 @@ fn pieces(mut from: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<Vec
     told
 }
 
-/// Runs one that only has to answer, and returns what it says. A cancel ends it with all that it started, and so does the end
-/// of `patience`.
-pub fn answer(job: Option<&Job>, name: &str, mut command: Command, patience: Duration) -> Result<String, Error> {
+/// What one that ended has said, all of it.
+pub struct Answer {
+    /// What it ended with, if no signal ended it.
+    pub code: Option<i32>,
+    /// What it answered.
+    pub stdout: String,
+    /// What it said beside that.
+    pub stderr: String,
+}
+
+/// Runs one that only has to answer, and returns what it says.
+pub fn answer(job: Option<&Job>, name: &str, command: Command, patience: Duration) -> Result<String, Error> {
+    let said = hear(job, name, command, patience)?;
+    if said.code == Some(0) { Ok(said.stdout) } else { Err(Error::failed(name, tail(&said.stderr))) }
+}
+
+/// The same, also when it fails. A cancel ends it with all that it started, and so does the end of `patience`.
+pub fn hear(job: Option<&Job>, name: &str, mut command: Command, patience: Duration) -> Result<Answer, Error> {
     let failed = |error: io::Error| Error::failed(name, error);
     let until = Instant::now() + patience;
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
@@ -172,8 +187,10 @@ pub fn answer(job: Option<&Job>, name: &str, mut command: Command, patience: Dur
     }
     job.map_or(Ok(()), Job::check)?;
     match (said, status) {
-        (Ok((stdout, _)), Some(status)) if status.success() => Ok(String::from_utf8_lossy(&stdout).into_owned()),
-        (Ok((_, stderr)), Some(_)) => Err(Error::failed(name, tail(&String::from_utf8_lossy(&stderr)))),
+        (Ok((stdout, stderr)), Some(status)) => {
+            let text = |said: Vec<u8>| String::from_utf8_lossy(&said).into_owned();
+            Ok(Answer { code: status.code(), stdout: text(stdout), stderr: text(stderr) })
+        }
         _ => Err(Error::TimedOut(name.into())),
     }
 }

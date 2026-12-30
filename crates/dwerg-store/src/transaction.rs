@@ -125,6 +125,9 @@ pub struct BuiltItem {
     /// For how many files of the directory `path` it stands, if it is not a single one.
     #[serde(default)]
     pub files: Option<u64>,
+    /// Whether what is in it was among the files of [`Question::Build`]. Where it goes to was not.
+    #[serde(default)]
+    pub shown: bool,
 }
 
 /// What builds a package of the AUR.
@@ -166,8 +169,8 @@ impl BuiltPackage {
     pub(crate) fn of(unseen: &Unseen) -> Self {
         let Unseen { package, version, file, hash, items } = unseen;
         let item = |it: &fspec_gate::Item| {
-            let fspec_gate::Item { path, why, mode, owner, size, sha256, link, text, files, shown: _ } = it.clone();
-            BuiltItem { path, why, mode, owner, size, sha256, link, text, files }
+            let fspec_gate::Item { path, why, mode, owner, size, sha256, link, text, files, shown } = it.clone();
+            BuiltItem { path, why, mode, owner, size, sha256, link, text, files, shown }
         };
         let (package, version) = (package.clone(), version.clone());
         Self { package, version, file: file.clone(), hash: hash.clone(), items: items.iter().map(item).collect() }
@@ -187,6 +190,7 @@ impl BuiltPackage {
             link: it.link.as_ref().map(line),
             text: it.text.as_ref().map(|text| spelled(text, &['\n', '\t'])),
             files: it.files,
+            shown: it.shown,
         };
         Self {
             package: line(&self.package),

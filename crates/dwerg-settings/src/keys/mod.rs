@@ -23,6 +23,22 @@ pub use devices::*;
 pub(crate) use gnome::{command, layouts};
 pub use localed::SystemKeyboard;
 
+/// The text of an XKB layout with one key, which has this symbol, named as XKB does. It includes nothing, so nothing is read
+/// from the disk for it. Xwayland refuses a layout without virtual modifiers or a compatibility map, and xkbcommon only
+/// writes the parts of that map that a key uses.
+pub fn layout_of_symbol(key: u32, symbol: &str) -> String {
+    /// XKB counts the keys of evdev from here.
+    const FIRST: u32 = 8;
+    let key = key + FIRST;
+    format!(
+        "xkb_keymap {{ xkb_keycodes {{ minimum = 8; maximum = 255; <K> = {key}; }}; \
+         xkb_types {{ virtual_modifiers NumLock; \
+         type \"ONE_LEVEL\" {{ modifiers = none; level_name[Level1] = \"Any\"; }}; }}; \
+         xkb_compat {{ virtual_modifiers NumLock; interpret {symbol} {{ repeat = False; }}; }}; \
+         xkb_symbols {{ key <K> {{ type = \"ONE_LEVEL\", [ {symbol} ] }}; }}; }};"
+    )
+}
+
 /// Something that a key, a gesture or a click can have the desktop do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[allow(missing_docs, reason = "each is what its row in the table of keys is called")]

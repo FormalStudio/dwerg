@@ -5,10 +5,15 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use crate::{Desktop, Displays, OutputId, WindowId, Workspace, WorkspaceId, laid::Laid};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::{
+    Desktop, Displays, OutputId, WindowId, Workspace, WorkspaceId,
+    laid::{Laid, Written},
+};
 
 /// What belongs somewhere else than where it is.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Homes {
     windows: BTreeMap<WindowId, Home>,
     /// Workspaces that are on another output than their own.
@@ -22,7 +27,7 @@ pub(crate) struct Homes {
 const MOST_ENDED: usize = 64;
 
 /// Where a window belongs.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Home {
     output: OutputId,
     workspace: WorkspaceId,
@@ -31,13 +36,29 @@ struct Home {
 }
 
 /// A workspace whose windows are on others now.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Ended {
     id: WorkspaceId,
     output: OutputId,
     /// Its place among those of the output.
     index: usize,
+    #[serde(serialize_with = "write", deserialize_with = "read")]
     laid: Arc<Laid>,
+}
+
+impl PartialEq for Ended {
+    fn eq(&self, other: &Self) -> bool {
+        let laid = |ended: &Self| Written::from(ended.laid.as_ref().clone());
+        (self.id, self.output, self.index) == (other.id, other.output, other.index) && laid(self) == laid(other)
+    }
+}
+
+fn write<S: Serializer>(laid: &Arc<Laid>, to: S) -> Result<S::Ok, S::Error> {
+    Written::from(laid.as_ref().clone()).serialize(to)
+}
+
+fn read<'de, D: Deserializer<'de>>(from: D) -> Result<Arc<Laid>, D::Error> {
+    Written::deserialize(from).map(|written| Arc::new(written.into()))
 }
 
 impl Homes {
@@ -49,6 +70,32 @@ impl Homes {
     /// The user put a window somewhere else among free windows.
     pub(crate) fn placed(&mut self, window: WindowId) {
         self.windows.entry(window).and_modify(|home| home.placed = true);
+    }
+
+    /// The outputs that something belongs to.
+    pub(crate) fn outputs(&self) -> impl Iterator<Item = OutputId> {
+        let windows = self.windows.values().map(|home| home.output);
+        let ended = self.ended.iter().map(|ended| ended.output);
+        windows.chain(self.workspaces.values().copied()).chain(ended).chain(self.shown.keys().copied())
+    }
+
+    /// Gives outputs other numbers.
+    pub(crate) fn renumber(&mut self, to: impl Fn(&mut OutputId)) {
+        self.windows.values_mut().for_each(|home| to(&mut home.output));
+        self.workspaces.values_mut().for_each(&to);
+        self.ended.iter_mut().for_each(|ended| to(&mut ended.output));
+        for (mut output, shown) in std::mem::take(&mut self.shown) {
+            to(&mut output);
+            self.shown.insert(output, shown);
+        }
+    }
+
+    /// Gives a window the home of another one.
+    pub(crate) fn rename(&mut self, from: WindowId, to: WindowId) {
+        if let Some(home) = self.windows.remove(&from) {
+            self.windows.insert(to, home);
+        }
+        self.ended.iter_mut().for_each(|ended| Arc::make_mut(&mut ended.laid).rename(from, to));
     }
 }
 

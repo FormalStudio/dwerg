@@ -112,6 +112,7 @@ impl Parcel {
         match &self.over {
             None => Verdict::Nothing,
             Some(Target { offer: None, hears: true, .. }) => Verdict::Nothing,
+            Some(Target { waits: true, .. }) => Verdict::Thinks,
             Some(Target { offer: None, hears: false, .. }) => Verdict::Refused,
             Some(Target { offer: Some(offer), .. }) if !offer.is_heard() => Verdict::Refused,
             Some(Target { offer: Some(offer), .. }) if !offer.is_answered() => Verdict::Thinks,
@@ -257,6 +258,18 @@ impl State {
             self.target_acts();
         }
         self.look_at_verdict();
+    }
+
+    /// Xwayland answers, so a window of it that something is over can be told of that.
+    pub(super) fn x11_target_hears(&mut self, source: &Arc<Dragged>, surface: &WlSurface) {
+        let is_over = self.parcel().is_some_and(|parcel| {
+            Arc::ptr_eq(&parcel.source, source) && parcel.over.as_ref().is_some_and(|over| over.surface == *surface)
+        });
+        if is_over {
+            self.with_target(|state, target| target.enter_x11(state, source.clone()));
+            self.target_acts();
+            self.look_at_verdict();
+        }
     }
 
     /// Whether an app still gets to hear of what is over it, and counts it.

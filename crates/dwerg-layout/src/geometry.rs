@@ -1,5 +1,7 @@
+use serde::{Deserialize, Serialize};
+
 /// A position in logical pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     /// To the right.
     pub x: f64,
@@ -8,7 +10,7 @@ pub struct Point {
 }
 
 /// A width and a height in logical pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
     /// Never negative.
     pub width: f64,
@@ -17,7 +19,7 @@ pub struct Size {
 }
 
 /// A rectangle in logical pixels, not snapped to anything.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
     /// Left edge.
     pub x: f64,
@@ -30,7 +32,7 @@ pub struct Rect {
 }
 
 /// Distances from the four edges of a rectangle, inwards.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Insets {
     /// From the upper edge.
     pub top: f64,

@@ -1,12 +1,18 @@
 //! Text for an X11 app, typed: each character is bound to a keycode that has no use, and that is pressed. The clipboard is
 //! not involved. Why in this order: `docs/research/smithay.md`, "Typing into X11 apps".
 
-use dwerg_protocol::server::dwerg_input_method_v1::Way;
+use std::collections::VecDeque;
+
+use dwerg_protocol::server::dwerg_input_method_v1::{DwergInputMethodV1, Way};
 use smithay::{
     input::keyboard::{Keysym, SerializedMods},
     reexports::{
         wayland_server::protocol::wl_surface::WlSurface,
-        x11rb::{connection::Connection as _, errors::ReplyError, protocol::xproto::ConnectionExt as _},
+        x11rb::{
+            connection::Connection as _,
+            errors::ConnectionError,
+            protocol::xproto::{ConnectionExt as _, GetKeyboardMappingReply},
+        },
     },
     utils::SERIAL_COUNTER,
 };
@@ -23,6 +29,18 @@ pub(super) struct Bound(Vec<Binding>);
 
 /// A keycode and the keysym that it was given.
 type Binding = (u8, u32);
+
+/// What popups have asked for since a text that is still on its way, which is the first. They hear of each in that order.
+#[derive(Default)]
+pub(super) struct Texts(VecDeque<(DwergInputMethodV1, Next)>);
+
+enum Next {
+    /// These characters go to the app that had the keyboard then.
+    Type(WlSurface, Vec<u32>),
+    Paste(WlSurface),
+    /// It is done, and only the answer waits for its turn.
+    Say(Way),
+}
 
 impl Bound {
     /// The keycode for each character, and which of them are still to be bound. None when there are too few without a use.
@@ -62,19 +80,16 @@ impl Bound {
 }
 
 impl Manager {
-    /// Binds each character to a keycode, and returns those. It holds for every key that Xwayland hears of from now on.
-    fn bind(&mut self, letters: &[u32]) -> Result<Option<Vec<u8>>, ReplyError> {
+    /// Binds each character to a keycode, and returns those. It holds for every key that Xwayland hears of once it has done
+    /// this.
+    fn bind(&mut self, letters: &[u32], map: &GetKeyboardMappingReply) -> Result<Option<Vec<u8>>, ConnectionError> {
         let connection = self.wm.connection();
-        // Xwayland reads the Wayland socket before it answers the request after this one, and a keymap that waits there
-        // would take the bindings away.
-        connection.get_input_focus()?.reply()?;
-        let (first, last) = (connection.setup().min_keycode, connection.setup().max_keycode);
-        let map = connection.get_keyboard_mapping(first, last.saturating_sub(first).saturating_add(1))?.reply()?;
+        let first = connection.setup().min_keycode;
         let means: Vec<_> = map.keysyms.chunks(map.keysyms_per_keycode.max(1).into()).map(<[u32]>::to_vec).collect();
         let Some((codes, new)) = self.bound.assign(letters, first, &means) else { return Ok(None) };
         for (code, sym) in new {
             // One alone is taken for a small letter that has a capital.
-            connection.change_keyboard_mapping(1, code, 2, &[sym, sym])?.check()?;
+            connection.change_keyboard_mapping(1, code, 2, &[sym, sym])?;
         }
         Ok(Some(codes))
     }
@@ -88,26 +103,102 @@ fn keysym(letter: char) -> u32 {
 }
 
 impl State {
-    /// Types text into an X11 app that has the keyboard.
-    pub(crate) fn type_into_x11(&mut self, focus: &WlSurface, text: &str) -> Way {
-        let letters: Vec<_> = text.chars().map(keysym).collect();
+    /// Types text into an X11 app that has the keyboard, and tells the popup when that is done.
+    pub(crate) fn type_into_x11(&mut self, focus: WlSurface, text: &str, popup: &DwergInputMethodV1) {
+        self.next_for_x11(popup, Next::Type(focus, text.chars().map(keysym).collect()));
+    }
+
+    /// Whether a text for an X11 app is still on its way, before which nothing else may come to it.
+    pub(crate) fn types_into_x11(&self) -> bool {
+        !self.x11.texts.0.is_empty()
+    }
+
+    /// Pastes the clipboard after that text, if the same app has the keyboard then.
+    pub(crate) fn paste_after_x11(&mut self, focus: WlSurface, popup: &DwergInputMethodV1) {
+        self.next_for_x11(popup, Next::Paste(focus));
+    }
+
+    /// Tells a popup what became of what it asked for, after all that it asked for before.
+    pub(crate) fn tell_way(&mut self, popup: &DwergInputMethodV1, way: Way) {
+        if self.types_into_x11() {
+            self.next_for_x11(popup, Next::Say(way));
+        } else {
+            popup.committed(way);
+        }
+    }
+
+    fn next_for_x11(&mut self, popup: &DwergInputMethodV1, next: Next) {
+        self.x11.texts.0.push_back((popup.clone(), next));
+        if self.x11.texts.0.len() == 1 {
+            self.type_next_into_x11();
+        }
+    }
+
+    fn type_next_into_x11(&mut self) {
+        while let Some((popup, next)) = self.x11.texts.0.front() {
+            let way = match next {
+                Next::Type(..) => return self.bind_for_x11(),
+                Next::Paste(focus) if self.keyboard_focus().as_ref() == Some(focus) => None,
+                Next::Paste(_) => Some(Way::NotDelivered),
+                Next::Say(way) => Some(*way),
+            };
+            let popup = popup.clone();
+            let way = way.unwrap_or_else(|| self.paste_clipboard());
+            popup.committed(way);
+            self.x11.texts.0.pop_front();
+        }
+    }
+
+    fn bind_for_x11(&mut self) {
         self.reads_by_seat();
         if let Err(error) = self.display.flush_clients() {
             tracing::debug!(%error, "Xwayland may not know the keymap yet");
         }
-        let bound = self.in_x11(|state| state.x11.manager().map(|manager| manager.bind(&letters)));
-        let codes = match bound.flatten() {
-            Some(Ok(Some(codes))) => codes,
-            Some(Ok(None)) => {
-                tracing::warn!("X11 has too few keys without a use for this text");
-                return Way::NotDelivered;
-            }
-            Some(Err(error)) => {
-                tracing::warn!(%error, "X11 has no key for this text");
-                return Way::NotDelivered;
-            }
-            None => return Way::NotDelivered,
+        // Xwayland reads the Wayland socket after it has answered this and before the next request, and a keymap that waits
+        // there would take the bindings away.
+        self.after_x11(|state| {
+            state.ask_x11(
+                |connection, _| {
+                    let (first, last) = (connection.setup().min_keycode, connection.setup().max_keycode);
+                    connection.get_keyboard_mapping(first, last.saturating_sub(first).saturating_add(1))
+                },
+                |state, map| {
+                    let codes = map.and_then(|map| state.bind_x11_keys(&map));
+                    // A key goes over another socket, on which it could come before its binding.
+                    state.after_x11(move |state| state.press_for_x11(codes));
+                },
+            );
+        });
+    }
+
+    /// The keycodes for the text whose turn it is.
+    fn bind_x11_keys(&mut self, map: &GetKeyboardMappingReply) -> Option<Vec<u8>> {
+        let Some((_, Next::Type(_, letters))) = self.x11.texts.0.front() else { return None };
+        let letters = letters.clone();
+        let bound = self.in_x11(|state| state.x11.manager().map(|manager| manager.bind(&letters, map)));
+        match bound.flatten()? {
+            Ok(Some(codes)) => return Some(codes),
+            Ok(None) => tracing::warn!("X11 has too few keys without a use for this text"),
+            Err(error) => tracing::warn!(%error, "X11 has no key for this text"),
+        }
+        None
+    }
+
+    fn press_for_x11(&mut self, codes: Option<Vec<u8>>) {
+        let Some((popup, next)) = self.x11.texts.0.pop_front() else { return };
+        let there = match &next {
+            Next::Type(focus, _) => self.x11.manager().is_some() && self.keyboard_focus().as_ref() == Some(focus),
+            Next::Paste(_) | Next::Say(_) => false,
         };
+        let way = match (next, codes.filter(|_| there)) {
+            (Next::Type(focus, _), Some(codes)) => self.press_keys(&focus, codes),
+            _ => Way::NotDelivered,
+        };
+        popup.committed(way);
+        self.type_next_into_x11();
+    }
+
+    fn press_keys(&mut self, focus: &WlSurface, codes: Vec<u8>) -> Way {
         let Some(keyboard) = self.seats.keyboard_handle() else { return Way::NotDelivered };
         let seats = keyboard.modifier_state().serialized;
         // Caps Lock would make capitals of the letters.
@@ -120,6 +211,8 @@ impl State {
         }
         // What the user holds is for the popup, and the app is told when that gives the keys back.
         self.tell_held(focus, SerializedMods { depressed: 0, ..seats });
+        // The popup can have given them back while Xwayland was asked.
+        self.may_have_given_back();
         Way::Typed
     }
 }

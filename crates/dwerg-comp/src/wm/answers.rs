@@ -189,8 +189,7 @@ impl State {
         if let Some(window) = self.xdg.x11_window(window) {
             // Its connection is Xwayland's affair, which is that of every other X11 app too. It goes first: once the process has
             // ended, another app can get the window's number.
-            let process = self.end_x11_client(window);
-            return end_process(process.as_ref());
+            return self.end_x11_client(window, |process| end_process(process.as_ref()));
         }
         let Some(client) = self.xdg.surface(window).and_then(Resource::client) else { return };
         end_process(client.get_data::<ClientState>().and_then(|data| data.process.as_ref()));

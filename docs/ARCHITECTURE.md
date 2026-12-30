@@ -132,9 +132,11 @@ list, borrow keys and type. So:
   [`dwerg-share-v1`](../protocol/dwerg-share-v1.xml) instead, which nobody else sees: it names the app, the shell asks the user, and the compositor gives out sources for what was chosen.
   The compositor keeps the list and ends a share itself, before the portal is told ([the rules](PROTOCOL.md#sharing-the-screen)).
   * The portal takes questions about casts and pictures only from the owner of `org.freedesktop.portal.Desktop`, since the question says which app it is for and what that was allowed before.
+  * It is told that the session is about to end by the shell, and that it ends or stays by the compositor. It knows them by the owner of `org.dwerg.Shell` and `org.gnome.SessionManager`, and since the bus gives a name to whoever asks first, by the process as well: the compositor's listens on the Wayland socket, and the shell's is a child of that. While somebody else has such a name nobody is let in by it: apps are not told then, and the session ends all the same.
+  * It takes an answer only from who it asked (`dwerg-calls`), and so does the shell where it asks who the portal is. `dbus-daemon` hands on a reply that nobody asked for, and zbus takes that for the answer: a program could have been the frontend, the compositor or the user's yes by it.
   * It draws nothing. What it asks for an app, such as which app opens a file or which keys it may have, goes to the shell as `org.dwerg.Asks`, which takes it only from the owner of the portal backend's name, and each dialog names the app. A share is never asked that way: the compositor asks for those itself.
   * Global shortcuts are the compositor's `xx-hotkey-v1`, and what holds off idle or sleep is in the same list as for apps without a sandbox, so neither has rules of its own.
-  * *What that does not stop:* a program outside of a sandbox can write into the store where the frontend keeps what was allowed, or take the frontend's name before it starts. It can write the user's settings too, which allow a program all pictures. The wall is for sandboxed apps, which reach neither.
+  * *What that does not stop:* a program outside of a sandbox can write into the store where the frontend keeps what was allowed, or take the frontend's name at any time, since that lets go of it for whoever asks. It can write the user's settings too, which allow a program all pictures. The wall is for sandboxed apps, which reach neither.
 * **The exception: a view of the game.** Discord's overlay finds the game through `zwlr_foreign_toplevel_manager_v1`. A program without the privilege is offered that global
   with the windows taken for [a game](#games) in it and no others. Of each it hears four things: the app id, whether it is in use, whether it is fullscreen, and which output it is on. That is all the overlay needs, by the strings in its client. Where a title belongs the app id is sent again, for a client that waits for one. Its requests do nothing.
   * *What it gives away:* any program of the user can tell that a game is in front, on which screen, and when that changes. That one runs at all, and which, the list of processes tells it already. The game's title is kept back, since a server's or a player's name can be in it, and so are its size and place, whether it is minimised, and every other window.
@@ -224,7 +226,7 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 | `dwerg-shell --login` | one, a process for each try at greetd | from the first key |
 | `dwerg-portal` | main, D-Bus, one that sleeps until `settings.toml` changes, one for each cast with PipeWire and a Wayland connection of its own, one for each session with shortcuts or captured input, and one for each app that uses `libei`. The compositor writes a cast's pictures straight into PipeWire's buffers, so nothing of PipeWire is in the compositor | from the first app that asks to the end of the session, since apps ask once and are told of changes after that |
 | `Xwayland` | its own | from the first X11 client to a while after the last |
-| `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while evaluating a panel label |
+| `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while evaluating a panel label, what a plugin asks the shell to fetch, its view or its reminders |
 
 **Why one compositor thread.** The spike's frame takes 0.27 ms of processor time on that thread, and `formalwm`'s
 takes 0.75 ms of GPU time idle and 1.46 ms while a window is dragged under quick settings, on the integrated Intel chip of the
@@ -268,7 +270,7 @@ What blocks the thread, and where it goes:
   `linux-drm-syncobj` timeline) and the previous picture stays. Nothing on this thread waits for a GPU.
 * A monitor's answer to a probe, and the kernel while it sets a mode: the `display` thread ([Displays that come and go](#displays-that-come-and-go)).
 * The kernel's modeset locks, which a mode being set can hold for seconds and which the flip of another display may need: the `flip` thread. Its picture waits there, the main thread does not.
-* Xwayland: Smithay's window manager asks it and waits for the answer on this thread. That is the one exception, and [X11](#x11) says what ends such a wait.
+* Xwayland: what Dwerg asks it is taken once an event says that the answer is there (`x11/asks.rs`), so nothing waits. Smithay's window manager waits for its own questions on this thread. That is the one exception, and [X11](#x11) says what ends such a wait.
 
 ## Crates
 
@@ -282,25 +284,26 @@ crates/
   dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, chrono, clap, ttfx, cosmic-text, libc, moxcms (ICC), image, input, theme, nd-icons, resvg, tempfile, xcursor
   dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, settings, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
   dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
+  dwerg-calls      calls whose answer comes from who was asked            serde, zbus
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     anim, ui, protocol, services, settings, setup, theme, nd-icons, image, resvg, serde, serde_json
   dwerg-setup-ui   region and keyboard pickers for Settings and setup     setup, nd, nd-adwaita
-  dwerg-services   audio, players, network, power, tray, notifications,   setup, settings (the proxy), store, ipp (CUPS), FormalShell's fs-* crates, zbus, aes, cbc, hkdf, num-bigint and sha2 (gcr's exchange), async-io, async-channel, base64, blocking, chrono, futures-lite, getrandom, image, openh264, pipewire, pure-rust-locales, re_mp4, serde_json, sha1_smol, shlex, ureq, url, zeroize
+  dwerg-services   audio, players, network, power, tray, notifications,   calls, setup, settings (the proxy), store, ipp (CUPS), FormalShell's fs-* crates, zbus, aes, cbc, hkdf, num-bigint and sha2 (gcr's exchange), async-io, async-channel, base64, blocking, calcard, chrono, futures-lite, getrandom, image, openh264, pipewire, pure-rust-locales, re_mp4, roxmltree, serde_json, sha1_smol, shlex, ureq, url, zeroize
   dwerg-settings   records, layers, the files, watched by both processes  theme, serde, shlex, toml, tempfile, rustix,
                                                                    libc
-  dwerg-theme      palettes from a picture or a theme, files for toolkits image, jxl-oxide, material-colors
+  dwerg-theme      palettes from a picture or a theme, files for toolkits image, jxl-oxide, material-colors, serde_json, tempfile
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
   dwerg-session    the systemd session, its end, restore, report, housekeeping   settings (which programs start with it), theme (what Qt has), async-channel, futures-lite, rustix, zbus, libc (terminal signals for live)
   dwerg-store      the app store without windows: sources, engines        settings, async-channel, blocking, flate2, fspec-gate (what a built package gives the rights of root), quick-xml, rustix, ruzstd, serde_json, sha2, tar, ureq, url
   dwerg-curtain    what outlives the change between login and session      libc, rustix, serde, serde_json, tempfile
-  dwerg-portal     the portal backend                                     protocol, settings, theme, async-channel, futures-lite, gbm, image, pipewire, reis, rustix, serde, serde_json, wayland-client, wayland-protocols, xkbcommon, zbus
+  dwerg-portal     the portal backend                                     calls, protocol, settings, theme, async-channel, futures-lite, gbm, image, pipewire, reis, rustix, serde, serde_json, wayland-client, wayland-protocols, xkbcommon, zbus
   dwerg-plugin-api local installation and manifests                     rustix, serde, toml
   dwerg-plugin-host  QuickJS and its sandbox, one process per evaluation   landlock, libc, rquickjs, seccompiler
-  dwerg-test       virtual clock, scripted clients, golden images, gates  comp, render
+  dwerg-test       virtual clock, scripted clients, golden images, gates  bus, comp, render
   dwerg-wlcs       the compositor as Mir's conformance suite loads it     comp, layout, settings, wlcs
 apps/
-  dwerg-settings   the Settings app, package `dwerg-settings-app`         plugin-api, protocol, services, settings, setup, setup-ui, ui, nd, nd-backend-gpui, nd-ui, async-channel, async-executor, chrono, roxmltree, rustix, toml, xkbcommon, zeroize
+  dwerg-settings   the Settings app, package `dwerg-settings-app`         plugin-api, protocol, services, settings, setup, setup-ui, ui, nd, nd-backend-gpui, nd-ui, async-channel, async-executor, async-lock (one authorization at a time on Users), chrono, roxmltree, rustix, toml, xkbcommon, zeroize
   dwerg-store      the Store app, package `dwerg-store-app`               store, nd, nd-adwaita, nd-backend-gpui (held keys and the time a question was presented), nd-icons, async-channel, async-io, tracing, tracing-subscriber
 ```
 
@@ -317,6 +320,16 @@ and its tests in its own directory. A new module costs one line in `state.rs`, w
 
 One async stack: async-io, with GPUI's executor in the shell and zbus' own on the compositor's `bus` thread. No tokio. The compositor itself knows no D-Bus: `dwerg-comp` has the trait and the end of the queue, and `dwerg-bus` the rest.
 It locks, unlocks and draws without a bus, with one that goes away, and with one that never answers.
+
+**Signals are taken off a connection as they come,** by `bus::hear` in `dwerg-services`. zbus reads a connection with one task, which waits while the queue of one stream is full, and answers to calls come by that same task. Whoever asks something while its own stream is full waits for ever. So one task per reader takes the signals into an inbox and never waits.
+
+* All rules of a reader go into one `hear`, which joins them by the position in which they came. Two of them have no order between each other, and a departure could overtake what its sender said.
+* An inbox has a limit in number and in size, and merges or drops only what is superseded for the same subject: the last value of one property, an update of one launcher, a row that was hidden before anybody saw it. What one sender or one notification says never decides what is kept of another.
+* Who has nothing here is not heard to leave. Whatever is registered for a connection asks after that whether it is still there, so a departure that came first is not missed.
+* What cannot be merged is asked for again, and only that: the objects of BlueZ, the players there are, the state of one transfer, a notification that could have ended unheard.
+* A limit that can still turn something away is one for each sender (a launcher's ninth app), or beyond what a person does (256 different buttons pressed before the first is read), and is a line in the log.
+* Signals that come before `hear` returns can be missing, so a reader asks what is there after it.
+* A reader that waits for nothing else between two signals can have its stream without an inbox, as those of `dwerg-portal` do.
 
 **Settings** come in three layers: the default in code, then what plugins have set (`~/.local/state/dwerg/plugin-settings.toml`, written by
 the shell), then the user's own file (`~/.config/dwerg/settings.toml`). Both processes read both files on a worker and swap the merged
@@ -441,9 +454,12 @@ its region, as it must for a clean blur anywhere, is read as before. One that fo
 its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a maximised edge or a tiled one that touches the edge of the work area, or for a fullscreen window. A border between two tiles moves both, and goes only 4 px into the other one, which can have its scrollbar there. What the app grabs inside its edge goes on working.
 
 **Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into a 16x1 texture and copied out, and the result is
-fetched once its fence has been reached; Smithay's `map_texture` alone would stall. One reading covers a combination of state, format, scale, geometry
+fetched once its fence has been reached; Smithay's `map_texture` alone would stall. Both ways read the same pixel of the app's buffer, at its
+middle: anywhere else the GPU mixes in the pixel beside it, and outside a corner that is the app's own shadow. One reading covers a combination of state, format, scale, geometry
 insets and frame mode, and is kept for the window. The state is the one that the app had been told when it drew, not the one it is asked for. It is made again when that changes and when a resize **ends**, not on each new size, which would
-be a reading per frame while a window is dragged. At a fractional scale it is also made again for a size whose edges are at another part of a pixel. At rest there is none.
+be a reading per frame while a window is dragged. At a fractional scale it is also made again for a size whose edges are at another part of a pixel. And it is made again when the app
+draws over a place that was read, by the damage of its commits, since an app can change its corners and nothing else. That is at once, and at most once a
+second for one window, the last change always included: a video in a corner draws there in every frame. At rest there is none.
 
 **No visible change of shape.** The opening motion starts at opacity 0 (`docs/research/gnome/windows.md`), so an answer one frame late is not seen.
 With animations off the window appears with the answer. After 50 ms without one it appears anyway, taken as square. A later change keeps the old
@@ -786,6 +802,7 @@ section were measured on it ([gaming-x11.md](research/gaming-x11.md#two-gpus)), 
 1. **An output is composited by the GPU it hangs on,** all of them on the [one thread](#processes-and-threads). A GPU that cannot (no GLES, no drawing offscreen) gets a copy from the other.
 2. **Apps and the shell are offered one device, the integrated one,** so they share buffers and leave the video memory alone. Xwayland is a case of its own, see [X11 games](#x11-games). The feedback of a window's surface names the modifiers of
    the GPU of the output it is on. For a window on the other GPU's screen that leaves `LINEAR`, the only modifier both drivers list.
+   X11 windows on the NVIDIA are the exception: it makes no `LINEAR` buffer to draw into, and Xwayland then takes one in a layout that it does not name, which arrives scrambled. It is told the NVIDIA's own layouts, and the picture is copied from those.
 3. **A game is offered the discrete one.** What a game is: [Games](#games).
 4. **A texture belongs to a device,** and one renderer draws to it. A window on both screens has a texture on each, and so have the wallpaper, blur and previews.
 5. **A GPU is opened for an output or a game** and for nothing else. When the last output leaves it, its textures and its context go within a few seconds. **One that goes and comes back is opened again,** an external card or one whose driver was reset, as often as it does: with a new context, the test of the ways to copy, and its displays
@@ -808,6 +825,11 @@ fences. Without the wait, 60 of 60 frames showed old content.
   A layout is tried with a pattern as a pitch is, by the modifier, both pitches and the format. Only Mesa's software driver has run it, which has one queue and no layouts of its own: a buffer in the NVIDIA's own layout and its copy queue have never been tried outside of `spikes/two-gpus`.
 * **What is always read back:** the first picture whole and on the main thread, so that no frame waits for a thread that has nothing of this window yet. Then only the damage goes over, and the commit is held until it is there.
 * **A buffer of another GPU is never drawn from as it is,** also when its import reports no error, for it may be read wrongly.
+* **An Intel GPU is asked whether it can reach a buffer before it draws from it.** Its driver takes any buffer of the NVIDIA and looks for the memory at the first draw. That is video memory which the Intel cannot reach, so every draw after it fails with `ENOMEM`, and Mesa ends the
+  process after 15 s. The kernel says it at once when it is asked to map the buffer (`surface/mapped.rs`), so such a buffer is read back by the GPU that made it. Measured on the g815 with kernel 7.4, Mesa 26.3 and NVIDIA 620.85, for buffers with and without tiles.
+* **A buffer that a GPU only draws from is drawn into a texture of ours before it is read back.** The NVIDIA takes `LINEAR` buffers as external textures alone, its own ones too, and nothing can be read from those. With `XR30`, which Mesa's apps choose first, the Intel's does not
+  let GL read from the picture, though EGL lists it as one to draw into. So GL itself is asked. A GPU draws from another one's buffer as it is only if no other can read that: the NVIDIA read the Intel's rows wrongly here and said nothing.
+* **A picture that goes over in no way is not shown,** and the window keeps the last one that did. The session goes on.
 * **A GPU that hangs in a copy, or goes in the middle of one,** holds a window for 1 s at most. Then that commit counts, another thread goes on with the orders that waited, and the hung GPU gets no more of them. Its display keeps the last picture until the thread is back
   or the GPU is closed. Windows on the other displays go on.
   * *How many threads:* one is left behind for each GPU at most, since nothing goes to a GPU that has one, and one more for all the files of clients that do not answer. A GPU that hangs again and again has its one thread each time, never two. One that was closed and opened again is a new one.
@@ -1073,7 +1095,7 @@ and never gave a toast the keyboard. xwayland-satellite had 0 of 8 and gave it t
   keeps a handle to an X11 window: the scene and the layout know a window by its number. At the first panic the module counts as lost, nothing in it is used any more, and Xwayland is killed. Its handles are dropped at the end of the turn. What Xwayland had sent by then still comes, and until
   its client is gone these requests are known as its own and caught in the same way. The next X11 client starts both anew.
 * **A hang is not a panic.** For a new window the module asks Xwayland for its attributes and place and waits for the reply on the main thread (`xwm/mod.rs`). An Xwayland that stands still would stop the desktop. A thread of its own watches: when the main thread has been in
-  the X11 module for 250 ms and Xwayland is stopped, or has had no answer for 2 s, or has waited for 5 s in all, it kills Xwayland, the wait ends with an error, and the rest is as after a panic. With 500 ms for all a loaded computer lost its X11 apps: over 630 desk tests at a load of 65 the longest wait for an Xwayland in order was 0.9 s. Fewer such waits is work for the fork.
+  the X11 module for 250 ms and Xwayland is stopped, or has had no answer for 2 s, or has waited for 5 s in all, it kills Xwayland, the wait ends with an error, and the rest is as after a panic. With 500 ms for all a loaded computer lost its X11 apps: over 630 desk tests at a load of 65 the longest wait for an Xwayland in order was 0.9 s. Dwerg's own questions wait for nothing. Those that are left are Smithay's, while it starts and while it handles an event of Xwayland, and are work for the fork. The 5 s are for one event: calloop hands on up to 1,024 of them before the loop goes on, so a frame can wait longer than that.
 * The hostile X11 client of 2O runs in CI, with a panic planted under a held lock and with Xwayland stopped by `SIGSTOP`. Every panic it finds is fixed upstream.
 * **What is left:** a panic in a place outside these entrances, or memory damaged by `unsafe` code, ends the session like any other fault of the compositor.
 
@@ -1081,7 +1103,7 @@ The compositor holds the X11 display from its start and starts Xwayland on the f
 It ends only when every connection that is left has said that it does not count (XFixes 6, the terminate mode), which the window manager's does.
 **The shell and the lock have no `DISPLAY`.** Mesa's Vulkan layer for choosing a device connects to the one it finds, which would start Xwayland at the login and keep it. The shell has the name in `DWERG_X11_DISPLAY` and gives it to the apps that it launches.
 
-**Old tray icons** (Wine, GTK 2, Qt 4) are windows that their programs dock in the owner of `_NET_SYSTEM_TRAY_S0`. That is a thread of the shell, there while Xwayland runs and the bar has a tray. It makes a StatusNotifier item of each, so the bar has one kind of icon. It marks the windows with `_DWERG_TRAY`, and the compositor shows none that has it. It asks X11 to end without regard to its
+**Old tray icons** (Wine, GTK 2, Qt 4) are windows that their programs dock in the owner of `_NET_SYSTEM_TRAY_S0`. That is a thread of the shell, there while Xwayland runs and the bar has a tray. It makes a StatusNotifier item of each, so the bar has one kind of icon. It marks the windows in `_NET_STARTUP_ID`, of which the window manager keeps a copy, and the compositor shows none with that mark. So it asks Xwayland nothing about them, and one that gives no answers stops no frame. It asks X11 to end without regard to its
 connection, so Xwayland still ends after its last app. A click goes to the icon as X11 events. The menu that opens is placed by the compositor, and a press beside it, which X11 does not see, is told to the tray, which clicks beside the menu within X11. Escape does the same, unless the menu's program has the keyboard and hears of it.
 The scene, the overview and tiling still know one kind of window, since the X11 module offers its own through the
 interface xdg windows use, with three things more: a place the client asked for, a layer (normal, above, over fullscreen), and what the user can do with it: find it in the lists, only use it where it is, or only see it.
@@ -1229,15 +1251,21 @@ GDM starts `dwerg-session`, which is **the login for as long as it lives**, and 
   units have something in sight, hold the displays or the machine, or are a game (`idle/rest.rs`), and the shell which ones play or
   record. When nothing of an app was seen for 3 s and heard for 2 s, systemd puts its unit on the efficient cores (`AllowedCPUs`).
   With the frame that shows its first pixel it gets all of them by name and not an empty list, since the unit then keeps its cpuset
-  and the way back is a single write. A game never goes, for as long as its unit is there. Neither does an app with something in a
-  terminal, since somebody waits for a build that nobody looks at, or one whose cores somebody else has chosen. While either side is
-  not there, nobody goes. The user's systemd can only give out cores with `cpuset` delegated, for which
+  and the way back is a single write. That is sent at once, and sent again until systemd says that it did it. A game never goes, for as long as its unit is there. Neither does an app with something in a
+  terminal, since somebody waits for a build that nobody looks at, or one whose cores somebody else has chosen. Those that went are
+  looked at every 10 s for a terminal, of which the kernel tells nobody, and logind is asked again then what holds the machine. A lock at logind that only delays the sleep keeps nobody:
+  apps have it to hear of it. While either side or logind is not there or does not answer, nobody goes, and those that went come back. The user's systemd can only give out cores with `cpuset` delegated, for which
   `packaging/system/user-cores.conf` is, from the next start of `user@.service` on. `housekeeping.efficiency-cores` turns it off.
 * **A disk that is almost full** is one with less than 5% and less than 1 GiB free, as in GNOME. It is told of once, again after
   another 1% and ten minutes, and anew after there was room. What is read only, under 1 GiB or the system's own says nothing. Emptying
-  the trash asks first, follows no link and goes into no other volume.
+  the trash asks first and names the disk and its place. It follows no link, also on the way to the trash, and goes into no other
+  volume: the kernel's number of the mount that an open folder is in says which one that is. The answer counts for the trash folders
+  that were there with the question, by the number of their mount that no other mount gets (Linux 6.8; before that it is not offered)
+  and their own. A note of where something was goes only with that, and the user hears when something stays.
 * **Cleaning** (`dwerg-session clean`) deletes thumbnails that nobody has looked at for 180 days, then the oldest until 512 MiB are
-  left, and files of Dwerg's own that a crash left half written a day ago. It is niced, and waits while the machine saves power.
+  left, and files of Dwerg's own that a crash left half written a day ago: only names as `tempfile` makes them, right in the two
+  folders where Dwerg writes such files (`clean.rs`), and only while no process has them open, which a write lease of the kernel's
+  says. So whoever writes one there keeps it open until it has its last name. Where the file system has no leases they stay. Without following a link, so a cache folder that is one is left alone. It is niced, and waits while the machine saves power.
 
 * **What starts with it** is in the standard autostart folders, of which `session.autostart` is a view (`dwerg-settings`, `Startups`), so other desktops start the same programs. systemd makes a unit of each file. It knows no delay and no program that is turned off by GNOME's key, so `dwerg-session` adds both to the units for as long as the session lasts.
 * **The compositor's right to `SCHED_RR`** comes from rtkit, over the system's bus, as for GNOME's. It is asked beside the start and nothing waits for it; without it the thread is an ordinary one. The file has no capability: every library that the user has the compositor load, by a variable of EGL's or GBM's, would have it too, and libxkbcommon would not find the user's own layouts.

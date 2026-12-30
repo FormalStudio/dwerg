@@ -124,6 +124,7 @@ pub fn layouts_of_displays(is_locked: bool, model: &Entity<Model>, cx: &App) -> 
         let list = select(format!("layout-of-{at}"), labels)
             .selected(picked.map_or(0, |at| at + 1))
             .label(format!("Window Layout, {name}"))
+            .tab_stop(!is_locked)
             .disabled(is_locked)
             .on_change(move |picked: &SelectChanged, _, cx| {
                 let value = picked.index.checked_sub(1).and_then(|at| LAYOUTS.get(at)).map(|(name, _)| (*name).into());
@@ -233,9 +234,11 @@ pub fn own_buttons(is_locked: bool, model: &Entity<Model>, cx: &App) -> Vec<AnyE
                 buttons.swap(at, to);
             }
             let put = put(buttons);
+            let disabled = is_locked || to.is_none();
             icon_button(id, icon)
                 .tooltip(name)
-                .disabled(is_locked || to.is_none())
+                .tab_stop(!disabled)
+                .disabled(disabled)
                 .on_click(move |_: &ClickEvent, _, cx| put(cx))
         };
         let (left, right) = (
@@ -255,11 +258,12 @@ pub fn own_buttons(is_locked: bool, model: &Entity<Model>, cx: &App) -> Vec<AnyE
         let control = switch(format!("title-button-{id}"))
             .label(format!("Show {label}"))
             .checked(is_on)
+            .tab_stop(!is_locked)
             .disabled(is_locked)
             .on_toggle(move |_: &Toggled, _, cx| turn(cx));
         let row = prefs::row(format!("title-button-{id}-row"), label)
             .control(h_flex().flex_none().gap(px(6.)).items_center().child(left).child(right).child(control));
-        if is_locked { row } else { row.on_press(move |_, cx| press(cx)) }.build(cx)
+        if is_locked { row } else { row.on_change(move |cx| press(cx)) }.build(cx)
     };
     on.iter().chain(&off).enumerate().map(row).collect()
 }
@@ -339,6 +343,7 @@ pub fn rules(is_marked: bool, is_locked: bool, model: &Entity<Model>, cx: &App) 
         };
         let options =
             prefs::menu_button(format!("rule-{at}-options"), format!("{name}, options"), Icon::Ellipsis, menu)
+                .tab_stop(!is_locked)
                 .disabled(is_locked);
         let help = Some(summary(rule, state)).filter(|said| !said.is_empty());
         let row =
@@ -377,6 +382,7 @@ fn offered(typed: &Entity<TextFieldState>, is_locked: bool, model: &Model, cx: &
         let press = put.clone();
         let choose = button(format!("choose-{}", app.id), "Choose")
             .tooltip(format!("Choose: {}", app.name))
+            .focusable()
             .on_click(move |_: &ClickEvent, window, cx| put(window, cx));
         prefs::row(format!("choose-{}-row", app.id), app.name.clone())
             .before(picture(app))
@@ -391,6 +397,7 @@ fn offered(typed: &Entity<TextFieldState>, is_locked: bool, model: &Model, cx: &
 fn opens(id: String, name: String, at: usize, options: Option<Button>, disabled: bool) -> prefs::Row {
     let button = icon_button(id.clone(), Icon::ChevronRight)
         .tooltip(name.clone())
+        .tab_stop(!disabled)
         .disabled(disabled)
         .on_click(move |_: &ClickEvent, window, cx| _ = cx.dispatch_action(window.id(), &EditRule(at)));
     let controls = h_flex().flex_none().gap(px(6.)).items_center().children(options).child(button);
@@ -485,7 +492,8 @@ impl RuleDraft {
         let state = model.read(cx);
         let is_locked = state.broken().is_some_and(|(_, is_locked)| is_locked);
         let typed = |id: &'static str, label: &'static str, hint: &'static str, typing: &Entity<TextFieldState>| {
-            let input = text_field(id).bind(typing).label(label).placeholder(hint).disabled(is_locked);
+            let input =
+                text_field(id).bind(typing).label(label).placeholder(hint).tab_stop(!is_locked).disabled(is_locked);
             let input = input.w(px(if is_narrow { 180. } else { 300. }));
             prefs::row(format!("{id}-row"), label).control(input).build(cx)
         };
@@ -520,6 +528,7 @@ impl RuleDraft {
             let model = model.clone();
             let button = button("remove-rule", "Remove Rule")
                 .variant(ButtonVariant::Destructive)
+                .tab_stop(!is_locked)
                 .disabled(is_locked)
                 .on_click(move |_: &ClickEvent, window, cx| {
                     model.update(cx, |model, cx| remove_rule(at, model, cx));
@@ -559,6 +568,7 @@ pub fn display(
     select(id.to_owned(), labels)
         .selected(picked)
         .label(label.to_owned())
+        .tab_stop(!is_locked)
         .disabled(is_locked)
         .on_change(move |to: &SelectChanged, _, cx| {
             if let Some((_, value)) = offered.get(to.index).filter(|_| to.index != picked) {

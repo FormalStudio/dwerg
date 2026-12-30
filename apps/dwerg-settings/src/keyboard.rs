@@ -209,6 +209,7 @@ pub fn layouts(
                 .entry(MenuItem::action("Remove", RemoveLayout(at)).enabled(is_set || last > 0))
         };
         let button = prefs::menu_button(format!("layout-{at}"), format!("{label}, options"), Icon::Ellipsis, menu)
+            .tab_stop(!is_locked)
             .disabled(is_locked);
         prefs::row(format!("layout-{at}-row"), label).control(button).build(cx)
     });
@@ -288,10 +289,11 @@ pub fn options(wanted: &str, is_locked: bool, model: &Entity<Model>, cx: &App) -
         let control = switch(format!("option-{}", one.name))
             .label(one.label.clone())
             .checked(is_on)
+            .tab_stop(!is_locked)
             .disabled(is_locked)
             .on_toggle(move |_: &Toggled, _, cx| turn(cx));
         let row = prefs::row(format!("option-{}-row", one.name), one.label.clone()).control(control);
-        if is_locked { row } else { row.on_press(move |_, cx| press(cx)) }.build(cx)
+        if is_locked { row } else { row.on_change(move |cx| press(cx)) }.build(cx)
     };
     let mut groups = Vec::new();
     // XKB takes one that is in none of its lists too.

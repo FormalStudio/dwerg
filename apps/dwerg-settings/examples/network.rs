@@ -52,7 +52,7 @@ impl Render for Picture {
                     parts.push(prefs::group(None).rows([prefs::row("network".into(), network).build(cx)]).build(cx));
                 }
                 if scene == "progress" {
-                    parts.push(join::progress(Step::Authenticating, true));
+                    parts.push(join::progress(Step::Authenticating, true, |_, _| {}));
                 } else {
                     let error = (scene == "failure").then(|| join::failure(JoinError::WrongPassword));
                     parts.push(self.form.update(cx, |f, cx| f.view(error, Rc::new(|_, _, _| {}), cx)));

@@ -313,6 +313,8 @@ pub struct Headless {
     pub apart: bool,
     /// Another session has the displays until the first one comes.
     starts_away: bool,
+    /// Another session has the displays, and nothing is shown on them.
+    pub away: bool,
 }
 
 impl Headless {
@@ -350,6 +352,7 @@ impl Headless {
             powered: Vec::new(),
             apart: false,
             starts_away: false,
+            away: false,
         })
     }
 
@@ -561,7 +564,7 @@ impl Backend for Headless {
     }
 
     fn is_away(&self) -> bool {
-        self.starts_away && self.coming.is_empty() && self.screens.is_empty()
+        self.away || self.starts_away && self.coming.is_empty() && self.screens.is_empty()
     }
 
     fn uploads_apart(&self) -> bool {
@@ -664,6 +667,9 @@ impl Backend for Headless {
     }
 
     fn plan(&mut self, wanted: &[Wanted], now: Time) -> Vec<Schedule> {
+        if self.away {
+            return Vec::new();
+        }
         let screen = |wanted: &Wanted| Some((self.screens.get(&wanted.output)?, *wanted));
         let screens = || wanted.iter().filter_map(screen).filter(|(screen, _)| screen.on);
         let mut plans = match self.clock {

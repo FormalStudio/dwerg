@@ -1,16 +1,22 @@
 //! How each workspace is laid out: which layout it has, the order of its windows, and that every window that belongs into
 //! its arrangement is there, whatever happened to windows, workspaces and outputs.
 
+mod memory;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Arrangement, Ask, Axis, Column, Desktop, Displays, Edges, Event, Extent, Field, Follow, Free, Given, Insets,
     Layout, Level, Node, Occupant, Output, OutputId, Place, Point, Rect, Rules, Scroll, Side, Size, Spot, Step, Tile,
     Window, WindowId, WorkspaceId, tiles::nearest,
 };
+
+pub(crate) use memory::Written;
 
 /// The windows of a workspace, laid out.
 #[derive(Clone, Debug)]
@@ -38,12 +44,13 @@ pub(crate) struct Laid {
 }
 
 /// An arrangement, and what it was made for.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Shelf {
     arrangement: Arrangement,
     /// The workspace's order when it was put away.
     order: Vec<WindowId>,
     area: Option<Rect>,
+    #[serde(skip)]
     strip: Option<Scroll>,
     /// Where the user has the strip. The view follows from it, and is another one while there is not enough room or its
     /// column is away.
@@ -54,6 +61,7 @@ struct Shelf {
     /// The window with a place that was in use last.
     followed: Option<WindowId>,
     /// The windows with a leaf as the layout was told of them last.
+    #[serde(skip)]
     told: BTreeMap<WindowId, Told>,
 }
 
@@ -66,7 +74,7 @@ struct Told {
 }
 
 /// A place of a strip.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Rest {
     by: Anchor,
     /// How far from the left edge of the area each window's column was then.
@@ -74,13 +82,13 @@ struct Rest {
 }
 
 /// A place of a strip, by one of its columns.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Anchor {
     window: WindowId,
     at: At,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 enum At {
     /// So far from the left edge of the area to the column's left edge.
     Left(f64),
@@ -303,7 +311,7 @@ impl Desktop {
         laid.places.keys().all(|id| next.places.contains_key(id))
     }
 
-    /// How the windows of a workspace share it.
+    /// How the windows of a workspace share it. One that is waited for has its leaf too.
     pub fn arrangement(&self, workspace: WorkspaceId) -> Option<&Arrangement> {
         self.laid.get(&workspace).map(|laid| &laid.now.arrangement)
     }
@@ -313,7 +321,8 @@ impl Desktop {
         self.laid.get(&workspace)?.now.strip.as_ref()
     }
 
-    /// The windows of a workspace in the order that every layout goes by, with those that float or are minimized.
+    /// The windows of a workspace in the order that every layout goes by, with those that float or are minimized,
+    /// and those that are waited for.
     pub fn order(&self, workspace: WorkspaceId) -> &[WindowId] {
         self.laid.get(&workspace).map_or(&[], |laid| &laid.order)
     }
@@ -448,7 +457,9 @@ impl Desktop {
     pub fn group(&self, id: WindowId) -> Vec<WindowId> {
         let arrangement = self.windows.get(&id).and_then(|window| self.arrangement(window.workspace));
         let Some(Arrangement::Free { groups }) = arrangement else { return Vec::new() };
-        groups.iter().find(|group| group.contains(id)).map(Node::windows).unwrap_or_default()
+        let mut group = groups.iter().find(|group| group.contains(id)).map(Node::windows).unwrap_or_default();
+        group.retain(|id| self.is_there(*id));
+        group
     }
 
     /// What a window covers because of what it is.
@@ -736,8 +747,10 @@ impl Desktop {
         laid.now.strip = resolved.strip;
         let used = self.used_in(on, laid).map(|(_, placed)| placed);
         let (moved, arrangement) = (laid.moved.take(), &laid.now.arrangement);
+        // Until all are back it goes by where it was with all of them.
+        let is_partial = laid.order.iter().any(|id| !self.is_there(*id) && arrangement.contains(*id));
         let Some(strip) = &mut laid.now.strip else {
-            laid.now.followed = used;
+            laid.now.followed = laid.now.followed.filter(|_| is_partial).or(used);
             return;
         };
         // While a column is pulled its other edge stays, and from there the strip goes to where it can rest.
@@ -753,7 +766,7 @@ impl Desktop {
         }
         // The use of a column that is away only for a while is no place that the user gave the strip.
         let waits = |id: WindowId| arrangement.contains(id) && strip.column(id).is_none();
-        let goes = used != laid.now.followed && !laid.now.followed.is_some_and(waits);
+        let goes = !is_partial && used != laid.now.followed && !laid.now.followed.is_some_and(waits);
         let rest = laid.now.rest.take();
         let there = rest.as_ref().map(|rest| rest.by.window).filter(|id| arrangement.contains(*id));
         // A column that comes back goes where it was.
@@ -771,7 +784,7 @@ impl Desktop {
         strip.view = view;
         // With no window in lists in the strip it is the one that was moved.
         laid.now.rest = match used.or(moved.map(|by| by.window)) {
-            Some(window) if moved.is_some() || goes || there.is_none() => {
+            Some(window) if moved.is_some() || goes || there.is_none() && !is_partial => {
                 let columns = strip.columns.iter();
                 let lefts: Vec<_> =
                     columns.flat_map(|column| column.windows.iter().map(|id| (*id, column.x - view))).collect();
@@ -780,7 +793,7 @@ impl Desktop {
             }
             _ => rest,
         };
-        laid.now.followed = used;
+        laid.now.followed = laid.now.followed.filter(|_| is_partial).or(used);
     }
 
     /// Where a strip is to be. While the column it goes by is away it goes by the one in use, or the one used last that was

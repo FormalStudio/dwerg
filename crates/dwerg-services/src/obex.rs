@@ -4,7 +4,7 @@
 //! The names of devices and files are the user's, and go into no log.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     env, fs, io,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
@@ -16,7 +16,7 @@ use fs_dbus::{Props, prop};
 use futures_lite::{StreamExt, future};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use zbus::{
-    Connection, MatchRule, MessageStream,
+    Connection, MatchRule, Message, MessageStream,
     fdo::{DBusProxy, ObjectManagerProxy},
     interface,
     message::{Header, Type},
@@ -26,8 +26,9 @@ use zbus::{
 use crate::{
     agents::{About, Asker, Check, Event, Kind, Question},
     bluetooth_agent::{BLUEZ, PATIENCE, label},
-    bus::{self, name_of},
-    notify::{self, Notification, Presses},
+    bus::{self, Heard, Inbox, hear, name_of, owner, owners},
+    live::connected,
+    notify::{self, Notification, Offer, Outcome, Presses},
 };
 
 const OBEX: &str = "org.bluez.obex";
@@ -126,48 +127,192 @@ async fn properties(bus: &Connection, path: &str, interface: &str) -> zbus::Resu
     call(bus, path, "org.freedesktop.DBus.Properties", "GetAll", &interface).await?.body().deserialize()
 }
 
-/// Everything that obexd says of its transfers and sessions, and its end.
+/// The connection of the obexd that runs, which is started for it.
+async fn obexd(bus: &Connection) -> zbus::Result<String> {
+    // By hand, for the names of the errors.
+    let (name, path) = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
+    let owner = async || bus.call_method(Some(name), path, Some(name), "GetNameOwner", &OBEX).await;
+    let there = match owner().await {
+        Ok(there) => there,
+        Err(_) => {
+            bus.call_method(Some(name), path, Some(name), "StartServiceByName", &(OBEX, 0_u32)).await?;
+            owner().await?
+        }
+    };
+    there.body().deserialize()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Status {
+    Runs,
+    Complete,
+    Error,
+}
+
+/// What is new of a transfer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Moved {
+    bytes: Option<u64>,
+    status: Option<Status>,
+}
+
+impl Moved {
+    fn read(about: &Props) -> Self {
+        let status = prop::<String>(about, "Status").map(|status| match &*status {
+            "complete" => Status::Complete,
+            "error" => Status::Error,
+            _ => Status::Runs,
+        });
+        Self { bytes: prop(about, "Transferred"), status }
+    }
+
+    /// Only the last number of bytes matters, and nothing comes after an end.
+    fn add(&mut self, now: Self) {
+        self.bytes = now.bytes.or(self.bytes);
+        if !matches!(self.status, Some(Status::Complete | Status::Error)) {
+            self.status = now.status.or(self.status);
+        }
+    }
+}
+
+async fn moved(bus: &Connection, obexd: &str, transfer: &OwnedObjectPath) -> zbus::Result<Moved> {
+    let properties = Some("org.freedesktop.DBus.Properties");
+    let said = bus.call_method(Some(obexd), transfer, properties, "GetAll", &TRANSFER).await?;
+    Ok(Moved::read(&said.body().deserialize()?))
+}
+
+/// The transfers of a session that nobody follows yet. One that is sent says something before its number is known.
+const MAX_TRANSFERS: usize = 64;
+
+struct Watched {
+    transfer: OwnedObjectPath,
+    now: Moved,
+    is_gone: bool,
+}
+
+/// What an obexd says of its transfers, and whether it has left. An end that came before it left is kept.
+struct Transfers {
+    obexd: String,
+    /// The only one that matters, or the session that has those that do, once that is known.
+    within: Option<OwnedObjectPath>,
+    all: VecDeque<Watched>,
+    has_left: bool,
+    /// There was no room for one.
+    is_missed: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum News {
+    Moved(Moved),
+    /// It is gone, and has not said how it ended.
+    Gone,
+    /// Something of it can be missing.
+    Unknown,
+}
+
+impl Transfers {
+    fn matters(&self, transfer: &OwnedObjectPath) -> bool {
+        let Some(within) = &self.within else { return true };
+        transfer.strip_prefix(within.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+
+    fn at(&mut self, transfer: OwnedObjectPath) -> Option<&mut Watched> {
+        if !self.matters(&transfer) {
+            return None;
+        }
+        let at = self.all.iter().position(|one| one.transfer == transfer).unwrap_or_else(|| {
+            if self.all.len() == MAX_TRANSFERS {
+                self.all.pop_front();
+                self.is_missed = true;
+            }
+            self.all.push_back(Watched { transfer, now: Moved::default(), is_gone: false });
+            self.all.len() - 1
+        });
+        self.all.get_mut(at)
+    }
+
+    fn take(&mut self, transfer: &OwnedObjectPath) -> Option<News> {
+        let watched = self.all.iter_mut().find(|one| one.transfer == *transfer);
+        let is_gone = watched.as_ref().is_some_and(|one| one.is_gone);
+        let now = watched.map(|one| std::mem::take(&mut one.now)).filter(|now| *now != Moved::default());
+        match now {
+            Some(now) => Some(News::Moved(now)),
+            None if is_gone || self.has_left => Some(News::Gone),
+            None => std::mem::take(&mut self.is_missed).then_some(News::Unknown),
+        }
+    }
+}
+
+impl Inbox for Transfers {
+    fn put(&mut self, message: &Message) {
+        if let Some((name, new)) = owner(message) {
+            self.has_left |= name == self.obexd && new.is_empty();
+            return;
+        }
+        let (header, body) = (message.header(), message.body());
+        if header.sender().is_none_or(|sender| sender.as_str() != self.obexd) {
+            return;
+        }
+        match header.member().map(|member| member.as_str()) {
+            Some("PropertiesChanged") => {
+                let read = body.deserialize::<(String, Props, Vec<String>)>();
+                let (Some(path), Ok((of, now, _))) = (header.path(), read) else { return };
+                let now = Moved::read(&now);
+                if of == TRANSFER
+                    && now != Moved::default()
+                    && let Some(watched) = self.at(path.to_owned().into())
+                {
+                    watched.now.add(now);
+                }
+            }
+            Some("InterfacesRemoved") => {
+                let Ok((path, of)) = body.deserialize::<(OwnedObjectPath, Vec<String>)>() else { return };
+                if of.iter().any(|of| of == TRANSFER)
+                    && let Some(watched) = self.at(path)
+                {
+                    watched.is_gone = true;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Everything that one obexd says of its transfers, and its end. It is followed by its connection: it can give its name back
+/// before the last file is there.
 struct Signals {
-    signals: MessageStream,
-    owners: MessageStream,
+    obexd: String,
+    heard: Heard<Transfers>,
 }
 
 impl Signals {
-    async fn new(bus: &Connection) -> zbus::Result<Self> {
-        let rule = || MatchRule::builder().msg_type(Type::Signal);
-        let signals = rule().sender(OBEX)?.build();
-        let owners = rule().sender("org.freedesktop.DBus")?.member("NameOwnerChanged")?.arg(0, OBEX)?.build();
-        Ok(Self {
-            signals: MessageStream::for_match_rule(signals, bus, None).await?,
-            owners: MessageStream::for_match_rule(owners, bus, None).await?,
-        })
+    async fn new(bus: &Connection, obexd: String, within: Option<OwnedObjectPath>) -> zbus::Result<Self> {
+        let says = MatchRule::builder().msg_type(Type::Signal).sender(&*obexd)?.build();
+        let inbox = Transfers { obexd: obexd.clone(), within, all: VecDeque::new(), has_left: false, is_missed: false };
+        let heard = hear(bus, [says, owners(&obexd)?], inbox).await?;
+        if connected(bus, &obexd).await != Some(true) {
+            return Err(zbus::Error::Failure("obexd has left".into()));
+        }
+        Ok(Self { obexd, heard })
     }
 
-    /// What has changed of a transfer, or nothing once it is gone.
-    async fn next(&mut self, transfer: &OwnedObjectPath) -> Option<Props> {
-        loop {
-            let message = future::or(async { self.signals.next().await?.ok() }, async {
-                self.owners.next().await;
-                None
-            });
-            let message = message.await?;
-            let (header, body) = (message.header(), message.body());
-            match header.member().map(|member| member.as_str()) {
-                Some("PropertiesChanged") if header.path().is_some_and(|path| *path == **transfer) => {
-                    let read = body.deserialize::<(String, Props, Vec<String>)>();
-                    if let Ok((_, now, _)) = read {
-                        return Some(now);
-                    }
-                }
-                Some("InterfacesRemoved") => {
-                    let read = body.deserialize::<(OwnedObjectPath, Vec<String>)>();
-                    if read.is_ok_and(|(path, _)| path == *transfer) {
-                        return None;
-                    }
-                }
-                _ => {}
-            }
-        }
+    /// What is new of a transfer.
+    async fn next(&mut self, transfer: &OwnedObjectPath) -> News {
+        self.heard.next_of(|all| all.take(transfer)).await.unwrap_or(News::Gone)
+    }
+
+    /// From here on only the transfers of this session are followed, and what others say takes no room.
+    fn follow_only(&self, session: &OwnedObjectPath) {
+        self.heard.with(|all| {
+            all.within = Some(session.clone());
+            let kept = std::mem::take(&mut all.all);
+            all.all = kept.into_iter().filter(|one| all.matters(&one.transfer)).collect();
+        });
+    }
+
+    /// Makes room, once it is known how one has ended.
+    fn forget(&self, transfer: &OwnedObjectPath) {
+        self.heard.with(|all| all.all.retain(|one| one.transfer != *transfer));
     }
 }
 
@@ -228,22 +373,22 @@ async fn follow(
     mut tell: impl FnMut(u64),
 ) -> Result<(), TransferError> {
     // It can be over before anybody looks.
-    let mut now = properties(user, transfer, TRANSFER).await.unwrap_or_default();
+    let mut now = moved(user, &signals.obexd, transfer).await.unwrap_or_default();
     loop {
-        if let Some(done) = prop::<u64>(&now, "Transferred") {
+        if let Some(done) = now.bytes {
             tell(done);
             notice.runs(name, before + done, all).await;
         }
-        match prop::<String>(&now, "Status").as_deref() {
-            Some("complete") => return Ok(()),
-            Some("error") => return Err(TransferError::Stopped),
+        match now.status {
+            Some(Status::Complete) => return Ok(()),
+            Some(Status::Error) => return Err(TransferError::Stopped),
             _ => {}
         }
         enum Happened {
-            Changed(Option<Props>),
+            News(News),
             Pressed,
         }
-        let changed = async { Happened::Changed(signals.next(transfer).await) };
+        let news = async { Happened::News(signals.next(transfer).await) };
         let pressed = async {
             loop {
                 match presses.next().await {
@@ -253,16 +398,30 @@ async fn follow(
                 }
             }
         };
-        let happened = future::or(changed, pressed).await;
-        match happened {
-            Happened::Changed(Some(changed)) => now = changed,
-            Happened::Changed(None) => return Err(TransferError::Stopped),
+        let happened = future::or(news, pressed).await;
+        now = match happened {
+            Happened::News(News::Moved(now)) => now,
+            Happened::News(News::Gone) => return Err(TransferError::Stopped),
+            // One that is not there any more has ended, and nobody can say how.
+            Happened::News(News::Unknown) => {
+                moved(user, &signals.obexd, transfer).await.map_err(|_| TransferError::Stopped)?
+            }
             Happened::Pressed => {
-                call(user, transfer, TRANSFER, "Cancel", &()).await.ok();
+                user.call_method(Some(&*signals.obexd), transfer, Some(TRANSFER), "Cancel", &()).await.ok();
                 return Err(TransferError::Cancelled);
             }
+        };
+    }
+}
+
+/// Ends once the user presses the button that stops it.
+async fn stopped<T>(presses: &mut Presses, notice: u32) -> Result<T, TransferError> {
+    while let Some(press) = presses.next().await {
+        if press.notice == notice && press.action == STOP[0] {
+            return Err(TransferError::Cancelled);
         }
     }
+    future::pending().await
 }
 
 /// A session with a device. obexd ends it and what it still sends where this is dropped, and so does the notification.
@@ -330,7 +489,9 @@ pub async fn send(
     let mut sends = Sends { user: user.clone(), begins: None, session: None, notice: notice.id };
     let mut sent = 0;
     let done = async {
-        let mut signals = Signals::new(user).await.map_err(failed)?;
+        let signals = async { Signals::new(user, obexd(user).await?, None).await };
+        let signals = async { signals.await.map_err(failed) };
+        let mut signals = future::or(signals, stopped(&mut presses, notice.id)).await?;
         let (own, address) = (user.clone(), to.address.clone());
         let begins = async move {
             let options = HashMap::from([("Target", Value::from("opp"))]);
@@ -338,21 +499,14 @@ pub async fn send(
         };
         let begins = sends.begins.insert(user.executor().spawn(begins, "begins a session of files"));
         let begins = async { begins.await.map_err(zbus::Error::from).flatten().map_err(failed) };
-        let ends = async {
-            while let Some(press) = presses.next().await {
-                if press.notice == notice.id && press.action == STOP[0] {
-                    return Err(TransferError::Cancelled);
-                }
-            }
-            future::pending().await
-        };
-        let session = future::or(begins, ends).await;
+        let session = future::or(begins, stopped(&mut presses, notice.id)).await;
         // One that was ended meanwhile is waited for where this is dropped.
         if session != Err(TransferError::Cancelled) {
             sends.begins = None;
         }
         let session = session?;
         sends.session = Some(session.clone());
+        signals.follow_only(&session);
         for (file, size) in files.iter().zip(&sizes) {
             let path = file.to_str().ok_or(TransferError::NotAFile)?;
             let begun = call(user, &session, PUSH, "SendFile", &path).await.map_err(failed)?;
@@ -366,6 +520,7 @@ pub async fn send(
             let tells = |done| says(Progress::Runs(done, Some(*size)));
             let whole = (sent, Some(all));
             let done = follow(user, &id, &mut signals, &mut presses, &mut notice, &name, whole, tells).await;
+            signals.forget(&id);
             let (id, device, file) = (id.clone(), to.name.clone(), name.clone());
             let progress = done.map_or_else(Progress::Failed, |()| Progress::Done(path.into()));
             hear(Transfer { id, device, file, way: Way::Out, progress });
@@ -585,13 +740,14 @@ impl Agent {
         let gone = |_| rejected("the transfer is not there");
         let about = properties(&self.user, &transfer, TRANSFER).await.map_err(gone)?;
         let (name, size) = (safe(&prop::<String>(&about, "Name").unwrap_or_default()), prop::<u64>(&about, "Size"));
-        let of = (obex, prop::<OwnedObjectPath>(&about, "Session").ok_or_else(|| rejected("it has no session"))?);
+        let of =
+            (obex.clone(), prop::<OwnedObjectPath>(&about, "Session").ok_or_else(|| rejected("it has no session"))?);
         let device = self.device(&of.1).await;
         let is_taken = self.state().taken.contains(&of);
         if !is_taken && self.ask(&device, &name, size).await? {
             self.state().taken.push(of);
         }
-        let signals = Signals::new(&self.user).await.map_err(gone)?;
+        let signals = Signals::new(&self.user, obex, Some(transfer.clone())).await.map_err(gone)?;
         let part = begin(&self.folder, &name).map_err(|error| {
             tracing::warn!("a file is not taken: {}", error.kind());
             rejected("there is no room for it")
@@ -632,7 +788,7 @@ impl Taking {
         match self.comes(&mut notice).await {
             Ok(path) => {
                 self.says(Progress::Done(path.clone()));
-                self.offers(notice, &path).await;
+                self.offers(notice.id, &path).await;
             }
             Err(error) => {
                 self.says(Progress::Failed(error));
@@ -672,27 +828,15 @@ impl Taking {
         })
     }
 
-    /// Says that it is there, with a button that shows it, until that is pressed or the notification is gone.
-    async fn offers(&self, mut notice: Notice, path: &Path) {
-        // Whoever presses it at once is heard as well.
-        let heard = async { zbus::Result::Ok((Presses::new(&self.user).await?, notify::closed(&self.user).await?)) };
-        let heard = heard.await;
-        let title = format!("Received from {}", self.device);
-        notice.ends(title, &file_name(path), &[["default", SHOW[1]], SHOW]).await;
-        let (Ok((mut presses, mut closed)), true) = (heard, notice.id != 0) else { return };
-        let pressed = async {
-            loop {
-                let press = presses.next().await?;
-                if press.notice == notice.id {
-                    return Some(press.token);
-                }
-            }
-        };
-        let gone = async {
-            while closed.next().await.is_some_and(|id| id != notice.id) {}
-            None
-        };
-        let Some(token) = future::or(pressed, gone).await else { return };
+    /// Says that it is there in the place of another notification, with a button that shows it, until that is pressed or the
+    /// notification is gone.
+    async fn offers(&self, replaces: u32, path: &Path) {
+        let (title, body) = (format!("Received from {}", self.device), file_name(path));
+        let buttons: Buttons = &[["default", SHOW[1]], SHOW];
+        let what =
+            Notification { replaces, icon: ICON, title: &title, body: &body, buttons, ..Notification::default() };
+        let Some(offer) = Offer::new(&self.user, what).await else { return };
+        let Some(Outcome::Pressed(token)) = offer.outcome().await else { return };
         if let Err(error) = show(&self.user, path, &token).await {
             tracing::warn!("a file that was received is not shown: {}", name_of(&error));
         }
@@ -750,6 +894,212 @@ async fn register(user: &Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bus::tests::{answer, ask, by_hand, flooded, left, nothing, owned, private, signal, steps};
+    use zbus::connection::Builder;
+
+    const CHANGED: [&str; 3] = ["/transfer", "org.freedesktop.DBus.Properties", "PropertiesChanged"];
+
+    fn says(what: &'static str, value: impl Into<Value<'static>>) -> (&'static str, Changes, Vec<String>) {
+        (TRANSFER, HashMap::from([(what, value.into())]), Vec::new())
+    }
+
+    type Changes = HashMap<&'static str, Value<'static>>;
+
+    #[test]
+    fn a_transfer_that_says_much_holds_up_no_answer() {
+        flooded(OBEX, CHANGED, &says("Transferred", 7_u64), nothing, async |user| {
+            let transfer = OwnedObjectPath::try_from(CHANGED[0]).unwrap();
+            let mut signals = Signals::new(user, obexd(user).await.unwrap(), None).await.unwrap();
+            ask(user, OBEX).await;
+            let now = Moved { bytes: Some(7), status: None };
+            assert_eq!(signals.next(&transfer).await, News::Moved(now));
+        });
+    }
+
+    #[test]
+    fn an_end_stays_however_much_comes_after_it() {
+        let transfer = |n: u32| OwnedObjectPath::try_from(format!("/transfer{n}")).unwrap();
+        let mut all =
+            Transfers { obexd: ":1.1".into(), within: None, all: VecDeque::new(), has_left: false, is_missed: false };
+        let put = |all: &mut Transfers, from: &str, n: u32, body: &(&'static str, Changes, Vec<String>)| {
+            all.put(&signal(from, [transfer(n).as_str(), CHANGED[1], CHANGED[2]], body));
+        };
+        put(&mut all, ":1.1", 0, &says("Status", "complete"));
+        for bytes in 0..1000_u64 {
+            put(&mut all, ":1.1", 0, &says("Transferred", bytes));
+        }
+        put(&mut all, ":1.9", 0, &says("Status", "error"));
+        put(&mut all, ":1.1", 0, &says("Status", "active"));
+        all.put(&owned(":1.1", ""));
+        let now = Moved { bytes: Some(999), status: Some(Status::Complete) };
+        assert_eq!(all.take(&transfer(0)), Some(News::Moved(now)));
+        assert_eq!(all.take(&transfer(0)), Some(News::Gone));
+
+        all.has_left = false;
+        for n in 0..1000 {
+            put(&mut all, ":1.1", n, &says("Status", "complete"));
+        }
+        assert_eq!(all.all.len(), MAX_TRANSFERS);
+        assert_eq!(all.take(&transfer(0)), Some(News::Unknown), "it is asked for again");
+    }
+
+    #[test]
+    fn the_transfers_of_others_take_no_room_of_a_session() {
+        flooded(OBEX, CHANGED, &says("Transferred", 7_u64), nothing, async |user| {
+            let path = |of: &str| OwnedObjectPath::try_from(of).unwrap();
+            let signals = Signals::new(user, obexd(user).await.unwrap(), None).await.unwrap();
+            let put = |of: &str| {
+                let message = signal(&signals.obexd, [of, CHANGED[1], CHANGED[2]], &says("Status", "complete"));
+                signals.heard.with(|all| all.put(&message));
+            };
+            put("/client/session1/transfer1");
+            signals.follow_only(&path("/client/session1"));
+            for n in 0..1000 {
+                put(&format!("/client/session11/transfer{n}"));
+            }
+            let now = Moved { bytes: None, status: Some(Status::Complete) };
+            let of = path("/client/session1/transfer1");
+            assert_eq!(signals.heard.with(|all| (all.all.len(), all.take(&of))), (1, Some(News::Moved(now))));
+        });
+    }
+
+    /// A file that is there and an obexd that leaves at once, in either order, before the shell reads any of it.
+    fn ends(does: impl AsyncFn(&Connection)) {
+        private(async |address| {
+            for _ in 0..12 {
+                let folder = tempfile::tempdir().unwrap();
+                let connect = async || Builder::address(address).unwrap().build().await.unwrap();
+                let (user, service, other) = (by_hand(address).await, connect().await, connect().await);
+                service.request_name(OBEX).await.unwrap();
+                let obexd = service.unique_name().unwrap().to_string();
+                let id = OwnedObjectPath::try_from(CHANGED[0]).unwrap();
+                let signals = Signals::new(&user, obexd.clone(), Some(id.clone()));
+                let signals = Some(steps(&user, signals).await.unwrap());
+                let (asker, _events) = crate::agents::channel();
+                let part = begin(folder.path(), "Photo.jpg").unwrap();
+                fs::write(&part, "all of it").unwrap();
+                let mut taking = Taking {
+                    user: user.clone(),
+                    asker,
+                    id,
+                    device: "Phone".into(),
+                    name: "Photo.jpg".into(),
+                    size: Some(9),
+                    folder: folder.path().into(),
+                    part,
+                    signals,
+                };
+                let mut calls = MessageStream::from(&service);
+                let leaves = async {
+                    // It runs still when it is asked, and all of the rest comes after that.
+                    loop {
+                        let call = calls.next().await.unwrap().unwrap();
+                        if call.message_type() == Type::MethodCall {
+                            let about = HashMap::from([("Status", Value::from("active"))]);
+                            service.send(&answer(&call, &about)).await.unwrap();
+                            break;
+                        }
+                    }
+                };
+                let mut notice = Notice::new(&user, "Receiving from Phone".into());
+                let mut comes = Box::pin(taking.comes(&mut notice));
+                let begun = async {
+                    leaves.await;
+                    async_io::Timer::after(Duration::from_millis(20)).await;
+                    None
+                };
+                let early = steps(&user, future::or(async { Some(comes.as_mut().await) }, begun)).await;
+                assert_eq!(early, None);
+                does(&service).await;
+                service.close().await.unwrap();
+                left(&other, &obexd).await;
+                let path = steps(&user, comes).await.expect("the file is not kept");
+                assert_eq!(fs::read_to_string(path).unwrap(), "all of it");
+            }
+        });
+    }
+
+    async fn completes(service: &Connection) {
+        let [path, interface, member] = CHANGED;
+        service.emit_signal(None::<()>, path, interface, member, &says("Status", "complete")).await.unwrap();
+    }
+
+    #[test]
+    fn a_file_that_is_there_before_obexd_leaves_is_kept() {
+        ends(completes);
+    }
+
+    #[test]
+    fn a_file_that_is_there_after_obexd_gave_its_name_back_is_kept() {
+        ends(async |service| {
+            assert!(service.release_name(OBEX).await.unwrap());
+            completes(service).await;
+        });
+    }
+
+    #[test]
+    fn show_in_folder_is_heard_among_the_ends_of_other_notifications() {
+        private(async |address| {
+            let connect = async || Builder::address(address).unwrap().build().await.unwrap();
+            let shell = connect().await;
+            let (name, files) = ("org.freedesktop.Notifications", "org.freedesktop.FileManager1");
+            for name in [name, files] {
+                shell.request_name(name).await.unwrap();
+            }
+            for _ in 0..12 {
+                let user = by_hand(address).await;
+                let (asker, _events) = crate::agents::channel();
+                let taking = Taking {
+                    user: user.clone(),
+                    asker,
+                    id: OwnedObjectPath::try_from(CHANGED[0]).unwrap(),
+                    device: "Phone".into(),
+                    name: "Photo.jpg".into(),
+                    size: None,
+                    folder: "/".into(),
+                    part: "/".into(),
+                    signals: None,
+                };
+                let mut calls = MessageStream::from(&shell);
+                let mut call = async |method: &str| loop {
+                    let call = calls.next().await.unwrap().unwrap();
+                    if call.header().member().is_some_and(|member| member.as_str() == method) {
+                        return call;
+                    }
+                };
+                let offers = taking.offers(0, Path::new("/Photo.jpg"));
+                let mut offers = Box::pin(offers);
+                let shows = async {
+                    let shown = call("Notify").await;
+                    shell.send(&answer(&shown, &7_u32)).await.unwrap();
+                    async_io::Timer::after(Duration::from_millis(20)).await;
+                };
+                steps(&user, future::or(offers.as_mut(), shows)).await;
+                let path = "/org/freedesktop/Notifications";
+                let says = async |member: &str, body: &(u32, &str)| {
+                    shell.emit_signal(None::<()>, path, name, member, body).await.unwrap();
+                };
+                let ends = async |id: u32| {
+                    shell.emit_signal(None::<()>, path, name, "NotificationClosed", &(id, 2_u32)).await.unwrap();
+                };
+                ends(6).await;
+                says("ActivationToken", &(7, "token")).await;
+                says("ActionInvoked", &(7, "show")).await;
+                ends(7).await;
+                let opened = async {
+                    let call = call("ShowItems").await;
+                    shell.send(&nothing(&call)).await.unwrap();
+                    call.body().deserialize::<(Vec<String>, String)>().unwrap()
+                };
+                let given_up = async {
+                    offers.await;
+                    panic!("the press is lost");
+                };
+                let (items, token) = steps(&user, future::or(opened, given_up)).await;
+                assert_eq!((&*items[0], &*token), ("file:///Photo.jpg", "token"));
+            }
+        });
+    }
 
     #[test]
     fn a_name_from_a_device_stays_in_the_folder_and_is_seen() {

@@ -459,6 +459,7 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `power.dim` | switch, for the last fifth of `screen-off` | true | s | S | never |
 | `power.hibernate-after` | seconds asleep before the machine hibernates, where it can; 0 is never | 0 | s | S | never |
 | `power.charge-limit` | 50 to 100 percent, where the battery has a limit; 100 is none | 100 | s | S | never |
+| `housekeeping.efficiency-cores` | switch, for apps that nobody sees or hears, where the processor has two kinds of cores | true | s | S | never |
 | `updates.check` | `"daily"`, `"weekly"`, `"never"` | `"daily"` | s | S | never |
 | `power.lid`, `power.lid-docked` | `"suspend"`, `"hibernate"`, `"lock"`, `"nothing"` | `"suspend"`, `"nothing"` | s | I | never |
 | `power.button` | `"suspend"`, `"hibernate"`, `"ask"`, `"power-off"`, `"nothing"` | `"suspend"` | s | S | never |

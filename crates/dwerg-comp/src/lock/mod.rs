@@ -173,6 +173,7 @@ impl State {
         if self.is_locked() {
             return false;
         }
+        self.let_go_of_stuck();
         self.cut_passage();
         self.lock.comes = None;
         self.give_up_clock();
@@ -360,13 +361,16 @@ impl State {
         self.watch_lock();
         self.watch_covers();
         let all = self.shows_lock();
+        // Whoever goes to a session waits for logind to say that it is locked, and while another one has the displays none of
+        // them can show it. The first picture they get back is a new one, and has the lock.
+        let is_safe = all || self.backend.is_away();
         let Some(covers) = &mut self.lock.covers else { return };
         if std::mem::replace(&mut covers.all, all) != all && all {
             self.lock.objects.iter().for_each(DwergLockV1::covered);
-            if !std::mem::replace(&mut covers.told, true) {
-                self.tell_bus(|bus| bus.locked(true));
-                self.start_waiting_lock();
-            }
+        }
+        if is_safe && !std::mem::replace(&mut covers.told, true) {
+            self.tell_bus(|bus| bus.locked(true));
+            self.start_waiting_lock();
         }
         self.lets_sleep();
         self.check_last_picture();

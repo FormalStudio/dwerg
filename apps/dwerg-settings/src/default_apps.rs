@@ -35,6 +35,7 @@ pub(super) struct Applications {
     pub(super) snapshot: Option<Snapshot>,
     error: Option<String>,
     more: usize,
+    all_types: bool,
 }
 
 pub(super) struct Snapshot {
@@ -106,7 +107,8 @@ impl Menu {
         let labels = self.choices.iter().map(|(_, label)| label.clone());
         let ids: Vec<_> = self.choices.iter().map(|(id, _)| id.clone()).collect();
         let target = self.target.clone();
-        let menu = select(id, labels).label(label).selected(index).disabled(busy || ids.len() == 1).on_change(
+        let disabled = busy || ids.len() == 1;
+        let menu = select(id, labels).label(label).selected(index).tab_stop(!disabled).disabled(disabled).on_change(
             cx.listener(move |view, to: &SelectChanged, _, cx| {
                 if let Some(id) = ids.get(to.index).filter(|_| to.index != index) {
                     view.change_app(Change::Set(target.clone(), id.clone()), cx);
@@ -200,6 +202,9 @@ impl View {
     }
 
     pub(super) fn visit_apps(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if !matches!(self.shown, Shown::App(_)) {
+            self.applications.all_types = false;
+        }
         let here = visible && self.shown.page() == Some(Page::Apps.id());
         if here != self.applications.visible {
             self.applications.visible = here;
@@ -223,7 +228,7 @@ impl View {
                 view.applications.busy = false;
                 view.applications.snapshot = Some(snapshot);
                 if adding && error.is_none() && view.shown == Shown::AddStartup {
-                    view.shown = Shown::Page(Page::Apps.id());
+                    view.shown = Shown::Startup;
                 }
                 view.applications.error = error;
                 cx.notify();
@@ -249,6 +254,7 @@ impl View {
         let rows = snapshot.roles.iter().map(|menu| menu.row(self.applications.busy, self.is_narrow, cx));
         let open = icon_button("other-types", Icon::ChevronRight)
             .tooltip("Other File Types")
+            .focusable()
             .on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.show(Shown::FileTypes, window, cx)));
         let weak = cx.weak_entity();
         let types = prefs::row("other-types-row".into(), "Other File Types…")
@@ -257,7 +263,7 @@ impl View {
                 let _ = weak.update(cx, |view, cx| view.show(Shown::FileTypes, window, cx));
             })
             .build(cx);
-        groups.push(prefs::group(Some("Default Apps".into())).rows(rows).rows([types]));
+        groups.push(prefs::group(None).rows(rows).rows([types]));
         groups
     }
 
@@ -278,10 +284,11 @@ impl View {
             filtered.take(count + 1).map(|menu| menu.row(self.applications.busy, self.is_narrow, cx)).collect();
         if rows.len() > count {
             rows.pop();
-            let more = button("more-types", "Show More").on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                view.applications.more += 40;
-                cx.notify();
-            }));
+            let more =
+                button("more-types", "Show More").focusable().on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                    view.applications.more += 40;
+                    cx.notify();
+                }));
             rows.push(h_flex().justify_center().py(px(10.)).child(more).into_any_element());
         }
         if rows.is_empty() {
@@ -294,19 +301,35 @@ impl View {
     pub(super) fn defaults_for(&self, app: &str, cx: &Context<Self>) -> Vec<prefs::Group> {
         let mut groups = self.app_message(cx);
         let Some(snapshot) = &self.applications.snapshot else { return groups };
-        let rows = snapshot.types.iter().filter(|menu| menu.current.as_deref() == Some(app)).filter_map(|menu| {
+        let types = snapshot.types.iter().filter(|menu| menu.current.as_deref() == Some(app));
+        let count = types.clone().count();
+        let limit = if self.applications.all_types { count } else { 4 };
+        let rows = types.take(limit).filter_map(|menu| {
             let Target::Type(kind) = &menu.target else { return None };
             let mut row = prefs::row(format!("default-{kind}-row"), menu.target.label());
             if menu.reset {
                 let key = kind.clone();
-                let reset = button(format!("reset-{kind}"), "Reset").disabled(self.applications.busy).on_click(
-                    cx.listener(move |view, _: &ClickEvent, _, cx| view.change_app(Change::Reset(key.clone()), cx)),
-                );
+                let reset = button(format!("reset-{kind}"), "Reset")
+                    .tab_stop(!self.applications.busy)
+                    .disabled(self.applications.busy)
+                    .on_click(
+                        cx.listener(move |view, _: &ClickEvent, _, cx| view.change_app(Change::Reset(key.clone()), cx)),
+                    );
                 row = row.control(reset);
             }
             Some(row.build(cx))
         });
-        groups.push(prefs::group(Some("Default For".into())).rows(rows));
+        let toggle = (count > 4).then(|| {
+            let label = if self.applications.all_types { "Show Less".into() } else { format!("Show All {count}") };
+            button("all-app-types", label)
+                .focusable()
+                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                    view.applications.all_types = !view.applications.all_types;
+                    cx.notify();
+                }))
+                .into_any_element()
+        });
+        groups.push(prefs::group(Some("Default For".into())).beside(toggle).rows(rows));
         groups
     }
 }

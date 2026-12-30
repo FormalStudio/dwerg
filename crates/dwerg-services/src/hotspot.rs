@@ -7,9 +7,10 @@ use async_io::Timer;
 use dwerg_setup::wifi::activation::{self, NotBegun};
 use fs_dbus::{Props, prop};
 use futures_lite::{StreamExt, future};
-use zbus::{Connection, MatchRule, MessageStream, message::Type, zvariant::OwnedObjectPath};
+use zbus::{Connection, MatchRule, message::Type, zvariant::OwnedObjectPath};
 use zeroize::Zeroizing;
 
+use crate::bus::{self, Again, owners};
 use crate::network::{
     ACTIVE, DEVICE, PROFILE, ROOT, SAVED, SERVICE, SETTINGS, Settings, WIRELESS, call, is_refused, nothing, owner,
     properties, uuid, value,
@@ -288,10 +289,7 @@ pub async fn follow(
 ) -> zbus::Result<()> {
     // Those of the devices and those of what they run: either can be the last to say that it is there.
     let states = MatchRule::builder().msg_type(Type::Signal).sender(SERVICE)?.member("StateChanged")?.build();
-    let mut states = MessageStream::for_match_rule(states, bus, None).await?;
-    let owner = MatchRule::builder().msg_type(Type::Signal).sender("org.freedesktop.DBus")?;
-    let owner = owner.member("NameOwnerChanged")?.arg(0, SERVICE)?.build();
-    let mut owners = MessageStream::for_match_rule(owner, bus, None).await?;
+    let mut changes = bus::hear(bus, [states, owners(SERVICE)?], Again::when(|_| true)).await?;
     let mut told = None;
     loop {
         // Without NetworkManager there is none.
@@ -305,7 +303,7 @@ pub async fn follow(
                 told = Some(now.clone());
                 hear(now.clone());
             }
-            let changed = async { future::or(states.next(), owners.next()).await.map(|_| true) };
+            let changed = async { changes.next().await.map(|()| true) };
             let counts = async {
                 match now {
                     Some(_) => Timer::after(COUNTED).await,
@@ -319,5 +317,53 @@ pub async fn follow(
                 Some(false) => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::bus::tests::{answer, flooded};
+    use zbus::zvariant::Value;
+
+    #[test]
+    fn many_devices_that_change_hold_up_no_answer() {
+        let at = |path: &'static str| OwnedObjectPath::try_from(path).unwrap();
+        let answers = |call: &zbus::Message| {
+            let (header, body) = (call.header(), call.body());
+            match header.member().unwrap().as_str() {
+                "GetDevices" => answer(call, &vec![at("/device")]),
+                "GetSettings" => {
+                    let wifi = HashMap::from([("mode", Value::from("ap")), ("ssid", Value::from(b"Boat".to_vec()))]);
+                    answer(call, &HashMap::from([(WIFI, wifi)]))
+                }
+                _ => {
+                    let of = body.deserialize::<&str>().unwrap();
+                    let about = match of {
+                        DEVICE => vec![
+                            ("State", Value::from(100_u32)),
+                            ("DeviceType", Value::from(2_u32)),
+                            ("Interface", Value::from("wlan0")),
+                            ("ActiveConnection", Value::from(at("/active").into_inner())),
+                        ],
+                        ACTIVE => vec![
+                            ("Connection", Value::from(at("/profile").into_inner())),
+                            ("State", Value::from(2_u32)),
+                        ],
+                        _ => Vec::new(),
+                    };
+                    answer(call, &about.into_iter().collect::<HashMap<_, _>>())
+                }
+            }
+        };
+        flooded(SERVICE, [ROOT, DEVICE, "StateChanged"], &(100_u32, 90_u32, 0_u32), answers, async |bus| {
+            let (tells, told) = async_channel::unbounded();
+            let follows = follow(bus, |_| Ok(0), |now| _ = tells.try_send(now));
+            let now = future::or(async { follows.await.ok().and(None) }, async { told.recv().await.ok() }).await;
+            let is = Running { name: "Boat".into(), interface: "wlan0".into(), clients: Some(0) };
+            assert_eq!(now, Some(Some(is)));
+        });
     }
 }

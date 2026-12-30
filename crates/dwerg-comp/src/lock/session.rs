@@ -84,6 +84,7 @@ impl State {
 
     /// Ends the session in the way the shell asked for.
     pub fn end_session(&mut self, how: End) {
+        self.keep_session(true);
         self.leave_session(move |state| state.tell_bus(|bus| bus.end_session(how)));
     }
 
@@ -96,6 +97,7 @@ impl State {
                 self.finish_session();
             }
         } else {
+            self.keep_session(false);
             self.leave_session(Self::finish_session);
         }
     }
@@ -193,6 +195,7 @@ impl State {
         self.cancel(end.timer);
         self.show_own_paper();
         self.start_shell_again();
+        self.session_changed();
         if end.locked || self.sleep.is_some() {
             self.start_lock();
         } else {

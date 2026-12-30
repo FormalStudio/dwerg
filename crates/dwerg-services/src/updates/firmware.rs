@@ -353,6 +353,8 @@ pub(super) async fn install(system: &Connection, what: &Firmware, mut hear: impl
         std::future::pending::<Result<(), Error>>().await
     };
     or(follows, writes).await?;
+    // Nobody reads it any more, and a full one would hold up the next answer.
+    drop(changes);
     let devices: Vec<Props> = daemon.call("GetDevices", &()).await?;
     let part = devices.iter().find(|device| prop::<String>(device, "DeviceId").as_deref() == Some(&what.device));
     Ok(part.is_some_and(needs_start))

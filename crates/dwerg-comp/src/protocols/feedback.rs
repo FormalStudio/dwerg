@@ -32,7 +32,7 @@ use crate::{
     access::Kind,
     backend::{Gpu, Plane},
     state::ClientState,
-    surface::root_of,
+    surface::{mapped::can_reach, root_of},
 };
 
 pub(super) struct Buffers {
@@ -45,8 +45,9 @@ pub(super) struct Buffers {
     /// The kinds of pixels that the globals were made with. A client is ended for a buffer of any other, so nothing is told
     /// of those, also when a GPU comes later that reads more.
     codes: HashSet<Fourcc>,
-    /// What was made for windows so far: for a GPU to draw with, one to show it, and the output that it fills.
-    made: HashMap<(DeviceId, Option<DeviceId>, Option<OutputId>), DmabufFeedback>,
+    /// What was made for windows so far: for a GPU to draw with, one to show it, the output that it fills, and whether it is
+    /// for Xwayland.
+    made: HashMap<(DeviceId, Option<DeviceId>, Option<OutputId>, bool), DmabufFeedback>,
 }
 
 impl Buffers {
@@ -79,20 +80,26 @@ fn maker(gpus: &[Gpu], game: bool, format: Format) -> Option<&Gpu> {
 }
 
 /// The layouts for what is drawn on one GPU and shown by another, and those of them that a plane of that one takes.
-fn layouts(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Plane>) -> (FormatSet, Option<(Dev, FormatSet)>) {
+fn layouts(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Plane>, x11: bool) -> (FormatSet, Option<(Dev, FormatSet)>) {
     let both = |a: &FormatSet, b: &FormatSet| a.intersection(b).copied().collect::<FormatSet>();
     let is_some = |formats: &FormatSet| formats.iter().next().is_some();
+    let named = |formats: &FormatSet| {
+        let named: FormatSet = formats.iter().filter(|it| it.modifier != Modifier::Invalid).copied().collect();
+        Some(named).filter(is_some)
+    };
     if let Some(other) = shows.filter(|shows| shows.device != own.device) {
-        // It is copied on the way, so no plane gets it as it is.
-        let shared = Some(both(&own.formats, &other.formats)).filter(is_some);
-        return (shared.unwrap_or_else(|| own.formats.clone()), None);
+        // It is copied on the way, so no plane gets it as it is. Without a word on its layout nobody else can read it.
+        let shared = named(&both(&own.formats, &other.formats));
+        // Xwayland has its buffers from GBM. When that makes none in the layouts it is told, it takes one in another layout
+        // and does not say in which.
+        let shared = shared.and_then(|shared| if x11 { named(&both(&shared, &own.drawn)) } else { Some(shared) });
+        return (shared.or_else(|| named(&own.formats)).unwrap_or_else(|| own.formats.clone()), None);
     }
     // Each kind of pixels is also there without a word on its layout. Offered that, a driver takes one that suits itself,
     // so it is only offered for a plane that names no layouts at all.
     let direct = plane.map(|plane| {
         let all = both(&plane.formats, &own.formats);
-        let named: FormatSet = all.iter().filter(|format| format.modifier != Modifier::Invalid).copied().collect();
-        (plane.node, if is_some(&named) { named } else { all })
+        (plane.node, named(&all).unwrap_or(all))
     });
     (own.formats.clone(), direct.filter(|(_, formats)| is_some(formats)))
 }
@@ -105,8 +112,8 @@ fn everything(own: &Gpu, gpus: &[Gpu]) -> FormatSet {
     own.formats.iter().chain(others).copied().collect()
 }
 
-fn feedback(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Plane>) -> std::io::Result<DmabufFeedback> {
-    let (formats, direct) = layouts(own, shows, plane);
+fn feedback(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Plane>, x11: bool) -> std::io::Result<DmabufFeedback> {
+    let (formats, direct) = layouts(own, shows, plane, x11);
     let mut feedback = DmabufFeedbackBuilder::new(own.node, formats);
     if let Some((node, formats)) = direct {
         feedback = feedback.add_preference_tranche(node, TrancheFlags::Scanout, formats, 4..=6);
@@ -169,7 +176,7 @@ impl State {
         for game in [false, true] {
             let Some(own) = own(&buffers.gpus, game) else { continue };
             let all = DmabufFeedbackBuilder::new(own.node, everything(own, &buffers.gpus)).build();
-            let (all, made) = match all.and_then(|all| Ok((all, feedback(own, None, None)?))) {
+            let (all, made) = match all.and_then(|all| Ok((all, feedback(own, None, None, game)?))) {
                 Ok(both) => both,
                 Err(error) => {
                     tracing::error!(%error, "apps are not told which buffers they can share");
@@ -231,16 +238,17 @@ impl State {
         let shows = output.and_then(|output| self.outputs.info(output)).map(|info| info.device);
         let window = self.xdg.window(root).and_then(|id| self.desktop.layout().window(id));
         let fills = output.filter(|_| window.is_some_and(|window| window.state.fullscreen));
-        let game = self.is_game(root) || root.client().as_ref().is_some_and(crate::x11::is_xwayland);
+        let x11 = root.client().as_ref().is_some_and(crate::x11::is_xwayland);
+        let game = x11 || self.is_game(root);
         let buffers = &mut self.protocols.buffers;
         let own = own(&buffers.gpus, game)?;
         let shows = buffers.gpus.iter().find(|gpu| Some(gpu.device) == shows);
-        let key = (own.device, shows.map(|gpu| gpu.device), fills);
+        let key = (own.device, shows.map(|gpu| gpu.device), fills, x11);
         if let Some(made) = buffers.made.get(&key) {
             return Some(made.clone());
         }
         let plane = fills.and_then(|output| self.backend.plane(output));
-        let made = feedback(own, shows, plane.as_ref())
+        let made = feedback(own, shows, plane.as_ref(), x11)
             .inspect_err(|error| tracing::warn!(%error, "an app is not told which buffers suit its window"));
         let made = made.ok()?;
         buffers.made.insert(key, made.clone());
@@ -256,19 +264,27 @@ impl DmabufHandler for State {
     fn dmabuf_imported(&mut self, global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
         let buffers = &self.protocols.buffers;
         let mut readers = readers(self.backend.devices(), &buffers.gpus);
-        if dmabuf.node().is_none()
+        let is_unnamed = dmabuf.node().is_none();
+        if is_unnamed
             && buffers.gpus.len() > 1
             && let Some(gpu) = maker(&buffers.gpus, buffers.games == Some(*global), dmabuf.format())
         {
             dmabuf.set_node(DrmNode::from_dev_id(gpu.node).ok());
             readers.sort_by_key(|device| *device != gpu.device);
         }
-        let reads = |device| {
+        let mut reads = |device| {
             let renderer = self.backend.renderer(device);
-            renderer.is_some_and(|renderer| renderer.gles().import_dmabuf(&dmabuf, None).is_ok())
+            let gles = renderer.map(|renderer| renderer.gles());
+            gles.is_some_and(|gles| can_reach(gles, &dmabuf) && gles.import_dmabuf(&dmabuf, None).is_ok())
         };
-        if !readers.into_iter().any(reads) {
-            return notifier.failed();
+        let first = readers.first().copied();
+        let Some(reader) = readers.into_iter().find(|device| reads(*device)) else { return notifier.failed() };
+        // The client has drawn it on another GPU than it was told to.
+        if is_unnamed
+            && Some(reader) != first
+            && let Some(gpu) = self.protocols.buffers.gpus.iter().find(|gpu| gpu.device == reader)
+        {
+            dmabuf.set_node(DrmNode::from_dev_id(gpu.node).ok());
         }
         if let Err(error) = notifier.successful::<Self>() {
             tracing::debug!(%error, "a client left while its buffer was read");
@@ -297,6 +313,7 @@ mod tests {
             node: 226 << 8 | u64::from(128 + number),
             integrated,
             formats: formats(modifiers),
+            drawn: formats(modifiers),
         }
     }
 
@@ -338,22 +355,35 @@ mod tests {
         let apps = gpu(0, true, &[TILED, Modifier::Linear]);
         let other = gpu(1, false, &[BLOCKS, Modifier::Linear]);
         let plane = Plane { node: 226 << 8, formats: formats(&[TILED, BLOCKS]) };
-        let (here, direct) = layouts(&apps, Some(&apps), Some(&plane));
+        let (here, direct) = layouts(&apps, Some(&apps), Some(&plane), false);
         assert_eq!(modifiers(&here), [TILED, Modifier::Linear]);
         assert_eq!(direct.map(|(node, formats)| (node, modifiers(&formats))), Some((226 << 8, vec![TILED])));
         let any = |named: &[Modifier]| {
             let gpu = gpu(0, true, &[TILED, BLOCKS, Modifier::Invalid]);
             let all: Vec<_> = named.iter().copied().chain([Modifier::Invalid]).collect();
             let plane = Plane { node: 226 << 8, formats: formats(&all) };
-            layouts(&gpu, Some(&gpu), Some(&plane)).1.map(|(_, formats)| modifiers(&formats))
+            layouts(&gpu, Some(&gpu), Some(&plane), false).1.map(|(_, formats)| modifiers(&formats))
         };
         assert_eq!(any(&[TILED]), Some(vec![TILED]), "the GPU would take blocks, which the plane does not show");
         assert_eq!(any(&[]), Some(vec![Modifier::Invalid]));
-        let (there, direct) = layouts(&apps, Some(&other), Some(&plane));
+        let (there, direct) = layouts(&apps, Some(&other), Some(&plane), false);
         assert_eq!(modifiers(&there), [Modifier::Linear]);
         assert!(direct.is_none());
         let strange = gpu(1, false, &[BLOCKS]);
         let apps = gpu(0, true, &[TILED]);
-        assert_eq!(modifiers(&layouts(&apps, Some(&strange), None).0), [TILED], "at least it can draw");
+        assert_eq!(modifiers(&layouts(&apps, Some(&strange), None, false).0), [TILED], "at least it can draw");
+    }
+
+    #[test]
+    fn an_x11_window_on_the_screen_of_the_other_gpu_gets_layouts_with_a_name_that_its_own_draws_into() {
+        let other = gpu(0, true, &[TILED, Modifier::Linear, Modifier::Invalid]);
+        let mut own = gpu(1, false, &[BLOCKS, Modifier::Linear, Modifier::Invalid]);
+        let offered = |own: &Gpu, x11| modifiers(&layouts(own, Some(&other), None, x11).0);
+        assert_eq!(offered(&own, true), [Modifier::Linear]);
+        own.drawn = formats(&[BLOCKS, Modifier::Invalid]);
+        assert_eq!(offered(&own, true), [BLOCKS, Modifier::Linear], "NVIDIA");
+        assert_eq!(offered(&own, false), [Modifier::Linear], "a driver's own buffers can be linear");
+        let silent = gpu(1, false, &[Modifier::Invalid]);
+        assert_eq!(offered(&silent, true), [Modifier::Invalid], "a driver without explicit layouts");
     }
 }

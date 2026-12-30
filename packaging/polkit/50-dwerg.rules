@@ -5,6 +5,13 @@ polkit.addRule(function (action, subject) {
     }
 });
 
+// A login screen that greetd put in front of a desktop in use goes back to it, and locks it first.
+polkit.addRule(function (action, subject) {
+    if (action.id === "org.freedesktop.login1.lock-sessions" && subject.user === "dwerg-greeter" && subject.local) {
+        return polkit.Result.YES;
+    }
+});
+
 // Somebody at the displays can have another login screen come beside their session, as they can with GDM. It only lets in who
 // has a password, and there are four of them.
 polkit.addRule(function (action, subject) {

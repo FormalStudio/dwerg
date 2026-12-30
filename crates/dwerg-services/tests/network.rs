@@ -19,11 +19,15 @@ use dwerg_services::{
     machine::network::{NetworkManager, forget},
     network::{self, Authority, Enterprise, EnterpriseError, Inner, Keeps, Method, SignIn},
 };
-use dwerg_setup::wifi::{Security, Wifi};
+use dwerg_setup::wifi::{JoinError, Security, Wifi};
 use fake::{Fake, Joins, Props};
 use futures_lite::future::{self, or};
 use user::{User, soon};
-use zbus::{Connection, connection::Builder, zvariant::OwnedValue};
+use zbus::{
+    Connection,
+    connection::Builder,
+    zvariant::{OwnedObjectPath, OwnedValue},
+};
 
 const PORTAL: u32 = 2;
 const LIMITED: u32 = 3;
@@ -203,7 +207,7 @@ fn a_profile_of_each_method_is_read_as_it_was_saved_and_its_secret_is_only_with_
         let machine = Fake::start();
         block_on(async {
             let bus = connect(&machine).await;
-            let path = network::save(&bus, one, false, None).await.unwrap();
+            let path = network::save(&bus, one, Security::Wpa2Eap, None).await.unwrap();
             let read = network::read(&bus, &path).await.unwrap();
             assert!(read == Enterprise { secret: None, ..one.clone() }, "{eap} {inner}");
             let saved = machine.saved().remove(0);
@@ -225,7 +229,7 @@ fn a_profile_of_each_method_is_read_as_it_was_saved_and_its_secret_is_only_with_
 
             // What was not written stays, and so does the secret.
             let edited = Enterprise { identity: "you@example.org".into(), secret: None, ..one.clone() };
-            assert_eq!(network::save(&bus, &edited, false, Some(&path)).await.unwrap(), path);
+            assert_eq!(network::save(&bus, &edited, Security::Wpa2Eap, Some(&path)).await.unwrap(), path);
             assert!(network::read(&bus, &path).await.unwrap() == edited);
             let after = machine.saved().remove(0);
             assert_eq!(text(&after["802-1x"], secret), "not in any file");
@@ -254,7 +258,7 @@ fn a_profile_that_cannot_work_or_is_not_known_is_not_saved() {
             keeps: Keeps::Nobody,
             hidden: false,
         };
-        let save = async |one: Enterprise| network::save(&bus, &one, false, None).await.unwrap_err();
+        let save = async |one: Enterprise| network::save(&bus, &one, Security::Wpa2Eap, None).await.unwrap_err();
         let nameless = save(Enterprise { network: String::new(), ..base.clone() }).await;
         assert!(matches!(nameless, EnterpriseError::Network));
         let nobody = save(Enterprise { identity: " ".into(), ..base.clone() }).await;
@@ -270,7 +274,7 @@ fn a_profile_that_cannot_work_or_is_not_known_is_not_saved() {
 
         machine.network("Home", 80, 0x100, true);
         assert!(network::profiles(&bus).await.unwrap().is_empty(), "one with a password only is none of these");
-        let path = network::save(&bus, &base, true, None).await.unwrap();
+        let path = network::save(&bus, &base, Security::Wpa3SuiteB192, None).await.unwrap();
         let of = |all: Vec<_>| {
             all.into_iter().find(|all: &std::collections::HashMap<String, Props>| all.contains_key("802-1x"))
         };
@@ -278,6 +282,65 @@ fn a_profile_that_cannot_work_or_is_not_known_is_not_saved() {
         assert_eq!(text(&saved["802-11-wireless-security"], "key-mgmt"), "wpa-eap-suite-b-192");
         assert_eq!(text(&saved["802-1x"], "password-flags"), "2");
         assert_eq!(network::read(&bus, &path).await.unwrap().keeps, Keeps::Nobody);
+    });
+}
+
+/// What the profile at this path may join.
+fn mode(machine: &Fake, at: &OwnedObjectPath) -> (String, Option<Vec<String>>) {
+    let all = machine.profile(at.as_str()).unwrap().remove("802-11-wireless-security").unwrap();
+    let protocols = all.get("proto").map(|it| Vec::<String>::try_from(it.try_clone().unwrap()).unwrap());
+    (text(&all, "key-mgmt"), protocols)
+}
+
+#[test]
+fn a_hidden_network_with_wpa2_and_an_identity_is_not_joined_with_wpa() {
+    let machine = Fake::start();
+    machine.wifi();
+    let point = machine.network("Office", 80, 0, false);
+    machine.ages(&point, 0x200);
+    block_on(async {
+        let bus = connect(&machine).await;
+        let office = Enterprise {
+            network: "Office".into(),
+            identity: "me".into(),
+            anonymous: String::new(),
+            method: Method::Peap,
+            authority: Authority::Unchecked,
+            server: String::new(),
+            secret: Some("a password".to_owned().into()),
+            keeps: Keeps::NetworkManager,
+            hidden: true,
+        };
+        let any = ("wpa-eap".to_owned(), None);
+        let newer = ("wpa-eap".to_owned(), Some(vec!["rsn".to_owned()]));
+        let wifi = Wifi::new(&bus, None).await.unwrap();
+        let wider = network::save(&bus, &office, Security::WpaEap, None).await.unwrap();
+        assert_eq!(mode(&machine, &wider), any);
+        let before = machine.profile(wider.as_str());
+        let hidden = async || wifi.join_hidden("Office", Security::Wpa2Eap, None, |_| ()).await;
+        assert_eq!(hidden().await, Err(JoinError::NeedsIdentity));
+        assert!(machine.asked().is_empty());
+
+        let made = network::save(&bus, &office, Security::Wpa2Eap, None).await.unwrap();
+        assert_eq!(mode(&machine, &made), newer);
+        assert_eq!(wifi.join_saved(&made, "Office", Security::Wpa2Eap, |_| ()).await, Err(JoinError::OutOfReach));
+        assert_eq!((machine.runs(), machine.profile(wider.as_str())), (None, before));
+        // The one that is for WPA still is.
+        wifi.join_saved(&wider, "Office", Security::WpaEap, |_| ()).await.unwrap();
+        assert_eq!(machine.runs().as_deref(), Some(wider.as_str()));
+
+        machine.secure(&point, 0x200);
+        hidden().await.unwrap();
+        assert_eq!(machine.runs().as_deref(), Some(made.as_str()));
+        assert_eq!(machine.saved().len(), 2);
+
+        // Who changes what is saved does not change what it may join, unless the network has only WPA.
+        for (at, is) in [(&wider, &any), (&made, &newer)] {
+            network::save(&bus, &office, Security::Wpa2Eap, Some(at)).await.unwrap();
+            assert_eq!(mode(&machine, at), *is);
+        }
+        network::save(&bus, &office, Security::WpaEap, Some(&made)).await.unwrap();
+        assert_eq!(mode(&machine, &made), any);
     });
 }
 
@@ -299,7 +362,7 @@ fn what_a_network_was_tried_with_is_no_profile_and_is_forgotten_with_it() {
             keeps: Keeps::NetworkManager,
             hidden: false,
         };
-        let path = network::save(&bus, &office, false, None).await.unwrap();
+        let path = network::save(&bus, &office, Security::Wpa2Eap, None).await.unwrap();
         // It is saved as one that does not hide, so that is tried first.
         let wifi = Wifi::new(&bus, None).await.unwrap();
         wifi.join_hidden("Office", Security::Wpa2Eap, None, |_| ()).await.unwrap();

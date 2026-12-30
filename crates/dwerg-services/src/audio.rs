@@ -5,7 +5,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     convert::Infallible,
     ffi::OsString,
     io,
@@ -230,6 +230,14 @@ impl Sound {
         self.streams().any(|(node, active)| {
             active && !is_ours(node) && self.level(node, now).is_none_or(|level| !level.muted && level.volume > 0.)
         })
+    }
+
+    /// The processes that a stream which goes now, in or out, says it is from, and none for one that does not say.
+    pub fn at_work(&self) -> BTreeSet<Option<u32>> {
+        let active = self.graph.links.values().filter(|link| link.state == LinkState::Active);
+        let ends = active.flat_map(|link| [link.output_node, link.input_node]);
+        let nodes = ends.filter_map(|id| self.graph.nodes.get(&id));
+        nodes.filter(|node| node.is_stream()).map(|node| node.app().pid).collect()
     }
 
     /// Whether an app records from a microphone.
@@ -505,8 +513,10 @@ mod tests {
         sound.hear(Event::Link(link(21, LinkState::Paused)));
         let streams = |sound: &Sound| sound.streams().map(|(node, heard)| (node.id, heard)).collect::<Vec<_>>();
         assert_eq!(streams(&sound), [(20, true), (21, false)]);
+        assert_eq!(sound.at_work(), [Some(400)].into());
         sound.hear(Event::Link(link(20, LinkState::Paused)));
         assert_eq!(streams(&sound), [(20, false), (21, false)]);
+        assert_eq!(sound.at_work(), [].into());
         assert_eq!(sound.streams().next().unwrap().0.app().pid, Some(400));
     }
 

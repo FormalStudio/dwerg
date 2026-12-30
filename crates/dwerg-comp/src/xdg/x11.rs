@@ -248,6 +248,10 @@ impl State {
     pub(crate) fn remove_x11_window(&mut self, id: WindowId) {
         self.stop_asking(id);
         self.bar_switched(id);
+        self.is_not_back(id);
+        if let Some(surface) = self.xdg.surface(id).cloned() {
+            self.window_goes(id, &surface);
+        }
         let Some(entry) = self.xdg.windows.remove(&id) else { return };
         if entry.mapped {
             self.unmap_window(id, entry.toplevel.wl_surface());

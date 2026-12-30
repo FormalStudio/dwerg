@@ -1089,6 +1089,32 @@ fn a_session_that_begins_away_from_the_seat_takes_over_when_it_gets_there() {
 }
 
 #[test]
+fn a_card_that_another_program_took_without_a_word_is_asked_for_again() {
+    let mut displays = on_one_clear_card();
+    displays.add_card(SECOND);
+    assert!(displays.next(SECOND).is_some());
+    displays.cleared(SECOND, Ok(Vec::new()));
+    displays.taken(SECOND);
+    assert!(displays.ours(FIRST) && !displays.ours(SECOND));
+    for result in [Err(Refusal::Taken), Ok(Vec::new())] {
+        assert!(matches!(displays.next(SECOND), Some(Step::Clear { takes_over: false })));
+        displays.cleared(SECOND, result);
+    }
+    assert!(displays.ours(SECOND));
+}
+
+#[test]
+fn a_card_that_goes_while_it_is_asked_for_is_not_asked_again() {
+    let mut displays = on_one_clear_card();
+    displays.add_card(SECOND);
+    assert!(matches!(displays.next(SECOND), Some(Step::Clear { .. })));
+    displays.card_gone(SECOND);
+    displays.cleared(SECOND, Err(Refusal::Taken));
+    assert!(displays.next(SECOND).is_none());
+    assert!(!displays.at_work(SECOND));
+}
+
+#[test]
 fn a_card_that_is_gone_is_not_asked_again() {
     let mut world = World::new(1);
     while world.displays.known().count() == 0 {
@@ -1384,4 +1410,30 @@ fn what_is_put_out_on_one_card_goes_when_the_other_has_something() {
     assert_eq!(settled(&mut world), [(0, 0)]);
     (world.sockets, world.staying) = ([Some(0), None, Some(1)], BTreeMap::new());
     assert_eq!(settled(&mut world), [(1, 1)]);
+}
+
+#[test]
+fn a_monitor_of_the_last_session_has_the_number_that_was_said_for_it() {
+    let id = |number| OutputId::new(number).unwrap();
+    let identity = |serial: usize| Monitor::fake(&format!("{serial}"), "DP-7", MODES as u16, Vec::new()).identity;
+    let known = [(id(9), identity(1)), (id(4), identity(2)), (id(6), identity(0))];
+    let said = |world: &World, numbers: Vec<(OutputId, OutputId)>| {
+        let of = |had| numbers.iter().find(|(old, _)| *old == id(had)).unwrap().1;
+        assert_eq!(numbers.iter().map(|(_, new)| *new).collect::<BTreeSet<_>>().len(), known.len());
+        assert_eq!([world.numbers[&0], world.numbers[&1]], [of(6), of(9)]);
+        of(4)
+    };
+    for is_early in [true, false] {
+        let mut world = World::new(2);
+        (world.cards, world.obeys, world.pipes) = ([FIRST, FIRST, SECOND], true, 2);
+        let early = is_early.then(|| world.displays.recall(&known));
+        world.sockets = [Some(0), Some(1), None];
+        settled(&mut world);
+        let numbers = early.unwrap_or_else(|| world.displays.recall(&known));
+        let away = said(&world, numbers);
+        // The one that was away comes later.
+        (world.sockets[2], world.staying) = (Some(2), BTreeMap::new());
+        settled(&mut world);
+        assert_eq!(world.numbers[&2], away);
+    }
 }

@@ -118,7 +118,7 @@ pub(crate) fn open(display: DisplayId, cx: &mut App) -> anyhow::Result<Entity<Os
     Ok(osd)
 }
 
-fn whole(style: &Style) -> Size<Pixels> {
+pub(crate) fn whole(style: &Style) -> Size<Pixels> {
     size(style.em(SIZE.0).ceil(), style.em(SIZE.1).ceil())
 }
 

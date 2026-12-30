@@ -346,6 +346,8 @@ pub enum Command {
     Misread(u32, u32),
     /// Have a GPU draw nothing into a buffer for another one, by its number.
     Undrawn(u32),
+    /// Have a GPU take the clients' buffers as textures only, from which no pixels can be read, by its number.
+    Sampled(u32),
     /// Close a GPU by its number, as when it is taken out of the machine. Its displays are to be lost before.
     CloseGpu(u32),
     /// Have the next frame drawn from the clients' pictures alone, as if nothing had been drawn before it.
@@ -466,7 +468,12 @@ pub enum Client {
     Sandboxed,
     /// The portal.
     Portal,
+    /// An app in the unit [`APP_UNIT`].
+    App,
 }
+
+/// The unit of a [`Client::App`].
+pub const APP_UNIT: &str = "app-dwerg-org.example.Notes@1.service";
 
 /// The answer to a command.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -587,6 +594,8 @@ pub struct Report {
     pub actions: Vec<String>,
     /// The keysyms a screen reader heard of since the last reset, and whether each went up.
     pub heard_keys: Vec<(u32, bool)>,
+    /// What the bus was told last of the apps: the unit of each, whether it needs every core, and whether it is a game.
+    pub needs: Vec<(String, bool, bool)>,
 }
 
 /// One output.
@@ -760,6 +769,7 @@ impl State {
                 let kind = match client {
                     Client::Shell => Kind::Shell,
                     Client::Portal => Kind::portal(),
+                    Client::App => Kind::App(Program { unit: Some(APP_UNIT.into()), ..Program::default() }),
                     Client::Lock => Kind::Lock,
                     Client::Sandboxed => Kind::Sandboxed {
                         engine: None,
@@ -972,6 +982,7 @@ impl State {
                     node,
                     integrated,
                     formats: formats(&codes, &modifiers),
+                    drawn: formats(&codes, &modifiers),
                 };
                 let gpus = (0..).zip(gpus).map(gpu).collect();
                 let argb = [Fourcc::Argb8888 as u32];
@@ -988,6 +999,7 @@ impl State {
             }
             Command::Unread(gpu) => self.surfaces.faults.unread = Some(DeviceId(gpu)),
             Command::Undrawn(gpu) => self.surfaces.faults.undrawn = Some(DeviceId(gpu)),
+            Command::Sampled(gpu) => self.surfaces.faults.sampled = Some(DeviceId(gpu)),
             Command::Misread(gpu, right) => self.surfaces.faults.misread = Some((DeviceId(gpu), right)),
             Command::CloseGpu(gpu) => {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.close(DeviceId(gpu));
@@ -1116,6 +1128,7 @@ impl State {
             wallpapers: self.wallpapers(),
             actions: self.input.done.clone(),
             heard_keys: log.map_or_else(Vec::new, |log| log.heard_keys.clone()),
+            needs: self.told_needs().iter().map(|app| (app.unit.clone(), app.every_core, app.game)).collect(),
         }
     }
 }

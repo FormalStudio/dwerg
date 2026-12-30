@@ -1,8 +1,9 @@
 use crate::model::Desktop;
+use dwerg_services::bus::{Inbox, hear};
 use dwerg_settings::{GamePower, GameRefresh, NotWritten, OverlayPlane, Settings, Tearing, Value, write, write_app};
 use dwerg_ui::gpui::{App, AppContext};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     future::poll_fn,
     path::Path,
     pin::pin,
@@ -12,7 +13,7 @@ use std::{
     },
     task::Poll,
 };
-use zbus::export::futures_core::Stream;
+use zbus::{MatchRule, Message, message::Type};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Row {
@@ -170,21 +171,54 @@ impl Power {
     }
 }
 
+/// Whether the daemon has let go of a hold because the user chose a profile. It answers who holds one before it says anything
+/// of that hold, so of what comes before our number is known only the newest can be ours.
+#[derive(Default)]
+struct Releases {
+    ours: Option<u32>,
+    early: VecDeque<u32>,
+    is_released: bool,
+}
+
+const MAX_EARLY: usize = 256;
+
+impl Inbox for Releases {
+    fn put(&mut self, message: &Message) {
+        let Ok(cookie) = message.body().deserialize::<u32>() else { return };
+        if self.ours.is_some() {
+            self.is_released |= self.ours == Some(cookie);
+            return;
+        }
+        if self.early.len() == MAX_EARLY {
+            self.early.pop_front();
+        }
+        self.early.push_back(cookie);
+    }
+}
+
 async fn hold(profile: &str, ended: async_channel::Receiver<()>, overridden: Arc<AtomicBool>) -> zbus::Result<()> {
     let bus = dwerg_services::bus::system().await?;
     let name = "org.freedesktop.UPower.PowerProfiles";
     let daemon = zbus::Proxy::new(&bus, name, "/org/freedesktop/UPower/PowerProfiles", name).await?;
-    let mut releases = pin!(daemon.receive_signal("ProfileReleased").await?);
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(name)?.interface(name)?;
+    let mut releases = hear(&bus, [rule.member("ProfileReleased")?.build()], Releases::default()).await?;
     if ended.is_closed() || overridden.load(Ordering::Acquire) {
         return Ok(());
     }
     let cookie: u32 = daemon.call("HoldProfile", &(profile, "Playing a game", "dwerg")).await?;
+    releases.with(|all| {
+        all.ours = Some(cookie);
+        all.is_released = std::mem::take(&mut all.early).contains(&cookie);
+    });
     let mut ended = pin!(ended.recv());
+    let mut released = pin!(releases.next_of(|all| all.is_released.then_some(())));
+    let mut is_gone = false;
     let cancelled = poll_fn(|cx| {
-        while let Poll::Ready(Some(signal)) = releases.as_mut().poll_next(cx) {
-            if signal.body().deserialize::<u32>().ok() == Some(cookie) {
+        if !is_gone && let Poll::Ready(released) = released.as_mut().poll(cx) {
+            if released.is_some() {
                 return Poll::Ready(true);
             }
+            is_gone = true;
         }
         ended.as_mut().poll(cx).map(|_| false)
     })

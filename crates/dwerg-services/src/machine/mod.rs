@@ -235,6 +235,11 @@ impl Machine {
         }
     }
 
+    /// The session's as the shell, or none in a program that is not the shell.
+    fn shell(&self) -> Option<Connection> {
+        self.bus.clone().or_else(bus::named)
+    }
+
     /// Tells `hear` of the machine now and each time that something about it changes, for as long as the bus is there.
     pub async fn follow(&self, hear: impl FnMut(Told)) {
         let hear = RefCell::new(hear);
@@ -374,6 +379,7 @@ impl Machine {
 
     /// Who does not want the session to end like this now.
     pub async fn blockers(&self, end: End) -> Vec<Blocker> {
+        session::tell_apps(self.shell(), session::Tells::Asks).await;
         match zip(self.system(), self.session()).await {
             (Ok(system), Ok(user)) => session::blockers(&system, &user, end).await,
             (system, user) => {
@@ -385,6 +391,11 @@ impl Machine {
                 Vec::new()
             }
         }
+    }
+
+    /// The user takes the question about the end back.
+    pub async fn stays(&self) {
+        session::tell_apps(self.shell(), session::Tells::Stays).await;
     }
 
     async fn turn_bluetooth(&self, on: bool) -> Result<(), Failure> {

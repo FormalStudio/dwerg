@@ -149,10 +149,13 @@ fn publish(root: &Path, source: &Path, replacing: Option<&str>) -> io::Result<Ma
     let flags = if let Some(id) = replacing {
         let folder = checked_folder(&root, id)?;
         let (current, _) = load(&folder, Some(id))?;
-        if current.manifest.layout != plugin.manifest.layout {
-            return Err(invalid("A plugin cannot switch between a menu bar item and a layout during an update."));
+        if current.manifest.layout != plugin.manifest.layout
+            || current.manifest.has_view() != plugin.manifest.has_view()
+        {
+            return Err(invalid("An update cannot make another kind of plugin of this one."));
         }
-        on = current.enabled;
+        // The user has agreed to what the copy before could do, and to no more.
+        on = current.enabled && plugin.manifest.is_covered_by(&current.manifest);
         RenameFlags::EXCHANGE
     } else {
         RenameFlags::NOREPLACE

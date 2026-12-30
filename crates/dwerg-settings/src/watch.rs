@@ -79,6 +79,15 @@ impl Watch {
         kept: Option<PathBuf>,
         mut changed: impl FnMut(Settings, Vec<Mistake>) + Send + 'static,
     ) -> (Settings, Vec<Mistake>, io::Result<Self>) {
+        Self::start_timed(file, kept, move |_, settings, mistakes| changed(settings, mistakes))
+    }
+
+    /// A writer needs the start of the read. Parsing and keeping a snapshot can outlast the next write.
+    pub fn start_timed(
+        file: &Path,
+        kept: Option<PathBuf>,
+        mut changed: impl FnMut(Instant, Settings, Vec<Mistake>) + Send + 'static,
+    ) -> (Settings, Vec<Mistake>, io::Result<Self>) {
         let found = tidy(file).unwrap_or_else(|error| {
             tracing::warn!("{}: {error}", file.display());
             Vec::new()
@@ -98,12 +107,12 @@ impl Watch {
                     }
                 };
                 keep(&told.0);
-                while let Some(text) = files.next(&stop, is_written) {
+                while let Some((started, text)) = files.next(&stop, is_written) {
                     let new = read::layered(&files.file, text, &told.0);
                     if new != told {
                         told = new.clone();
                         keep(&new.0);
-                        changed(new.0, new.1);
+                        changed(started, new.0, new.1);
                     }
                 }
             };
@@ -212,7 +221,11 @@ impl Files {
     }
 
     /// Sleeps until the file may be another one, and returns what it says. Nothing when that is over.
-    fn next(&mut self, stop: &Arc<OwnedFd>, is_written: impl Fn(&Path) -> bool) -> Option<Result<String, Unread>> {
+    fn next(
+        &mut self,
+        stop: &Arc<OwnedFd>,
+        is_written: impl Fn(&Path) -> bool,
+    ) -> Option<(Instant, Result<String, Unread>)> {
         let again = self.again.map(|again| Instant::now() + again);
         if let Woken::Stopped = self.wait(stop, again) {
             return None;
@@ -229,6 +242,7 @@ impl Files {
                 }
             }
             let followed = self.follow();
+            let started = Instant::now();
             let text = text(&self.file);
             let says = text.as_ref().map_or(true, |text| !text.trim().is_empty());
             let whole = match &text {
@@ -268,7 +282,7 @@ impl Files {
             // The system's own errors can pass without an event, unlike what is wrong with the file.
             let system = |unread: &Unread| unread.error.raw_os_error().map(io::Error::from_raw_os_error);
             self.tried(followed.err().or_else(|| system(text.as_ref().err()?)));
-            return Some(text);
+            return Some((started, text));
         }
     }
 
@@ -678,9 +692,9 @@ mod tests {
         fs::write(&file, blur(0.1)).unwrap();
         let stop = Arc::new(eventfd(0, EventfdFlags::CLOEXEC).unwrap());
         let _watch = Watch { stop: stop.clone() };
-        assert_eq!(files.next(&stop, is_written).unwrap().unwrap(), blur(0.1));
+        assert_eq!(files.next(&stop, is_written).unwrap().1.unwrap(), blur(0.1));
         fs::write(&file, blur(0.2)).unwrap();
-        assert_eq!(files.next(&stop, is_written).unwrap().unwrap(), blur(0.2));
+        assert_eq!(files.next(&stop, is_written).unwrap().1.unwrap(), blur(0.2));
     }
 
     #[test]
@@ -785,7 +799,7 @@ mod tests {
             }
             false
         };
-        assert_eq!(files.next(&stop, ends).unwrap().unwrap(), blur(0.2));
+        assert_eq!(files.next(&stop, ends).unwrap().1.unwrap(), blur(0.2));
         assert_eq!(asked.get(), LOOKS + 1);
     }
 

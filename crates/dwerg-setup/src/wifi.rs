@@ -111,6 +111,9 @@ pub enum JoinError {
     /// Nothing came of it in time.
     #[error("the network does not answer in time")]
     Timeout,
+    /// The profile that it was to be joined by is for something else now.
+    #[error("the profile of the network has changed")]
+    Changed,
     /// The user may not do this.
     #[error("the user may not join a network")]
     Refused,
@@ -153,6 +156,15 @@ pub fn asks(network: &WifiNetwork) -> Asks {
         () if network.known || !network.security.is_secured() => Asks::Nothing,
         () if network.security.is_enterprise() => Asks::Identity,
         () => Asks::Password,
+    }
+}
+
+/// What a network with security of before WPA2 is called, since a lock alone says too much of it.
+pub fn outdated(security: Security) -> Option<&'static str> {
+    match security {
+        Security::WpaPsk | Security::WpaEap => Some("WPA"),
+        Security::Wep => Some("WEP"),
+        _ => None,
     }
 }
 
@@ -287,12 +299,22 @@ impl Wifi {
         self.join_to(To { device, name, security, is_hidden: true }, password, tell).await
     }
 
-    /// Joins by a profile that is saved, as [`join`](Self::join) does, whatever else is saved for the same network.
-    pub async fn join_saved(&self, profile: &OwnedObjectPath, tell: impl FnMut(Step)) -> Result<(), JoinError> {
+    /// Joins by a profile that is saved, as [`join`](Self::join) does, whatever else is saved for the same network. Another
+    /// program can have changed it since, so it has to be for a network of this name with this security, and for no weaker one.
+    pub async fn join_saved(
+        &self,
+        profile: &OwnedObjectPath,
+        name: &str,
+        security: Security,
+        tell: impl FnMut(Step),
+    ) -> Result<(), JoinError> {
         self.stop().await.ok();
-        let all = call::<Settings>(&self.bus, profile, PROFILE, "GetSettings", &()).await?;
-        let device = self.device(&name_of(&all).ok_or(JoinError::Other)?).await?;
+        let device = self.device(name).await?;
         let mut states = activation::states(&self.bus, &device).await?;
+        // The last thing before NetworkManager is asked: what is changed later is not seen.
+        if !fits(&call(&self.bus, profile, PROFILE, "GetSettings", &()).await?, name, security) {
+            return Err(JoinError::Changed);
+        }
         let number = self.activate(profile.clone(), device);
         let joined = self.ends(number, &mut states, false, tell).await;
         self.is_over(number);
@@ -392,30 +414,30 @@ impl Wifi {
 
     /// What is saved of a network, to join it with this password or as it is.
     ///
-    /// NetworkManager's `wpa-psk` is for WPA2 and WPA3, so it can end on WPA2. It is used for WPA3 only as it is, and only
-    /// for a network that is heard with WPA3: a router that has both, or that had WPA2 when this was saved. Who asks for
-    /// WPA3 by name, or gives a password for it, gets WPA3 or nothing.
+    /// NetworkManager's `wpa-psk` and `wpa-eap` are for WPA2 and WPA3, and for WPA too where the profile does not say
+    /// otherwise, which few do. One that can end on less than the network has is only used as it is, and only for a network
+    /// that is heard. Who asks for WPA2 or WPA3 by name, or gives a password for it, gets that or nothing.
     async fn saved(
         &self,
         network: &To<'_>,
         password: Option<&str>,
     ) -> zbus::Result<Option<(OwnedObjectPath, Settings)>> {
-        let can_be_mixed = network.security == Security::Sae && !network.is_hidden && password.is_none();
-        let mut mixed = None;
+        let is_as_it_is = !network.is_hidden && password.is_none();
+        let mut wider = None;
         for path in call::<Vec<OwnedObjectPath>>(&self.bus, SETTINGS, SAVED, "ListConnections", &()).await? {
             // Another user's cannot be read.
             let Ok(all) = call::<Settings>(&self.bus, &path, PROFILE, "GetSettings", &()).await else { continue };
             let is_it = fits(&all, network.name, network.security);
-            let is_mixed = can_be_mixed && mixed.is_none() && fits(&all, network.name, Security::Wpa2Psk);
-            if !(is_it || is_mixed) || is_temporary(&self.bus, &path).await {
+            let is_wider = is_as_it_is && wider.is_none() && allows(&all, network.name, network.security);
+            if !(is_it || is_wider) || is_temporary(&self.bus, &path).await {
                 continue;
             }
             if is_it {
                 return Ok(Some((path, all)));
             }
-            mixed = Some((path, all));
+            wider = Some((path, all));
         }
-        Ok(mixed)
+        Ok(wider)
     }
 
     /// Has NetworkManager begin, by what is saved or by a new profile. Gives the number of the attempt, and the profile that
@@ -593,7 +615,11 @@ impl Wifi {
             _ => password.map(|_| "wpa-psk"),
         };
         if let Some(management) = management {
-            all.insert(SECURITY.into(), HashMap::from([("key-mgmt".into(), own(management)?)]));
+            let mut security = HashMap::from([("key-mgmt".into(), own(management)?)]);
+            if network.security == Security::Wpa2Psk {
+                security.insert("proto".into(), own(vec!["rsn"])?);
+            }
+            all.insert(SECURITY.into(), security);
         }
         change(&mut all, network.is_hidden, password)?;
         Ok(all)
@@ -647,17 +673,42 @@ fn name_of(all: &Settings) -> Option<String> {
     Some(String::from_utf8_lossy(&ssid).into_owned())
 }
 
+fn management(all: &Settings) -> Option<&str> {
+    <&str>::try_from(all.get(SECURITY)?.get("key-mgmt")?).ok()
+}
+
+/// What a profile of WPA may use: `wpa`, and `rsn` for WPA2 and later. NetworkManager takes none for both.
+fn protocols(all: &Settings) -> Vec<String> {
+    let said = || Vec::<String>::try_from(all.get(SECURITY)?.get("proto")?.try_clone().ok()?).ok();
+    let said = said().unwrap_or_default();
+    if said.is_empty() { vec!["wpa".into(), "rsn".into()] } else { said }
+}
+
+/// Whether a profile can join the network of this name with this security, though it can join a weaker one of that name.
+fn allows(all: &Settings, name: &str, security: Security) -> bool {
+    let wider = match security {
+        Security::Wpa2Psk | Security::Sae => "wpa-psk",
+        Security::Wpa2Eap => "wpa-eap",
+        _ => return false,
+    };
+    management(all) == Some(wider)
+        && protocols(all).iter().any(|it| it == "rsn")
+        && name_of(all).is_some_and(|it| it == name)
+}
+
 /// Whether a profile is for the network of this name with this security, and for no weaker one. NetworkManager takes a
 /// profile without security for any open network of its name.
-fn fits(all: &Settings, name: &str, security: Security) -> bool {
-    let management = all.get(SECURITY).and_then(|of| <&str>::try_from(of.get("key-mgmt")?).ok());
+pub fn fits(all: &HashMap<String, HashMap<String, OwnedValue>>, name: &str, security: Security) -> bool {
+    let management = management(all);
     let is_as_secure = match security {
         Security::Open => management.is_none(),
         Security::Owe => management == Some("owe"),
         Security::Wep => management == Some("none"),
-        Security::WpaPsk | Security::Wpa2Psk => management == Some("wpa-psk"),
+        Security::WpaPsk => management == Some("wpa-psk") && protocols(all).iter().any(|it| it == "wpa"),
+        Security::Wpa2Psk => management == Some("wpa-psk") && protocols(all).iter().all(|it| it == "rsn"),
         Security::Sae => management == Some("sae"),
-        Security::WpaEap | Security::Wpa2Eap => management == Some("wpa-eap"),
+        Security::WpaEap => management == Some("wpa-eap") && protocols(all).iter().any(|it| it == "wpa"),
+        Security::Wpa2Eap => management == Some("wpa-eap") && protocols(all).iter().all(|it| it == "rsn"),
         Security::Wpa3SuiteB192 => management == Some("wpa-eap-suite-b-192"),
         Security::Unknown => false,
     };

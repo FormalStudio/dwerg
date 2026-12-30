@@ -294,7 +294,7 @@ impl Game {
                         Buffers::Corners => corner(x, y),
                         _ => color,
                     });
-                    client.gpu_buffer(memory.as_fd(), own, stride)
+                    client.gpu_buffer(memory.as_fd(), own, stride, *b"XR24")
                 }
             })
             .collect();

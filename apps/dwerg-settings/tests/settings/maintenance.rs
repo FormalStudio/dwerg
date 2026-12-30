@@ -227,6 +227,48 @@ fn update_service(bus: &fprintd::Fprintd, root: &std::path::Path, fails: bool) -
 }
 
 #[nd::test]
+fn about_counts_only_installable_updates_and_never_prints_program_errors(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    let store = dwerg_store::fake::store(Default::default());
+    block_on(store.load());
+    let mut update = store.updates().pop().unwrap();
+    update.from = Some("8.39.3".into());
+    update.to.clone_from(&update.from);
+    let diagnostic = "unrecognized subcommand 'managed'";
+    let error = dwerg_store::Error::Spec(diagnostic.into());
+    let mut found = Found {
+        refused: vec![(update.offer.clone(), error.clone())],
+        software: Some(vec![update]),
+        checked: Some(1_798_394_400),
+        ..Default::default()
+    };
+    app.model.update(app.cx, |model, cx| model.offer_updates(None, found.clone(), UpdateStatus::Idle, cx));
+    app.page(Page::About);
+    assert!(app.text().contains("1 update can’t be installed"));
+    assert!(app.text().contains("FormalSpec") && !app.text().contains(diagnostic));
+    app.need("check-updates");
+    app.need("updates.check");
+    assert!(app.node("update-all").is_none());
+    app.click("update-details");
+    app.need("software-0");
+    assert!(app.text().contains("Can’t install") && !app.text().contains(diagnostic));
+    found.refused[0].1 = dwerg_store::Error::OldFormalSpec;
+    found.failed.push(("Software".into(), error));
+    app.model.update(app.cx, |model, cx| model.offer_updates(None, found.clone(), UpdateStatus::Idle, cx));
+    app.cx.run_until_idle();
+    assert!(app.text().contains("Couldn’t check Software") && !app.text().contains(diagnostic));
+    assert!(app.text().contains("Update FormalSpec first"));
+    found.refused.clear();
+    app.model.update(app.cx, |model, cx| model.offer_updates(None, found, UpdateStatus::Idle, cx));
+    app.cx.run_until_idle();
+    assert!(app.text().contains("1 update available") && !app.text().contains(diagnostic));
+    assert!(app.text().contains("Version 8.39.3") && !app.text().contains("8.39.3 →"));
+    app.click("update-details");
+    app.go_to("updates.check");
+    app.need("updates.check");
+}
+
+#[nd::test]
 fn check_notes_install_and_reopen_while_updating(cx: &mut TestApp) {
     let bus = fprintd::Fprintd::start("", 0, &[]);
     let server = connect(&bus);
@@ -250,6 +292,7 @@ fn check_notes_install_and_reopen_while_updating(cx: &mut TestApp) {
     let found = block_on(service.look());
     app.model.update(app.cx, |model, cx| model.offer_updates(Some(service), found, UpdateStatus::Idle, cx));
     app.page(Page::About);
+    app.click("update-details");
     app.click("check-updates");
     wait_for(&mut app, "a network check", |a| a.text().contains("Last checked") && a.need("update-all").enabled);
     assert!(app.text().contains("1.0 → 2.0"));
@@ -319,4 +362,59 @@ fn a_package_failure_says_what_failed_and_retries_the_install(cx: &mut TestApp) 
         wait_for(&mut app, "package failure", |a| a.text().contains("Try Again"));
         assert!(app.text().contains("Couldn’t update") && app.text().contains("no connection"));
     }
+}
+
+#[nd::test]
+fn review_a_failed_update_shows_beside_a_restart(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    let store = dwerg_store::fake::store(Default::default());
+    block_on(store.load());
+    let found = Found { software: Some(store.updates()), restart: true, ..Default::default() };
+    let failed = "Couldn’t update Thunderbolt Dock: connect the power supply first.";
+    app.model.update(app.cx, |model, cx| {
+        model.offer_updates(None, found, UpdateStatus::Failed(failed.into()), cx);
+    });
+    app.page(Page::About);
+    assert!(app.text().contains("Restart required"));
+    assert!(app.text().contains(failed), "the failure is not on the page");
+}
+
+#[nd::test]
+fn review_a_source_that_failed_shows_beside_the_updates_of_the_others(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    let store = dwerg_store::fake::store(Default::default());
+    block_on(store.load());
+    let failed = vec![("Flathub".to_owned(), dwerg_store::Error::Offline("no route".into()))];
+    let found = Found { software: Some(store.updates()), failed, offline: true, ..Default::default() };
+    app.model.update(app.cx, |model, cx| model.offer_updates(None, found, UpdateStatus::Idle, cx));
+    app.page(Page::About);
+    let closed = app.text().contains("Couldn’t check") || app.text().contains("No network");
+    assert!(app.text().contains("Flathub") && app.text().contains("no connection"));
+    assert!(!app.text().contains("no route"));
+    app.click("update-details");
+    assert!(app.text().contains("Flathub"), "nobody says which source failed");
+    assert!(closed, "the closed summary says nothing of it");
+    walk_tabs(&mut app, Page::About);
+}
+
+#[nd::test]
+fn search_reveals_the_moved_power_mode_and_update_list(cx: &mut TestApp) {
+    use dwerg_services::power_care::{Profile, ProfilesState};
+    let mut app = Settings::open(cx, "");
+    let store = dwerg_store::fake::store(Default::default());
+    block_on(store.load());
+    let found = Found { software: Some(store.updates()), ..Default::default() };
+    app.model.update(app.cx, |model, cx| {
+        let profiles = ProfilesState { active: Profile::Balanced, available: Profile::ALL.to_vec() };
+        model.hear(News::Told(Told::Profiles(Some(profiles))), cx);
+        model.offer_updates(None, found, UpdateStatus::Idle, cx);
+    });
+    app.search("power mode");
+    app.click("open-power");
+    assert_eq!(app.marked().as_deref(), Some("mode-balanced"));
+    app.search("software updates");
+    app.click("open-about");
+    app.need("software-0");
+    app.need("updates.check");
+    walk_tabs(&mut app, Page::About);
 }

@@ -4,7 +4,7 @@ mod displays;
 mod drives;
 mod edge;
 mod privacy;
-mod reader;
+pub mod reader;
 pub mod tray;
 
 use std::time::Duration;

@@ -12,7 +12,7 @@ use dwerg_services::{
 };
 use dwerg_ui::{
     gpui::{
-        App, ClipboardItem, Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels, Role, SharedString,
+        App, Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels, Role, SharedString,
         StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
     },
     style::{Style, Type},
@@ -32,7 +32,7 @@ use crate::{
     icon::AppIcon,
     model::{Overview, Wanted},
     search::Search,
-    words,
+    surface, words,
 };
 
 pub(super) struct Row {
@@ -233,7 +233,7 @@ impl Results {
             Action::Hit { of, id, copies } => self.show(&of, Some((id, copies)), cx),
             Action::All(of) => self.show(&of, None, cx),
             Action::Copy => {
-                cx.write_to_clipboard(ClipboardItem::new_string(row.label.to_string()));
+                surface::clipboard::copy_text(&self.desktop, &row.label, cx);
                 self.desktop.read(cx).show(Overview::Closed);
             }
         }

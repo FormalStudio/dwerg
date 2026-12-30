@@ -16,7 +16,7 @@ use crate::{picture::drawable, surface::clipboard::RESTORED};
 
 const FILES: &str = "text/uri-list";
 const FILE_TYPES: &[&str] = &[FILES, "text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
-const TEXT: &[&str] = FILE_TYPES.split_at(1).1;
+pub(crate) const TEXT: &[&str] = FILE_TYPES.split_at(1).1;
 const IMAGES: &[&str] = &["image/png", "image/jpeg", "image/webp"];
 pub const RECENT: usize = 50;
 const BUDGET: usize = 64 << 20;

@@ -10,6 +10,12 @@ publish.workspace = true
 material-colors = { workspace = true, features = ["quantize"] }
 image.workspace = true
 jxl-oxide.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+rustix.workspace = true
 
 [lints]
 workspace = true

@@ -20,6 +20,7 @@ const AT: (i32, i32) = (100, 80);
 const MARGIN: i32 = 20;
 
 type Part = (i32, i32, i32, i32);
+type Pixels = fn(i32, i32) -> u32;
 
 /// A colour that is seen through, multiplied by its alpha.
 fn faint(color: u32, alpha: f64) -> u32 {
@@ -267,6 +268,65 @@ fn the_square_title_bar_inside_a_translucent_border_is_rounded() {
     }
 }
 
+/// What Helium 0.23 draws with square corners, by the alpha that was measured around them. `QUARTERS` is the scale of its
+/// picture, times four.
+fn browser<const QUARTERS: i32>(x: i32, y: i32) -> u32 {
+    let at = |points: i32| points * QUARTERS / 4;
+    match (x, y) {
+        _ if (at(16)..at(216)).contains(&x) && (at(12)..at(172)).contains(&y) => BLUE,
+        _ if y < at(100) => faint(0, 0.04),
+        _ => faint(0, 0.29),
+    }
+}
+
+/// The GPU mixes neighbouring pixels, and beside the outermost one of a corner is the app's own shadow.
+#[test]
+fn the_square_corners_of_a_browser_are_cut_at_every_scale_however_they_are_read() {
+    let pictures: [(i32, Pixels); 5] =
+        [(4, browser::<4>), (5, browser::<5>), (6, browser::<6>), (7, browser::<7>), (8, browser::<8>)];
+    for (quarters, own) in pictures {
+        let scale = f64::from(quarters) / 4.;
+        let desk = Desk::start(&[&format!("{}x{}*{scale}", 480 * quarters / 4, 320 * quarters / 4)]);
+        let mut app = app(&desk);
+        for by_gpu in [false, true] {
+            if by_gpu {
+                desk.control(&Command::CornersByGpu { answers: true });
+            }
+            // One for this display, and one of an app that knows no scale.
+            for (of, pixels) in [(quarters, own), (4, browser::<4> as Pixels)] {
+                let reads = desk.report().corners;
+                let window = open(
+                    &desk,
+                    &mut app,
+                    &Drawn {
+                        size: (232 * of / 4, 204 * of / 4),
+                        shown: Some((232, 204)),
+                        geometry: Some((16, 12, 200, 160)),
+                        pixels,
+                        ..PLAIN
+                    },
+                );
+                desk.until("a reading", |report| report.corners > reads);
+                desk.advance(ms(500));
+                let [before, after] = both(&desk);
+                let on = |points: i32| (points * quarters / 4) as u32;
+                let (left, top, right, bottom) = (on(AT.0), on(AT.1), on(AT.0 + 200) - 1, on(AT.1 + 160) - 1);
+                let what = format!("a picture of scale {} at {scale}, by the GPU: {by_gpu}", f64::from(of) / 4.);
+                for (x, y) in [(left, top), (right, top), (right, bottom), (left, bottom)] {
+                    assert_ne!(before.at(x, y), after.at(x, y), "the corner at {x}, {y} of {what}");
+                }
+                let middle = (left + right) / 2;
+                assert_eq!(before.at(middle, top), after.at(middle, top), "the edge of {what}");
+                window.toplevel.destroy();
+                window.xdg.destroy();
+                window.surface.destroy();
+                app.sync();
+                desk.frame();
+            }
+        }
+    }
+}
+
 /// The shadow that is left of a corner stays, and there is some where the corner was.
 #[test]
 fn only_the_corner_is_cut_from_a_window_with_its_own_shadow() {
@@ -438,8 +498,15 @@ fn a_blurred_sidebar_is_a_part_of_the_window_from_the_first_frame_on() {
 
 #[test]
 fn the_gpu_reads_the_same() {
-    let round: fn(i32, i32) -> u32 = |x, y| if outside((x, y), SIZE, [0., 20., 20., 0.]) < 0. { BLUE } else { 0 };
-    for pixels in [round, |_, _| faint(BLUE, 0.8), PLAIN.pixels] {
+    let round = |x, y| if outside((x, y), SIZE, [0., 20., 20., 0.]) < 0. { BLUE } else { 0 };
+    let own_shadow = Drawn { size: WIDE, geometry: INSET, ..PLAIN };
+    for drawn in [
+        Drawn { pixels: round, ..PLAIN },
+        Drawn { pixels: |_, _| faint(BLUE, 0.8), ..PLAIN },
+        PLAIN,
+        Drawn { pixels: |x, y| shadowed(x, y, [0.; 4]), ..own_shadow },
+        Drawn { pixels: |x, y| shadowed(x, y, [8., 8., 0., 0.]), ..own_shadow },
+    ] {
         // In memory, with the only GPU, and with the second one, which has the display of the window.
         let displays: [&[&str]; 3] = [&["480x320"], &["480x320"], &["480x320+gpu=1", "480x320"]];
         let [memory, gpu, second] = [0, 1, 2].map(|way| {
@@ -448,7 +515,7 @@ fn the_gpu_reads_the_same() {
             if way > 0 {
                 desk.control(&Command::CornersByGpu { answers: true });
             }
-            open(&desk, &mut app, &Drawn { pixels, ..PLAIN });
+            open(&desk, &mut app, &drawn);
             desk.until("the answer of the GPU", |report| report.corners == 1);
             desk.advance(ms(500));
             desk.capture(1)
@@ -456,7 +523,7 @@ fn the_gpu_reads_the_same() {
         assert!(memory == gpu);
         assert!(memory == second);
         let at = |x: i32, y: i32| memory.at(x as u32, y as u32);
-        assert_ne!(at(AT.0, AT.1), at(AT.0 + 100, AT.1 + 70), "its square corner is cut");
+        assert_ne!(at(AT.0, AT.1 + SIZE.1 - 1), at(AT.0 + 100, AT.1 + 70), "its square corner is cut");
     }
 }
 
@@ -512,6 +579,62 @@ fn no_corner_is_read_while_a_window_is_resized() {
     window.surface.commit();
     app.sync();
     assert_eq!(desk.report().corners, 2);
+}
+
+/// A browser whose user turns its round frame on or off says nothing of it: size, scale and regions stay.
+#[test]
+fn a_window_is_read_again_when_its_app_draws_other_corners() {
+    let square: Pixels = |x, y| shadowed(x, y, [0.; 4]);
+    let round: Pixels = |x, y| shadowed(x, y, [12.; 4]);
+    for by_gpu in [false, true] {
+        let desk = Desk::start(&["480x320"]);
+        let mut app = app(&desk);
+        if by_gpu {
+            desk.control(&Command::CornersByGpu { answers: true });
+        }
+        let window = open(&desk, &mut app, &Drawn { size: WIDE, pixels: square, geometry: INSET, ..PLAIN });
+        let mut draw = |pixels: Pixels, (x, y, width, height): Part| {
+            window.surface.attach(Some(&app.buffer(WIDE, pixels)), 0, 0);
+            window.surface.damage_buffer(x, y, width, height);
+            window.surface.commit();
+            app.sync();
+            desk.frame();
+        };
+        let corner = (MARGIN, MARGIN, 14, 14);
+        // The app's round corner is smaller than the one that Dwerg cuts, so this pixel is the window's only then.
+        let is_cut = || desk.capture(1).at(AT.0 as u32 + 4, AT.1 as u32 + 3) != desk.capture(1).at(200, 150);
+        desk.advance(ms(1500));
+        assert!(is_cut(), "square, by the GPU: {by_gpu}");
+        assert_eq!(desk.report().corners, 1);
+
+        draw(round, corner);
+        desk.advance(ms(500));
+        assert!(!is_cut(), "round, by the GPU: {by_gpu}");
+        assert_eq!(desk.report().corners, 2);
+
+        // Too soon after that, and it is not forgotten.
+        draw(square, corner);
+        assert_eq!(desk.report().corners, 2);
+        desk.advance(ms(1500));
+        assert!(is_cut(), "square again, by the GPU: {by_gpu}");
+        assert_eq!(desk.report().corners, 3);
+
+        for _ in 0..30 {
+            draw(square, (MARGIN + 40, MARGIN + 40, 60, 60));
+        }
+        desk.advance(ms(1500));
+        assert_eq!(desk.report().corners, 3, "nothing that was read is different");
+
+        // Two seconds of something that moves in the corner.
+        for _ in 0..112 {
+            draw(square, corner);
+        }
+        desk.advance(ms(1500));
+        let reads = desk.report().corners - 3;
+        assert!((2..=4).contains(&reads), "{reads} readings in two seconds");
+        desk.advance(ms(3000));
+        assert_eq!(desk.report().corners - 3, reads, "none at rest");
+    }
 }
 
 #[test]

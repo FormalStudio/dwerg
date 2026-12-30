@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_channel::{Receiver, Sender};
@@ -43,6 +43,8 @@ pub enum News {
     Battery(Option<Battery>),
     /// The file says something else now.
     Read {
+        /// When the watcher began reading this snapshot.
+        started: Instant,
         /// What is in effect.
         settings: Box<Settings>,
         /// What is wrong in it.
@@ -218,11 +220,11 @@ impl Model {
         let session = kept.as_deref().map(session_beside);
         let writer = Arc::new(Writer::start(file, kept.clone(), sender.clone(), time));
         let (to, of) = (sender, file.to_owned());
-        let changed = move |settings, mistakes| {
+        let changed = move |started, settings, mistakes| {
             let read_only = is_read_only(&of);
-            to.send_blocking(News::Read { settings: Box::new(settings), mistakes, read_only }).ok();
+            to.send_blocking(News::Read { started, settings: Box::new(settings), mistakes, read_only }).ok();
         };
-        let (settings, mistakes, watch) = Watch::start(file, kept, changed);
+        let (settings, mistakes, watch) = Watch::start_timed(file, kept, changed);
         let watch = watch.inspect_err(|error| tracing::error!("{} is not followed: {error}", file.display())).ok();
         let mut model = Self {
             file: file.to_owned(),
@@ -285,6 +287,26 @@ impl Model {
     /// Takes what a thread says.
     pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
         let is_of_the_file = matches!(news, News::Read { .. } | News::Written { .. });
+        if let News::Done(number, Ok(_)) = &news
+            && let Some(address) = self.machine.pairing_changed(*number)
+        {
+            crate::bluetooth::auto_connect(self, address, false, cx);
+        }
+        if let News::Told(Told::Bluetooth(radio)) = &news {
+            for nearby in &radio.near {
+                // A missing device can mean the adapter went away. A paired device now reported as unpaired is definitive.
+                if self
+                    .machine
+                    .known()
+                    .bluetooth
+                    .devices
+                    .iter()
+                    .any(|d| d.path == nearby.path && d.address == nearby.address)
+                {
+                    crate::bluetooth::auto_connect(self, nearby.address.to_string(), false, cx);
+                }
+            }
+        }
         self.take(news, cx);
         if is_of_the_file {
             self.scan_wallpapers(false);
@@ -295,13 +317,15 @@ impl Model {
 
     fn take(&mut self, news: News, cx: &App) {
         match news {
-            News::Read { settings, mistakes, read_only } => {
+            News::Read { started, settings, mistakes, read_only } => {
                 // What was refused may be possible after somebody else has changed the file.
                 if self.changes.values().all(|change| !change.written) {
                     self.refused.clear();
                 }
                 self.changes.retain(|_, change| !change.written);
-                self.arranged.clear();
+                if !self.arranged.is_empty() && self.writer.displays_written_before(started) {
+                    self.arranged.clear();
+                }
                 self.table = settings.table();
                 (self.settings, self.mistakes, self.read_only) = (*settings, mistakes, read_only);
             }
@@ -328,8 +352,9 @@ impl Model {
             }
             News::Forgotten(result) => self.session_forgotten = Some(result),
             News::Outputs(outputs) => {
-                // The places in this are those of the displays before.
-                self.arranged.clear();
+                if self.outputs.iter().map(|o| &o.monitor).ne(outputs.iter().map(|o| &o.monitor)) {
+                    self.arranged.clear();
+                }
                 self.outputs = outputs;
             }
             News::Arranged(error) => {

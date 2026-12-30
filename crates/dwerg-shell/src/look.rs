@@ -8,8 +8,8 @@ use std::{
 };
 
 use dwerg_services::clock;
-use dwerg_settings::{Accent, Appearance, BACKGROUNDS, Either, MatugenStyle, Scheme, Settings};
-use dwerg_theme::Variant;
+use dwerg_settings::{Accent, Appearance, BACKGROUNDS, Either, Font, MatugenStyle, Scheme, Settings, theme_folders};
+use dwerg_theme::{Variant, qt};
 use dwerg_ui::{
     gpui::{App, AppContext, Global},
     style::{Colours, Style, StyleOptions},
@@ -147,6 +147,36 @@ button.suggested-action:not(:disabled), selection, *:selected, switch:checked, s
     Some((css, serde_json::json!({"light": light, "dark": dark}).to_string()))
 }
 
+/// What Qt's apps are told, with GNOME's colours where no palette is made from the accent.
+pub(crate) fn for_qt(settings: &Settings) -> qt::Look {
+    let appearance = &settings.appearance;
+    let (fallback, picture) = accent(appearance);
+    let seed = picture.as_deref().and_then(read_seed).unwrap_or(fallback);
+    let colours = |dark| {
+        let mut tokens: Vec<_> = match variant(appearance.matugen_style) {
+            Some(variant) => dwerg_theme::palette(seed, variant, dark).collect(),
+            None => qt::gnome(seed, dark).collect(),
+        };
+        tokens.extend(appearance.colours.iter().map(|(name, value)| (name.as_str(), value.as_str().to_owned())));
+        qt::Colours::new(tokens, dark)
+    };
+    let font = |font: &str| {
+        let font = Font::read(font);
+        let points = font.size.unwrap_or(11.) * settings.fonts.scale * settings.accessibility.text();
+        qt::Font { family: font.family().to_owned(), style: font.style, points }
+    };
+    let icons = &appearance.icons;
+    let has_icons = !icons.is_empty() && theme_folders("icons").iter().any(|folder| folder.join(icons).is_dir());
+    qt::Look {
+        dark: appearance.style == Scheme::Dark,
+        light_colours: colours(false),
+        dark_colours: colours(true),
+        interface: font(&settings.fonts.interface),
+        monospace: font(&settings.fonts.monospace),
+        icons: has_icons.then(|| icons.clone()),
+    }
+}
+
 impl Source {
     fn style(&self, dark: bool, seed: Option<[u8; 3]>) -> Style {
         let accent = seed.unwrap_or(self.options.accent);
@@ -177,7 +207,8 @@ impl Look {
         let options = StyleOptions {
             dark: settings.appearance.style == Scheme::Dark,
             reduced_motion: settings.motion.reduced,
-            text_scale: settings.fonts.text_scale() as f32,
+            high_contrast: settings.accessibility.high_contrast,
+            text_scale: (settings.fonts.text_scale() * settings.accessibility.text()) as f32,
             font: settings.fonts.family().map_or(usual.font, Into::into),
             rtl: is_rtl(&clock::locale(|name| std::env::var(name).ok()).to_string()),
             accent,
@@ -284,6 +315,24 @@ mod tests {
         assert!(css.contains("rgba(17, 34, 51, 0.501961)"));
         assert!(json.contains("#11223380"));
         Ok(())
+    }
+
+    #[test]
+    fn qts_apps_get_gnomes_colours_or_those_of_the_palette_and_the_fonts_at_the_size_of_all_text() {
+        let read = |text: &str| {
+            let layers = [(dwerg_settings::Origin::User, text.to_owned())];
+            let (settings, mistakes) = Settings::from_layers(layers, &Settings::default());
+            assert_eq!(mistakes, []);
+            for_qt(&settings)
+        };
+        let light = "fonts.interface = 'Inter Semi-Bold 10'\nfonts.scale = 1.5\nappearance.icons = 'no-such-theme'";
+        let look = read(light);
+        assert!(!look.dark);
+        assert_eq!((&*look.interface.family, &*look.interface.style), ("Inter", "Semi-Bold"));
+        assert_eq!((look.interface.points, look.icons), (15., None));
+        let made = read("appearance.style = 'dark'\nappearance.matugen-style = 'vibrant'");
+        assert!(made.dark);
+        assert_ne!(format!("{:?}", made.dark_colours), format!("{:?}", look.dark_colours));
     }
 
     #[test]

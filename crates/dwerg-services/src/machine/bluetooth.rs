@@ -1,5 +1,7 @@
 //! Bluetooth, by BlueZ. The address of a device says whose it is, and goes into no log.
 
+pub mod details;
+
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -223,7 +225,12 @@ impl Control {
     /// Connects a device or ends that.
     pub async fn connect(&self, device: &Device, on: bool) -> fs_bluez::Result<()> {
         match on {
-            true => self.bluez.connect_device(self.now(device).address).await,
+            true => {
+                if device.paired && details::Details::read(&self.bus, device).await?.blocked {
+                    return Err(zbus::Error::Failure("Device is blocked".into()).into());
+                }
+                self.bluez.connect_device(self.now(device).address).await
+            }
             false => self.bluez.disconnect_device(self.now(device).address).await,
         }
     }

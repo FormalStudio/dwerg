@@ -67,9 +67,23 @@ impl Picker {
 
     /// Types this, and says what became of it.
     pub fn commit(&mut self, text: &str) -> String {
+        self.asks(text);
+        self.answers().pop().unwrap()
+    }
+
+    /// Types this. An X11 app has it some time later.
+    pub fn asks(&mut self, text: &str) {
         self.method.commit(text.into());
         self.shell.sync();
-        self.shell.last(&self.method, "Committed").unwrap().to_owned()
+    }
+
+    /// What became of all that it has typed since it was asked the last time.
+    pub fn answers(&mut self) -> Vec<String> {
+        self.shell.sync();
+        let told = self.shell.told(&self.method).into_iter().filter(|event| event.starts_with("Committed"));
+        let told = told.map(str::to_owned).collect();
+        self.shell.forget();
+        told
     }
 }
 

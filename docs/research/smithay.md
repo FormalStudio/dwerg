@@ -163,12 +163,12 @@ in its source and in Xwayland 24.1's, and not run:
 1. **Find a spare keycode.** `X11Wm::connection()` (our patch) is the window manager's `x11rb` connection. `get_keyboard_mapping` shows the keycodes
    without keysyms.
 2. **Let earlier keymaps arrive.** A new `wl_keyboard.keymap`, at a change of layout, replaces the map of Xwayland's keyboard and every binding with it. One that still
-   sits in the Wayland buffer would go out together with the key and undo the binding just before it. So call `flush_clients()` on the display, and then `sync()` on the X connection: a
-   server that is busy with this connection reads its next request without looking at the Wayland socket. The reply to `sync()` leaves when it goes back to polling, and there it
+   sits in the Wayland buffer would go out together with the key and undo the binding just before it. So call `flush_clients()` on the display, and then ask something on the X connection: a
+   server that is busy with this connection reads its next request without looking at the Wayland socket. The answer leaves when it goes back to polling, and there it
    reads the Wayland events before any further request.
 3. **Bind it.** `change_keyboard_mapping` with two keysyms per keycode, the same one twice: `0x01000000` plus the code point, or the code point itself for Latin-1. A single keysym
-   with a case is expanded to its small and capital form, so É would be typed as é. Twice the same gives É with and without Shift. The server applies it to the core keyboard and to every device behind it, Xwayland's own included. Wait with `.check()`: when the reply is there, the binding
-   holds for every key that comes later on any socket.
+   with a case is expanded to its small and capital form, so É would be typed as é. Twice the same gives É with and without Shift. The server applies it to the core keyboard and to every device behind it, Xwayland's own included. Press nothing before Xwayland has answered a later request: from then on the binding
+   holds for every key that comes on any socket. Dwerg does not block for either answer, `x11/asks.rs` says how.
 4. **Press it over `wl_keyboard`**, with `KeyboardHandle::input_forward`, or `input_forward_bypassing_grab` while the picker borrows the keyboard. Real keys take the same way,
    so the order between them is the order of the calls. XTEST is the wrong way in: its requests come over another socket, with no order against real keys, and it is another device, so the
    server swaps the core keymap at each change between the two.

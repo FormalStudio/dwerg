@@ -1,0 +1,11 @@
+[Unit]
+Description=Efficient cores for hidden apps, and a word about full disks
+Documentation=https://github.com/FormalStudio/dwerg
+PartOf=dwerg-session.target
+After=dwerg.service
+
+[Service]
+ExecStart=/usr/bin/dwerg-session housekeeping
+ExecStopPost=/usr/bin/dwerg-session housekeeping --take-back
+Restart=on-failure
+Slice=session.slice

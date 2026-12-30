@@ -312,6 +312,7 @@ pub fn built() -> dwerg_store::BuiltPackage {
         items: vec![
             BuiltItem {
                 files: None,
+                shown: false,
                 path: "/usr/lib/systemd/system/snapshot.service".into(),
                 why: "systemd runs what it says as root once anything here wants a unit of its name, enabled or not"
                     .into(),
@@ -324,6 +325,7 @@ pub fn built() -> dwerg_store::BuiltPackage {
             },
             BuiltItem {
                 files: None,
+                shown: false,
                 path: "/usr/bin/snapshot".into(),
                 why: "runs with the rights of its owner, whoever starts it".into(),
                 mode: "4755".into(),

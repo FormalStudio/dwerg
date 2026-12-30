@@ -1,5 +1,6 @@
 //! The built-in backlight is set through logind. External monitors use [DDC/CI](ddc).
 
+pub mod ambient;
 pub mod ddc;
 
 use std::{
@@ -25,6 +26,8 @@ pub struct Backlight {
     /// The darkest that is not dark altogether.
     least: u32,
     most: u32,
+    /// Its steps are of light, of which people see half as much where there is a fifth.
+    is_of_light: bool,
 }
 
 impl Backlight {
@@ -51,7 +54,10 @@ impl Backlight {
         };
         // A driver with fine steps means it with 0, and the display can not be seen then.
         let least = u32::from(is_raw && most > 99);
-        Some((Self { folder, name, least, most }, kind + 3 * u8::from(is_off)))
+        // The kernel says "non-linear" of one that has done it already, and most drivers do not know what they have.
+        let scale = fs::read_to_string(folder.join("scale"));
+        let is_of_light = most > 99 && scale.is_ok_and(|scale| scale.trim() != "non-linear");
+        Some((Self { folder, name, least, most, is_of_light }, kind + 3 * u8::from(is_off)))
     }
 
     /// The name the kernel has for it.
@@ -66,16 +72,26 @@ impl Backlight {
 
     /// The same between 0 for the darkest and 1.
     pub fn share(&self, at: u32) -> f64 {
-        f64::from(at.saturating_sub(self.least)) / f64::from((self.most - self.least).max(1))
+        let light = f64::from(at.saturating_sub(self.least)) / f64::from((self.most - self.least).max(1));
+        if self.is_of_light { seen(light.min(1.)) } else { light }
     }
 
     /// The step for a share, the other way round from [`Self::share`].
     pub fn at(&self, share: f64) -> u32 {
-        self.least + (share.clamp(0., 1.) * f64::from(self.most - self.least)).round() as u32
+        let share = share.clamp(0., 1.);
+        let light = if self.is_of_light { light(share) } else { share };
+        self.least + (light * f64::from(self.most - self.least)).round() as u32
     }
 
     /// Where a press of a key takes it from there.
     pub fn step(&self, from: u32, up: bool) -> u32 {
+        if self.is_of_light {
+            let step = 1. / f64::from(STEPS);
+            let to = self.at(self.share(from) + if up { step } else { -step });
+            // In the dark a step can be less than one of the light's own.
+            let to = if up { to.max(from.saturating_add(1)) } else { to.min(from.saturating_sub(1)) };
+            return to.clamp(self.least, self.most);
+        }
         let step = ((self.most - self.least) as f32 / STEPS as f32).round().max(1.) as u32;
         let to = if up { from.saturating_add(step) } else { from.saturating_sub(step) };
         to.clamp(self.least, self.most)
@@ -92,6 +108,16 @@ impl Backlight {
     }
 }
 
+/// How bright people see this part of the most light: the lightness of CIE 1976.
+fn seen(light: f64) -> f64 {
+    if light > 216. / 24_389. { (116. * light.cbrt() - 16.) / 100. } else { light * 24_389. / 2700. }
+}
+
+/// The other way round.
+fn light(seen: f64) -> f64 {
+    if seen > 0.08 { ((100. * seen + 16.) / 116.).powi(3) } else { seen * 2700. / 24_389. }
+}
+
 fn number(file: &Path) -> io::Result<u32> {
     let text = fs::read_to_string(file)?;
     text.trim().parse().map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
@@ -99,7 +125,7 @@ fn number(file: &Path) -> io::Result<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Backlight, Path, fs, io};
 
     fn light(all: &Path, name: &str, files: &[(&str, &str)]) {
         let folder = all.join(name);
@@ -137,6 +163,29 @@ mod tests {
         assert_eq!((fine.step(395, true), fine.step(8, false)), (401, 1));
         assert_eq!((fine.share(401), fine.share(1), fine.share(0)), (1., 0., 0.));
         assert_eq!((fine.at(1.), fine.at(0.25), fine.at(0.), fine.at(-1.)), (401, 101, 1, 1));
+    }
+
+    #[test]
+    fn steps_of_light_are_taken_as_people_see_them() {
+        let all = tempfile::tempdir().unwrap();
+        light(all.path(), "nits", &[("type", "raw"), ("max_brightness", "600"), ("scale", "linear")]);
+        let nits = Backlight::find(all.path()).unwrap();
+        assert_eq!((nits.at(0.), nits.at(0.5), nits.at(1.)), (1, 111, 600));
+        assert_eq!((nits.share(1), nits.share(600)), (0., 1.));
+        for step in 1..=600 {
+            assert_eq!(nits.at(nits.share(step)), step);
+        }
+        let next = |at: &u32| (*at > 1).then(|| nits.step(*at, false));
+        let down: Vec<_> = std::iter::successors(Some(600), next).collect();
+        assert!((21..=23).contains(&down.len()), "{down:?}");
+        let mut up = 1;
+        while up < 600 {
+            let next = nits.step(up, true);
+            assert!(next > up && nits.share(next) - nits.share(up) < 0.08, "{up} to {next}");
+            up = next;
+        }
+        light(all.path(), "nits", &[("scale", "non-linear")]);
+        assert_eq!(Backlight::find(all.path()).unwrap().at(0.5), 301);
     }
 
     #[test]

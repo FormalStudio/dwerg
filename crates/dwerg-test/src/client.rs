@@ -302,13 +302,17 @@ impl ScriptedClient {
         self.viewporter.get_viewport(surface, &self.handle, ()).set_destination(width, height);
     }
 
-    /// A buffer in memory of a GPU, without an alpha channel and with its rows one after the other.
-    pub fn gpu_buffer(&self, memory: BorrowedFd<'_>, (width, height): (i32, i32), stride: u32) -> WlBuffer {
-        /// `XRGB8888`, as in the kernel's `drm_fourcc.h`.
-        const FORMAT: u32 = u32::from_le_bytes(*b"XR24");
+    /// A buffer in memory of a GPU with its rows one after the other, in a format of the kernel's `drm_fourcc.h`.
+    pub fn gpu_buffer(
+        &self,
+        memory: BorrowedFd<'_>,
+        (width, height): (i32, i32),
+        stride: u32,
+        format: [u8; 4],
+    ) -> WlBuffer {
         let params = self.dmabuf.as_ref().expect("no linux-dmabuf").create_params(&self.handle, ());
         params.add(memory, 0, 0, stride, 0, 0);
-        params.create_immed(width, height, FORMAT, Flags::empty(), &self.handle, ())
+        params.create_immed(width, height, u32::from_le_bytes(format), Flags::empty(), &self.handle, ())
     }
 
     /// Commits a picture of one colour, asks for a frame callback, and waits until the compositor has it.

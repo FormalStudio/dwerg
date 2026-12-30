@@ -9,6 +9,7 @@ mod behind;
 mod cursor;
 mod fingers;
 mod holder;
+mod layout_text;
 mod silent;
 pub(crate) mod tablet;
 mod text_input;

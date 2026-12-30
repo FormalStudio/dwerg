@@ -88,8 +88,13 @@ impl State {
         }
     }
 
-    /// Has the X11 app that copied it write it.
+    /// Has the X11 app that copied it write it, once Xwayland is known to answer: the window manager can have to ask it for the
+    /// number of the name.
     pub(crate) fn read_from_x11(&mut self, of: SelectionTarget, copy: u64, name: String, to: OwnedFd) {
+        self.after_x11(move |state| state.read_x11_copy(of, copy, name, to));
+    }
+
+    fn read_x11_copy(&mut self, of: SelectionTarget, copy: u64, name: String, to: OwnedFd) {
         // Once another app has copied something, the window manager would have the compositor itself write that.
         let is_owned = matches!(self.owned(of), Some(Copied::X11(owned)) if owned == copy);
         if !is_owned || self.x11.copied[index(of)] != Some(copy) {

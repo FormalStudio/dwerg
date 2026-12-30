@@ -6,21 +6,38 @@ use async_channel::{Receiver, Sender};
 use zbus::{
     Connection, ObjectServer, fdo, interface,
     message::Header,
+    names::UniqueName,
     zvariant::{ObjectPath, OwnedValue, Value},
 };
 
 /// Who asks on behalf of apps.
 pub(crate) const FRONTEND: &str = "org.freedesktop.portal.Desktop";
 
-/// Lets only the frontend through. It says which app asks and what that was allowed before, which any other program could
-/// say of itself.
-pub(crate) async fn only_frontend(bus: &Connection, header: &Header<'_>) -> fdo::Result<()> {
-    let name = FRONTEND.try_into().map_err(zbus::Error::from)?;
-    let owner = fdo::DBusProxy::new(bus).await?.get_name_owner(name).await?;
-    match header.sender() {
-        Some(sender) if *sender == *owner => Ok(()),
-        _ => Err(fdo::Error::AccessDenied("apps ask the frontend of the portal".into())),
+/// The connection that had the frontend's name when it asked for something. What is made for that answers nobody else, also
+/// not who has the name after it.
+#[derive(Clone, Debug)]
+pub(crate) struct Caller(UniqueName<'static>);
+
+impl Caller {
+    pub fn only(&self, header: &Header<'_>) -> fdo::Result<()> {
+        match header.sender() {
+            Some(sender) if *sender == self.0 => Ok(()),
+            _ => Err(fdo::Error::AccessDenied("it was made for somebody else".into())),
+        }
     }
+
+    /// Whether it still has the frontend's name.
+    pub async fn is_frontend(&self, bus: &Connection) -> zbus::Result<bool> {
+        Ok(dwerg_calls::owner(bus, FRONTEND).await?.is_some_and(|owner| *owner == self.0))
+    }
+}
+
+/// Lets only the frontend through. It says which app asks and what that was allowed before, which any other program could
+/// say of itself. Every method of the backend begins with this, and those of what it makes with [`Caller::only`].
+pub(crate) async fn only_frontend(bus: &Connection, header: &Header<'_>) -> fdo::Result<Caller> {
+    let refused = || fdo::Error::AccessDenied("apps ask the frontend of the portal".into());
+    let caller = Caller(header.sender().ok_or_else(refused)?.to_owned());
+    if caller.is_frontend(bus).await? { Ok(caller) } else { Err(refused()) }
 }
 
 /// What the frontend is told beside the number of an answer.
@@ -53,23 +70,29 @@ pub(crate) fn option<'a, T: TryFrom<&'a Value<'a>>>(options: &'a HashMap<String,
     T::try_from(&**options.get(key)?).ok()
 }
 
-struct Request(Sender<()>);
+struct Request {
+    caller: Caller,
+    closes: Sender<()>,
+}
 
 #[interface(name = "org.freedesktop.impl.portal.Request")]
 impl Request {
-    async fn close(&self) {
-        self.0.close();
+    async fn close(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        self.caller.only(&header)?;
+        self.closes.close();
+        Ok(())
     }
 }
 
 /// Goes on with something for as long as the app has not taken its question back.
 pub(crate) async fn until_closed<T>(
     server: &ObjectServer,
+    caller: Caller,
     handle: &ObjectPath<'_>,
     does: impl Future<Output = Option<T>>,
 ) -> zbus::Result<Option<T>> {
     let (closes, closed): (_, Receiver<()>) = async_channel::bounded(1);
-    server.at(handle, Request(closes)).await?;
+    server.at(handle, Request { caller, closes }).await?;
     let is_closed = async {
         closed.recv().await.ok();
         None

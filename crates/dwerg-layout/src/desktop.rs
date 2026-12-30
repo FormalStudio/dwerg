@@ -1,8 +1,12 @@
-use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+    sync::Arc,
+};
 
 use crate::{
-    Arrangement, Ask, Displays, Edges, Given, Layout, Level, NewWindow, Output, OutputId, Over, Place, Point, Rect,
-    Rules, Size, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    Arrangement, Ask, Displays, Edges, Given, Layout, Level, Memory, NewWindow, Output, OutputId, Over, Place, Point,
+    Rect, Rules, Size, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
     homes::Homes,
     laid::{Anchor, Held, Laid, Pulling},
 };
@@ -22,8 +26,21 @@ pub enum Command {
     SetOutput(Output),
     /// A window has its first picture.
     AddWindow(NewWindow),
+    /// A window has its first picture and is one of those that are waited for ([`Desktop::returning`]). It gets the
+    /// workspace, state, place and turn that one had, and the focus if nothing that was used later has it. When that one is
+    /// not waited for any more, or the window is a dialog or in no list, it is a new one.
+    ///
+    /// The wait for one that does not come ends with [`Command::LetGo`].
+    ReturnWindow {
+        /// The one that is waited for.
+        awaited: WindowId,
+        /// The window, with a number of its own.
+        window: NewWindow,
+    },
     /// A window is gone. Its dialogs stay, without a parent.
     RemoveWindow(WindowId),
+    /// A window of the last session is waited for no longer. Changes nothing for one that is there.
+    LetGo(WindowId),
     /// Focus and raise a window with its dialogs, and go where it is. It is minimized no longer. Changes nothing for one
     /// that takes no focus.
     ActivateWindow(WindowId),
@@ -284,6 +301,10 @@ pub struct Desktop {
     pub(crate) imagined: bool,
     /// How many windows were opened or came to a workspace.
     pub(crate) opened: u32,
+    /// Those of the windows that are waited for.
+    pub(crate) awaited: BTreeSet<WindowId>,
+    /// What this goes on from with the first output or window.
+    pub(crate) memory: Option<Arc<Memory>>,
 }
 
 impl Default for Desktop {
@@ -329,6 +350,8 @@ impl Desktop {
             homes: Homes::default(),
             imagined: false,
             opened: 0,
+            awaited: BTreeSet::new(),
+            memory: None,
         };
         desktop.share_out();
         desktop.settle(&desktop.clone());
@@ -338,6 +361,9 @@ impl Desktop {
     /// Does what the command says and tells what is different. A command that names something that is gone changes
     /// nothing.
     pub fn apply(&mut self, command: Command) -> Vec<Change> {
+        if let Some(memory) = self.memory.take_if(|_| !matches!(command, Command::SetRules(_))) {
+            return self.go_on(&memory, command);
+        }
         // What a window chose in the hand is its size also where it goes back to.
         if let Command::SetSize { window, size } = command
             && let Some(held) = self.held.as_mut().filter(|held| held.window == window)
@@ -371,8 +397,13 @@ impl Desktop {
                 }
             }
             Command::AddWindow(new) => self.add_window(new),
-            Command::RemoveWindow(id) => {
+            Command::ReturnWindow { awaited, window } => self.return_window(awaited, window),
+            Command::LetGo(id) if self.is_there(id) => {}
+            Command::RemoveWindow(id) | Command::LetGo(id) => {
                 self.windows.remove(&id);
+                if self.awaited.remove(&id) && self.awaited.is_empty() {
+                    self.focus_was_last();
+                }
                 self.raised.retain(|w| *w != id);
                 self.history.retain(|w| *w != id);
                 self.held = self.held.take().filter(|held| held.window != id);
@@ -381,7 +412,10 @@ impl Desktop {
                 }
             }
             Command::ActivateWindow(id) => self.activate(id),
-            Command::Focus(None) => self.focus = None,
+            Command::Focus(None) => {
+                self.focus_was_last();
+                self.focus = None;
+            }
             Command::Focus(Some(id)) => self.use_there(id),
             Command::Raise(id) => self.raise(id),
             Command::Lower { window, under } => self.lower(window, &under),
@@ -468,7 +502,7 @@ impl Desktop {
     }
 
     /// Makes everything true again that is always true.
-    fn settle(&mut self, before: &Self) {
+    pub(crate) fn settle(&mut self, before: &Self) {
         let follow: Vec<_> = self.windows.keys().copied().filter(|id| self.is_sticky(*id)).collect();
         for id in follow {
             if let Some(output) = self.windows.get(&id).map(|w| self.output_of(w.workspace)) {
@@ -659,7 +693,7 @@ impl Desktop {
         Some(Given { place: sized(given.place, size), ..given })
     }
 
-    fn changes_since(&self, before: &Self) -> Vec<Change> {
+    pub(crate) fn changes_since(&self, before: &Self) -> Vec<Change> {
         let mut changes = Vec::new();
         let seen = |id: &OutputId| *id != OutputId::UNSEEN;
         for (id, screen) in self.screens.iter().filter(|(id, _)| seen(id)) {
@@ -683,7 +717,7 @@ impl Desktop {
                 changes.push(Change::Workspace(workspace.id));
             }
         }
-        for (id, window) in &self.windows {
+        for (id, window) in self.windows.iter().filter(|(id, _)| self.is_there(**id)) {
             let told = |desktop: &Self| (desktop.tiled(*id), desktop.tile(*id), desktop.attached_to(*id));
             match before.windows.get(id).filter(|old| old.is_like(window) && told(self) == told(before)) {
                 Some(old) if old == window => {}
@@ -691,7 +725,7 @@ impl Desktop {
                 None => changes.push(Change::Window(*id)),
             }
         }
-        let gone = before.windows.keys().filter(|id| !self.windows.contains_key(id));
+        let gone = before.windows.keys().filter(|id| before.is_there(**id) && !self.windows.contains_key(id));
         changes.extend(gone.map(|id| Change::WindowRemoved(*id)));
         let gone = before.workspaces.iter().filter(|old| self.workspaces.iter().all(|w| w.id != old.id));
         changes.extend(gone.map(|w| Change::WorkspaceRemoved(w.id)));
@@ -705,15 +739,20 @@ impl Desktop {
                 changes.push(Change::Stacking(workspace.id));
             }
         }
+        let raised =
+            |desktop: &Self| desktop.raised.iter().copied().filter(|id| desktop.is_there(*id)).collect::<Vec<_>>();
         if self.raised != before.raised
+            && raised(self) != raised(before)
             && !changes.iter().any(|change| matches!(change, Change::Stacking(_)))
-            && let Some(front) = self.raised.last().and_then(|id| self.windows.get(id))
+            && let Some(front) = self.raised.iter().rfind(|id| self.is_there(**id)).and_then(|id| self.windows.get(id))
         {
             changes.push(Change::Stacking(front.workspace));
         }
         if changes.iter().all(|change| matches!(change, Change::Place(_)))
             && let Some(window) = self.windows.values().find(|window| {
-                before.windows.contains_key(&window.id) && self.lies_low(window.id) != before.lies_low(window.id)
+                self.is_there(window.id)
+                    && before.windows.contains_key(&window.id)
+                    && self.lies_low(window.id) != before.lies_low(window.id)
             })
         {
             changes.push(Change::Stacking(window.workspace));
@@ -810,6 +849,9 @@ impl Desktop {
     }
 
     fn set_focus(&mut self, id: WindowId) {
+        if self.focus != Some(id) {
+            self.focus_was_last();
+        }
         self.history.retain(|w| *w != id);
         self.history.push(id);
         self.focus = Some(id);
@@ -825,7 +867,7 @@ impl Desktop {
     }
 
     /// Whether a window is on the output in use. Outputs that switch together are one.
-    fn is_in_use(&self, id: WindowId) -> bool {
+    pub(crate) fn is_in_use(&self, id: WindowId) -> bool {
         self.rules.displays == Displays::Together
             || self.windows.get(&id).is_some_and(|w| self.output_of(w.workspace) == self.current)
     }
@@ -940,7 +982,7 @@ impl Desktop {
 
     /// A window.
     pub fn window(&self, id: WindowId) -> Option<&Window> {
-        self.windows.get(&id)
+        self.windows.get(&id).filter(|_| self.is_there(id))
     }
 
     /// Whether the desktop gives a window its size, so that it takes none by itself: it is fullscreen, maximized or tiled.
@@ -963,12 +1005,14 @@ impl Desktop {
 
     /// Every window that can have the focus, the one in use last at the end.
     pub fn used(&self) -> impl Iterator<Item = &Window> {
-        self.history.iter().filter_map(|id| self.windows.get(id))
+        // One that came back can have the focus before those that were used after it are there.
+        let others = self.history.iter().copied().filter(|id| self.focus != Some(*id));
+        others.chain(self.focus).filter_map(|id| self.window(id))
     }
 
-    /// Every window, also those in no list, in the order of their numbers.
+    /// Every window that is there, also those in no list, in the order of their numbers.
     pub fn all_windows(&self) -> impl Iterator<Item = &Window> {
-        self.windows.values()
+        self.windows.values().filter(|window| self.is_there(window.id))
     }
 
     /// The window that has the focus.

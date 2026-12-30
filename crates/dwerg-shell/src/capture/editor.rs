@@ -4,8 +4,8 @@ use crate::look::Look;
 use dwerg_ui::{
     gpui::{
         Bounds, Context, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-        MouseUpEvent, ParentElement, Pixels, Point, RenderImage, Role, StatefulInteractiveElement, Styled, Window, div,
-        img, point, px, rgb,
+        MouseUpEvent, ParentElement, Pixels, Point, RenderImage, Role, StatefulInteractiveElement, Styled, TouchPhase,
+        Window, div, img, point, px, rgb,
     },
     style::Type,
 };
@@ -313,6 +313,10 @@ impl Tool {
                     .top(ed.room.top())
                     .w(ed.room.size.width)
                     .h(ed.room.size.height)
+            }))
+            .child(super::touches(cx, |tool, e, cx| {
+                let (begins, ends) = (e.phase == TouchPhase::Started, e.phase != TouchPhase::Moved);
+                tool.edit_drag(e.position, begins, ends && !begins, cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,

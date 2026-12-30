@@ -88,12 +88,15 @@
 
   /* The moment and the key's OSD: GNOME's OSD colours, dark in both modes */
   .osd { --text: #fff; --text-second: #c2c2c4; --critical: #ff938c; --drop: rgb(0 0 0 / .34); background: #2e2e33; color: #fff; border: 1px solid rgb(255 255 255 / .06); box-shadow: 0 2px 8px rgb(0 0 0 / .25); }
-  .moment { display: flex; align-items: flex-end; gap: 24px; height: 118px; padding: 17px 24px; border-radius: 36px; }
-  .moment .who { align-self: center; max-width: 170px; }
-  .moment .col { display: flex; flex-direction: column; align-items: center; gap: 6px; }
-  .moment .col .art { height: 62px; display: flex; align-items: flex-end; }
-  .moment .cols { display: flex; gap: 16px; }
-  .moment .title { display: block; }
+  .moment { display: flex; align-items: center; gap: 8px; width: 248px; height: 63px; padding: 0 10px; border: 0; border-radius: 32px; outline: 1px solid rgb(255 255 255 / .02); outline-offset: -1px; }
+  .moment img { width: 44px; height: 38px; object-fit: contain; }
+  .moment .who { flex: 1; min-width: 0; }
+  .moment .detail, .moment .reading { display: flex; align-items: center; gap: 16px; }
+  .moment .reading { gap: 6px; }
+  .moment .second { color: rgb(255 255 255 / .72); }
+  .moment button { flex: none; width: 80px; height: 36px; border-radius: 18px; text-align: center; background: rgb(255 255 255 / .13); }
+  .moment button:hover { background: rgb(255 255 255 / .2); }
+  .moment button:active { background: rgb(255 255 255 / .27); }
   .modeosd { display: flex; align-items: center; gap: 18px; height: 63px; padding: 0 28px 0 22px; border-radius: 32px; }
 
   .page-sheet { position: absolute; inset: 0; background: var(--wall-a); }
@@ -403,11 +406,17 @@ function quick(state, open) {
 }
 
 /* Case open, or just connected */
-function moment(state, line, act, lidShut = false) {
-  const [, device, parts] = STATES[state], names = device.whole ? ['whole'] : lidShut ? ['left', 'right'] : ['left', 'right', 'case'];
+function moment(state, line, act) {
+  const [, device, parts] = STATES[state];
+  const charge = [parts.left, parts.right, parts.whole].filter(b => b?.level != null).sort((a, b) => a.level - b.level)[0];
+  const critical = charge?.level <= 20 && charge.where !== 'charging';
+  const reading = charge && el('span', 'reading title num' + (critical ? ' crit' : ''), {},
+    icon(batteryIcon(charge)), charge.level + '%');
   return el('div', 'osd moment static', { role: 'status' },
-    el('div', 'cols', {}, names.map(n => { const b = parts[n], crit = b.level <= 20; return el('div', 'col', {}, el('div', 'art', { style: { opacity: b.away ? .45 : 1 } }, device.whole ? picture(device, 'whole', 1, 62) : picture(device, n, 62 / 47.2 * (device.mm.case > 50 ? .85 : 1))), el('div', 'caption-strong num' + (crit ? ' crit' : ''), { textContent: b.level + '%' })); })),
-    el('div', 'who', {}, el('div', 'title cut', { textContent: device.name }), act ? el('button', 'title', { textContent: act, style: { marginTop: '9px', height: '32px', padding: '0 15px', borderRadius: '16px', background: 'rgb(255 255 255 / .13)' } }) : el('div', 'second', { textContent: line })));
+    el('img', '', { src: `art/${device.art}_${device.whole ? 'whole' : 'duo'}.webp`, alt: '' }),
+    el('div', 'who', {}, el('div', 'title cut', { textContent: device.name }),
+      el('div', 'detail', {}, line && el('span', 'second', { textContent: line }), reading)),
+    act && el('button', 'title', { textContent: act }));
 }
 const modeOsd = mode => el('div', 'osd modeosd static', { role: 'status' }, glyph(MODES[mode][1], 32), el('span', 'title', { textContent: MODES[mode][0] }));
 
@@ -441,7 +450,7 @@ const SHEETS = {
       named('Panel, from the bar', one('both', new Panel('both').node)), named('Bluetooth in quick settings', (() => { const o = output(560, 620, place(quick('headset'), 152, 38)); const b = barItem('headset'); b.style.right = '104px'; o.querySelector('.bar').append(b); return o; })()),
       named('Connected', still('both', moment('both', 'Connected'))), named('Case opened, not connected', output(560, 220, centre(moment('elsewhere', '', 'Connect')))),
       named('Connected, one battery', still('headset', moment('headset', 'Connected'))), named('Low battery, in the bar too', still('low', moment('low', 'Battery low'))),
-      named('Noise control by key', still('both', modeOsd('nc'))), named('Connected, the case is shut', still('both', moment('both', 'Connected', '', true))));
+      named('Noise control by key', still('both', modeOsd('nc'))), named('Connected, the case is shut', still('both', moment('both', 'Connected'))));
   },
   deeper() {
     const make = (id, page, more) => new Panel(id, { page, ...more }).node, column = (...kids) => el('div', '', { style: { display: 'flex', flexDirection: 'column', gap: '22px' } }, kids);

@@ -62,11 +62,27 @@ trait Inhibitor {
     fn get_flags(&self) -> zbus::Result<u32>;
 }
 
+#[proxy(
+    interface = "org.dwerg.Portal.SessionEnd",
+    default_service = "org.freedesktop.impl.portal.desktop.dwerg",
+    default_path = "/org/freedesktop/portal/desktop",
+    gen_blocking = false
+)]
+trait SessionEnd {
+    #[zbus(no_autostart)]
+    fn asks(&self) -> zbus::Result<()>;
+    #[zbus(no_autostart)]
+    fn stays(&self) -> zbus::Result<()>;
+}
+
 /// GNOME's flag for a session that is not to end.
 const LOG_OUT: u32 = 1;
 
 /// How long whoever keeps the lists may take. The user has asked for the end, and waits for the question.
 const PATIENCE: Duration = Duration::from_secs(1);
+
+/// The portal gives apps a second to say that they have heard of the question, and then answers itself.
+const APPS_ANSWER: Duration = Duration::from_millis(1500);
 
 /// What ends the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -150,6 +166,34 @@ async fn busy(user: &Connection) -> Vec<Blocker> {
         found.push(Blocker::default());
     }
     found
+}
+
+/// What the apps that follow the session through the portal hear from the shell.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Tells {
+    /// The user is asked whether it ends, in time for them to hold that up.
+    Asks,
+    /// The user does not want the end that was asked for.
+    Stays,
+}
+
+/// The portal takes it only from the connection with the shell's name.
+pub(super) async fn tell_apps(shell: Option<Connection>, what: Tells) {
+    let tells = async {
+        let shell = shell.ok_or_else(|| zbus::Error::Failure("this has not got the shell's name".into()))?;
+        let portal = SessionEndProxy::new(&shell).await?;
+        match what {
+            Tells::Asks => portal.asks().await,
+            Tells::Stays => portal.stays().await,
+        }
+    };
+    let late = async {
+        Timer::after(APPS_ANSWER).await;
+        Err(zbus::Error::InputOutput(std::sync::Arc::new(ErrorKind::TimedOut.into())))
+    };
+    if let Err(error) = or(tells, late).await {
+        tracing::debug!(?what, "no app hears it from the portal: {}", name_of(&error));
+    }
 }
 
 /// Who does not want this end now, each of them once. Whoever keeps such a list and says nothing at all holds

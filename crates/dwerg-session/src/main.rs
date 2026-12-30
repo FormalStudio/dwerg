@@ -4,15 +4,18 @@
 //! The login screen starts this program without a word. It is the login for as long as it lives, and everything else is a
 //! unit of the user's systemd: `packaging/systemd` says which, and in which order they end.
 
+mod apps;
 mod autostart;
 mod environment;
 mod greet;
+mod housekeeping;
 mod leader;
 mod live;
 mod preview;
 mod report;
 mod restore;
 mod systemd;
+mod topology;
 
 use std::{io::Write as _, path::PathBuf, process::ExitCode};
 
@@ -47,6 +50,19 @@ enum What {
         #[arg(required = true, trailing_var_arg = true)]
         command: Vec<std::ffi::OsString>,
     },
+    /// Has apps that nobody sees or hears on the efficient cores, and says when a disk is almost full.
+    #[command(hide = true)]
+    Housekeeping {
+        /// Only gives all cores back to every app.
+        #[arg(long)]
+        take_back: bool,
+        /// Where the kernel's files are, for a test.
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+    },
+    /// Deletes old thumbnails and what a crash has left of files that were being written.
+    #[command(hide = true)]
+    Clean,
     /// Takes back what the session did to the user's systemd.
     #[command(hide = true)]
     Restore,
@@ -86,6 +102,9 @@ fn main() -> ExitCode {
             // A reader that has seen enough closes the pipe.
             std::io::stdout().write_all(text.as_bytes()).ok();
         }),
+        Some(What::Housekeeping { take_back: true, root }) => housekeeping::take_back(&root),
+        Some(What::Housekeeping { root, .. }) => housekeeping::keep(&root),
+        Some(What::Clean) => return housekeeping::clean(),
         Some(What::Restore) => restore::restore(),
     };
     match done {

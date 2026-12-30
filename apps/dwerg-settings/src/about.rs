@@ -65,7 +65,14 @@ impl View {
                         }
                         view.device.draft = None;
                     }
-                    Err(error) => view.device.error = Some(format!("Couldn’t rename this device: {error}")),
+                    Err(error) => {
+                        let reason = match error {
+                            dwerg_setup::Error::Refused => "permission denied",
+                            dwerg_setup::Error::Invalid(_) => "choose a different name",
+                            _ => "try again later",
+                        };
+                        view.device.error = Some(format!("Couldn’t rename this device: {reason}."));
+                    }
                 }
                 cx.notify();
             });
@@ -84,6 +91,7 @@ pub(crate) fn device(view: &View, narrow: bool, cx: &Context<View>) -> Option<pr
         .label("Device Name")
         .text(draft.clone())
         .select_on_focus(0..draft.chars().count())
+        .tab_stop(!device.saving)
         .disabled(device.saving)
         .on_change(cx.listener(|view, change: &TextChanged, _, cx| {
             view.device.draft = Some(change.text.to_string());
@@ -100,9 +108,11 @@ pub(crate) fn device(view: &View, narrow: bool, cx: &Context<View>) -> Option<pr
             "Save"
         };
         let name = draft.clone();
+        let disabled = device.saving || name.trim().is_empty();
         button("save-device-name", label)
             .accent()
-            .disabled(device.saving || name.trim().is_empty())
+            .tab_stop(!disabled)
+            .disabled(disabled)
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.rename(&name, cx)))
     });
     let controls =
@@ -116,7 +126,7 @@ pub(crate) fn device(view: &View, narrow: bool, cx: &Context<View>) -> Option<pr
     Some(prefs::group(None).rows([row.build(cx)]))
 }
 
-pub(crate) fn groups(system: Option<&System>, narrow: bool, cx: &App) -> Vec<prefs::Group> {
+pub(crate) fn identity(cx: &App) -> prefs::Group {
     static MARK: LazyLock<Arc<[u8]>> =
         LazyLock::new(|| Arc::from(include_bytes!("../../../docs/images/dwerg.png").as_slice()));
     let version = option_env!("DWERG_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
@@ -128,7 +138,11 @@ pub(crate) fn groups(system: Option<&System>, narrow: bool, cx: &App) -> Vec<pre
         .child(image(ImageSource::bytes("dwerg-mark", MARK.clone())).still().contain().size(px(86.)))
         .child(text("Dwerg").font_weight(FontWeight::BOLD).text_size(px(26.)))
         .child(text(format!("Version {version}")).text_size(px(14.)).text_color(cx.theme().text.secondary));
-    let mut groups = vec![prefs::group(None).above(wordmark.into_any_element())];
+    prefs::group(None).above(wordmark.into_any_element())
+}
+
+pub(crate) fn groups(system: Option<&System>, narrow: bool, cx: &App) -> Vec<prefs::Group> {
+    let mut groups = Vec::new();
     let Some(System { info, logo, .. }) = system else { return groups };
     let row = |label: &'static str, value: &str| {
         let item = if narrow { v_flex().gap(px(4.)) } else { h_flex().items_center().gap(px(16.)) };

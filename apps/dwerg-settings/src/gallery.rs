@@ -12,7 +12,7 @@ use toml::Value;
 use crate::{
     Model, News,
     control::{Now, Set, check},
-    prefs::{self, faced},
+    prefs,
 };
 
 pub const FOLDER: &str = "appearance.wallpaper-folder";
@@ -125,7 +125,7 @@ impl Gallery {
                 let tiles = tiles(&files[..self.shown.min(files.len())], false);
                 let more = (self.shown < files.len()).then(|| {
                     let model = model.clone();
-                    button("more-wallpapers", "Show More").on_click(move |_: &ClickEvent, _, cx| {
+                    button("more-wallpapers", "Show More").focusable().on_click(move |_: &ClickEvent, _, cx| {
                         model.update(cx, |model, cx| {
                             model.gallery.shown += BATCH;
                             cx.notify();
@@ -161,9 +161,11 @@ fn grid(
             file.to_owned()
         };
         let set = set.clone();
-        let button = icon_button(format!("wallpaper-{builtin}-{path}"), Icon::Image)
+        let key = format!("wallpaper-{builtin}-{path}");
+        let button = icon_button(key.clone(), Icon::Image)
             .tooltip(label)
             .checked(picked)
+            .tab_stop(!disabled)
             .disabled(disabled)
             .on_click(move |_: &ClickEvent, _, cx| set(Ok(Some(path.clone().into())), cx));
         let picture = image(ImageSource::file(preview)).still().size_full().rounded(px(8.));
@@ -182,7 +184,7 @@ fn grid(
             .min_w_0()
             .h(px(92.))
             .children(picked.then_some(ring))
-            .child(div().absolute().inset(px(4.)).child(faced(button, face).size_full()))
+            .child(div().absolute().inset(px(4.)).child(prefs::preview_button(key, button, face).size_full()))
     };
     let rows = files.chunks(columns).map(|row| {
         h_flex()

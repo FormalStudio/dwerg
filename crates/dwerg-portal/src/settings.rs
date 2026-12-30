@@ -21,11 +21,10 @@ use rustix::{
 use zbus::{
     Connection, MatchRule, MessageStream, connection,
     export::ordered_stream::OrderedStreamExt,
-    fdo, interface,
-    message::Type,
+    fdo::{self, RequestNameFlags},
+    interface,
+    message::{Header, Type},
     object_server::SignalEmitter,
-    proxy,
-    proxy::CacheProperties,
     zvariant::{OwnedValue, Value},
 };
 
@@ -34,9 +33,10 @@ use crate::{
     background::Background,
     capture::InputCapture,
     chooser::{AppChooser, DynamicLauncher},
-    inhibit::Inhibit,
+    inhibit::{Inhibit, SessionEnd},
     notification::Notification,
     remote::RemoteDesktop,
+    request::only_frontend,
     screencast::ScreenCast,
     screenshot::Screenshot,
     shortcuts::GlobalShortcuts,
@@ -48,18 +48,9 @@ const APPEARANCE: &str = "org.freedesktop.appearance";
 
 type Namespaces = HashMap<String, HashMap<String, OwnedValue>>;
 
-#[proxy(
-    interface = "org.freedesktop.impl.portal.Settings",
-    default_service = "org.freedesktop.impl.portal.desktop.gtk",
-    default_path = "/org/freedesktop/portal/desktop",
-    gen_blocking = false
-)]
-trait Gtk {
-    fn read_all(&self, namespaces: &[String]) -> zbus::Result<Namespaces>;
-    fn read(&self, namespace: &str, key: &str) -> zbus::Result<OwnedValue>;
-    #[zbus(signal)]
-    fn setting_changed(&self, namespace: &str, key: &str, value: Value<'_>) -> zbus::Result<()>;
-}
+/// GTK's backend, at the same path as ours.
+const GTK: &str = "org.freedesktop.impl.portal.desktop.gtk";
+const SETTINGS: &str = "org.freedesktop.impl.portal.Settings";
 
 /// The keys of [`APPEARANCE`].
 #[derive(Clone)]
@@ -185,7 +176,6 @@ struct Backend {
     /// Nothing is the defaults, for a user without a home.
     now: Arc<Mutex<Option<Look>>>,
     proxy: Told,
-    gtk: GtkProxy<'static>,
 }
 
 impl Backend {
@@ -196,8 +186,18 @@ impl Backend {
 
 #[interface(name = "org.freedesktop.impl.portal.Settings")]
 impl Backend {
-    async fn read_all(&self, namespaces: Vec<String>) -> fdo::Result<Namespaces> {
-        let mut all = self.gtk.read_all(&namespaces).await.unwrap_or_else(|error| {
+    async fn read_all(
+        &self,
+        namespaces: Vec<String>,
+        #[zbus(connection)] bus: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<Namespaces> {
+        only_frontend(bus, &header).await?;
+        let theirs = async {
+            let all = dwerg_calls::call(bus, GTK, [PATH, SETTINGS, "ReadAll"], &(&namespaces,)).await?;
+            all.body().deserialize::<Namespaces>()
+        };
+        let mut all = theirs.await.unwrap_or_else(|error| {
             tracing::warn!("GTK's backend does not say what is set: {error}");
             Namespaces::new()
         });
@@ -217,7 +217,14 @@ impl Backend {
         Ok(all)
     }
 
-    async fn read(&self, namespace: &str, key: &str) -> fdo::Result<OwnedValue> {
+    async fn read(
+        &self,
+        namespace: &str,
+        key: &str,
+        #[zbus(connection)] bus: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<OwnedValue> {
+        only_frontend(bus, &header).await?;
         let missing = || fdo::Error::Failed(format!("there is no {namespace} {key}"));
         if PROXY.contains(&namespace) {
             let all = proxy_keys(&proxy_of(&self.proxy).await);
@@ -225,7 +232,8 @@ impl Backend {
             return Ok(one.ok_or_else(missing)?.2.try_to_owned().map_err(zbus::Error::from)?);
         }
         if namespace != APPEARANCE {
-            return Ok(self.gtk.read(namespace, key).await?);
+            let theirs = dwerg_calls::call(bus, GTK, [PATH, SETTINGS, "Read"], &(namespace, key)).await?;
+            return Ok(theirs.body().deserialize()?);
         }
         let ours = self.keys().into_iter().find(|(name, _)| *name == key);
         let (_, value) = ours.ok_or_else(missing)?;
@@ -291,8 +299,9 @@ async fn serve_others(bus: &Connection) -> zbus::Result<()> {
     bus.executor().spawn(shortcuts.sessions.follow_frontend(bus.clone()), "the frontend").detach();
     let inhibit = Inhibit::default();
     server.at(PATH, inhibit.clone()).await?;
+    server.at(PATH, SessionEnd(inhibit.clone())).await?;
     bus.executor().spawn(inhibit.clone().follow_frontend(bus.clone()), "the frontend").detach();
-    bus.executor().spawn(inhibit.follow_lock(bus.clone()), "the lock").detach();
+    bus.executor().spawn(inhibit.follow_saver(bus.clone()), "the screensaver").detach();
     let notifications = Notification::default();
     server.at(PATH, notifications.clone()).await?;
     bus.executor().spawn(notifications.follow(bus.clone()), "notifications").detach();
@@ -331,10 +340,11 @@ pub async fn serve() -> zbus::Result<()> {
     // A call that comes right behind the name is lost for ever unless something was served before the connection was there. The
     // frontend makes one, and no app gets an answer from it for the 25 seconds that it waits.
     let bus = connection::Builder::session()?.serve_at(PATH, Screenshot)?.build().await?;
-    let gtk = GtkProxy::builder(&bus).cache_properties(CacheProperties::No).build().await?;
-    let mut others = gtk.receive_setting_changed().await?;
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(GTK)?.path(PATH)?;
+    let rule = rule.interface(SETTINGS)?.member("SettingChanged")?.build();
+    let mut others = MessageStream::for_match_rule(rule, &bus, None).await?;
     let proxy = Told::default();
-    bus.object_server().at(PATH, Backend { now, proxy: proxy.clone(), gtk }).await?;
+    bus.object_server().at(PATH, Backend { now, proxy: proxy.clone() }).await?;
     {
         let (bus, own) = (bus.clone(), bus.clone());
         let tells = async move {
@@ -365,13 +375,31 @@ pub async fn serve() -> zbus::Result<()> {
         };
         own.executor().spawn(tells, "Qt's colours").detach();
     }
-    bus.request_name(NAME).await?;
-    let to = SignalEmitter::new(&bus, PATH)?;
-    while let Some(signal) = others.next().await {
-        let SettingChangedArgs { namespace, key, value, .. } = signal.args()?;
-        if namespace != APPEARANCE {
-            Backend::setting_changed(&to, namespace, key, value).await?;
+    // GTK's changes are taken as they come. They would pile up behind the next answer, and hold it up.
+    let own = bus.clone();
+    let tells = async move {
+        let to = SignalEmitter::new(&own, PATH)?;
+        while let Some(signal) = others.next().await {
+            let signal = signal?;
+            if !dwerg_calls::is_from(&own, &signal, GTK).await {
+                continue;
+            }
+            let body = signal.body();
+            let (namespace, key, value) = body.deserialize::<(&str, &str, Value<'_>)>()?;
+            if namespace != APPEARANCE {
+                Backend::setting_changed(&to, namespace, key, value).await?;
+            }
         }
+        zbus::Result::Ok(())
+    };
+    let tells = bus.executor().spawn(tells, "GTK's settings");
+    // With the default flags any program could take the name from us, and ask the shell as the portal.
+    bus.request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into()).await?;
+    // zbus makes that call itself, and takes anybody's answer.
+    let owner = dwerg_calls::owner(&bus, NAME).await?;
+    if owner.as_ref() != bus.unique_name() {
+        return Err(zbus::Error::NameTaken);
     }
+    tells.await??;
     Ok(())
 }

@@ -12,16 +12,20 @@ use crate::{
     vkms::{Card, Device, Plane},
 };
 
-/// The card as the compositor has it, with which its right to the displays can be taken away behind its back.
-fn theirs(card: &Card) -> Device {
+/// Takes the compositor's right to the displays of a card away behind its back, and gives the card as the compositor has it,
+/// with which it can be given back. It can have more than one file of a card, and only one has the right.
+fn take_away(card: &Card) -> Device {
     let pid = Seat::pid().unwrap();
-    let mut open = std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap().flatten();
+    let open = std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap().flatten();
     let is_card =
         |path: &std::path::Path| std::fs::read_link(path).is_ok_and(|to| to.as_os_str() == card.path().as_str());
-    let number = open.find(|fd| is_card(&fd.path())).unwrap().file_name().to_str().unwrap().parse().unwrap();
     let process = pidfd_open(Pid::from_raw(pid as i32).unwrap(), PidfdFlags::empty()).unwrap();
-    let fd: OwnedFd = pidfd_getfd(process, number, PidfdGetfdFlags::empty()).unwrap();
-    Device::from(fd)
+    let mut files = open.filter(|fd| is_card(&fd.path())).map(|fd| {
+        let number = fd.file_name().to_str().unwrap().parse().unwrap();
+        let fd: OwnedFd = pidfd_getfd(&process, number, PidfdGetfdFlags::empty()).unwrap();
+        Device::from(fd)
+    });
+    files.find(|file| file.release_master_lock().is_ok()).expect("the compositor has the card")
 }
 
 #[test]
@@ -32,17 +36,27 @@ fn frames_go_on_after_the_driver_has_refused_some() {
     seat.lit(1);
     let painter = Painter::start(&seat, 0);
     let _awake = Awake::start();
-    let frames = || seat.displays()["displays"][&card.connectors()[0]]["frames"].as_u64().unwrap();
-    let device = theirs(&card);
+    // The display is none of the compositor's once the card was refused for a while.
+    let frames = || seat.displays()["displays"][&card.connectors()[0]]["frames"].as_u64().unwrap_or(0);
     for _ in 0..3 {
-        device.release_master_lock().unwrap();
+        take_away(&card);
+        // The compositor takes a card that nobody has.
+        let other = card.open();
+        other.acquire_master_lock().unwrap();
         // What was handed over before is still seen.
         std::thread::sleep(Duration::from_millis(100));
         let before = frames();
-        std::thread::sleep(Duration::from_millis(600));
-        assert_eq!(frames(), before, "nothing can be shown");
-        device.acquire_master_lock().unwrap();
-        until("frames are seen again", || (frames() > before + 20).then_some(()));
+        std::thread::sleep(Duration::from_millis(900));
+        assert!(frames() <= before, "nothing can be shown");
+        other.release_master_lock().unwrap();
+        // The count begins at nothing for a display that was given up.
+        until("frames are seen again", || {
+            let before = frames();
+            std::thread::sleep(Duration::from_millis(400));
+            (frames() > before + 10).then_some(())
+        });
+        // One that goes again within 1.5 s is given up after 3 s in all, and the painter's panel with it.
+        std::thread::sleep(Duration::from_secs(2));
     }
     painter.end();
 }
@@ -55,10 +69,9 @@ fn what_is_drawn_once_is_shown_after_the_driver_has_refused_it() {
     seat.lit(1);
     let mut app = seat.connect_as(Client::Sandboxed);
     let frames = || seat.displays()["displays"][&card.connectors()[0]]["frames"].as_u64().unwrap();
-    let device = theirs(&card);
     for color in [0xff20_4080, 0xff80_4020, 0xff40_8020] {
         std::thread::sleep(Duration::from_millis(300));
-        device.release_master_lock().unwrap();
+        let device = take_away(&card);
         app.window("app", (300, 200), color);
         std::thread::sleep(Duration::from_millis(300));
         let before = frames();

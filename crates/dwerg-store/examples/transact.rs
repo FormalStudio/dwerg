@@ -166,6 +166,9 @@ fn show(question: &Question, to: &mut dyn Write) -> io::Result<()> {
                 for item in &package.items {
                     writeln!(to, "--- {} ({})\nmode {}, owner {}", item.path, item.why, item.mode, item.owner)?;
                     writeln!(to, "{} bytes, SHA-256 {}", item.size, item.sha256)?;
+                    if item.shown {
+                        writeln!(to, "what is in it was shown before the build")?;
+                    }
                     if let Some(files) = item.files {
                         writeln!(to, "{files} files")?;
                     }
@@ -241,6 +244,7 @@ mod tests {
             link: None,
             text: text.map(str::to_owned),
             files,
+            shown: files.is_none(),
         };
         let package = BuiltPackage {
             package: "paint".into(),
@@ -264,7 +268,19 @@ mod tests {
         let [build, built] = questions();
         let whole = [
             (&build, &["lib is built", "app is built", "echo hook", "logo.png is not text", "9be2"][..]),
-            (&built, &["paint-9-1-any", "sha256-of-paint", "/usr/bin/paint", "c2", "/etc/paint.d/", "42 files", "two"]),
+            (
+                &built,
+                &[
+                    "paint-9-1-any",
+                    "sha256-of-paint",
+                    "/usr/bin/paint",
+                    "was shown before",
+                    "c2",
+                    "/etc/paint.d/",
+                    "42 files",
+                    "two",
+                ],
+            ),
         ];
         for (question, parts) in whole {
             for (typed, expected) in [("yes\n", true), ("\n", false), ("y\n", false), ("no\n", false), ("", false)] {

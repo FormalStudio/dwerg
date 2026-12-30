@@ -1,7 +1,7 @@
 //! Search past copies without taking the keyboard focus from the destination.
 
 mod history;
-mod transfer;
+pub(crate) mod transfer;
 mod view;
 
 use std::{io, os::fd::AsFd, path::PathBuf};
@@ -11,6 +11,7 @@ use dwerg_ui::{
     gpui::{App, AppContext, Context, Entity, ScrollHandle, Task},
 };
 use wayland_client::WEnum;
+use wayland_protocols::ext::data_control::v1::client::ext_data_control_offer_v1::ExtDataControlOfferV1;
 
 use crate::{
     emoji::keys,
@@ -18,10 +19,10 @@ use crate::{
     model::Desktop,
     surface::{
         InputMethod, KeyState, Modifiers, Placement, Role, State, Surface, SurfaceEvent, SurfaceOptions, TypingEvent,
-        clipboard::{Control, Transfer},
-        open_for_app, open_surface, wayland_flush,
+        clipboard, open_for_app, open_surface, wayland_flush,
     },
 };
+pub(crate) use history::TEXT;
 use history::{Entry, History};
 
 const DELETE: u32 = 0xffff;
@@ -30,7 +31,6 @@ pub struct Clipboard {
     desktop: Entity<Desktop>,
     surface: Option<Surface>,
     method: Option<InputMethod>,
-    control: Option<Control>,
     opened: Option<Option<u32>>,
     history: History,
     preview_page: Option<(usize, usize)>,
@@ -41,7 +41,6 @@ pub struct Clipboard {
     saving: Option<Task<()>>,
     order: usize,
     reading: usize,
-    sending: usize,
     cleared: usize,
     confirming: bool,
     notice: Option<&'static str>,
@@ -62,7 +61,6 @@ impl Clipboard {
                 desktop,
                 surface: None,
                 method: None,
-                control: None,
                 opened: None,
                 history: History::default(),
                 scroll: ScrollHandle::new(),
@@ -73,15 +71,16 @@ impl Clipboard {
                 preview_page: None,
                 order: history::RECENT,
                 reading: 0,
-                sending: 0,
                 cleared: 0,
                 confirming: false,
                 notice: None,
             }
         });
         let heard = picker.downgrade();
-        let control = Control::listen(cx, move |event, cx| {
-            heard.update(cx, |picker, cx| picker.transfer(event, cx)).ok();
+        clipboard::listen(cx, move |offer, types, cx| {
+            heard.update(cx, |picker, cx| picker.read(&offer, &types, cx)).ok();
+            offer.destroy();
+            wayland_flush(&offer);
         })?;
         let options = SurfaceOptions {
             role: Role::Popup,
@@ -122,7 +121,6 @@ impl Clipboard {
         picker.update(cx, |picker, cx| {
             picker.surface = Some(surface);
             picker.method = method;
-            picker.control = Some(control);
             if let Some(path) = file {
                 let read = path.clone();
                 let pins = cx.background_spawn(async move { history::load(&read) });
@@ -191,49 +189,30 @@ impl Clipboard {
         cx.notify();
     }
 
-    fn transfer(&mut self, event: Transfer, cx: &mut Context<Self>) {
-        match event {
-            Transfer::Copy(offer, types) => {
-                if self.reading < 4
-                    && let Some((mime, name)) = history::choose(&types)
-                    && let Ok((reader, writer)) = io::pipe()
-                {
-                    offer.receive(name, writer.as_fd());
-                    self.order += 1;
-                    self.reading += 1;
-                    let order = self.order;
-                    let read =
-                        cx.background_spawn(async move { Entry::new(mime, transfer::read(reader).await.ok()?, order) });
-                    cx.spawn(async move |picker, cx| {
-                        let entry = read.await;
-                        picker
-                            .update(cx, |picker, cx| {
-                                picker.reading -= 1;
-                                if let Some(entry) = entry
-                                    && order > picker.cleared
-                                {
-                                    picker.add(entry, cx);
-                                }
-                            })
-                            .ok();
+    fn read(&mut self, offer: &ExtDataControlOfferV1, types: &[String], cx: &mut Context<Self>) {
+        if self.reading < 4
+            && let Some((mime, name)) = history::choose(types)
+            && let Ok((reader, writer)) = io::pipe()
+        {
+            offer.receive(name, writer.as_fd());
+            self.order += 1;
+            self.reading += 1;
+            let order = self.order;
+            let read = cx.background_spawn(async move { Entry::new(mime, transfer::read(reader).await.ok()?, order) });
+            cx.spawn(async move |picker, cx| {
+                let entry = read.await;
+                picker
+                    .update(cx, |picker, cx| {
+                        picker.reading -= 1;
+                        if let Some(entry) = entry
+                            && order > picker.cleared
+                        {
+                            picker.add(entry, cx);
+                        }
                     })
-                    .detach();
-                }
-                offer.destroy();
-                wayland_flush(&offer);
-            }
-            Transfer::Send(fd, bytes) if self.sending < 16 => {
-                self.sending += 1;
-                let send = cx.background_spawn(async move { transfer::send(fd, &bytes).await });
-                cx.spawn(async move |picker, cx| {
-                    if let Err(error) = send.await {
-                        tracing::debug!("clipboard reader stopped: {error}");
-                    }
-                    picker.update(cx, |picker, _| picker.sending -= 1).ok();
-                })
-                .detach();
-            }
-            _ => {}
+                    .ok();
+            })
+            .detach();
         }
     }
 
@@ -324,13 +303,15 @@ impl Clipboard {
         self.reveal(cx);
     }
 
-    fn choose(&mut self, copy_only: bool) {
-        let (Some(i), Some(control), Some(focus)) = (self.history.selected(), &self.control, self.opened) else {
-            return;
-        };
+    fn choose(&mut self, copy_only: bool, cx: &mut Context<Self>) {
+        let (Some(i), Some(focus)) = (self.history.selected(), self.opened) else { return };
         let entry = &mut self.history.entries[i];
         let paste = self.method.as_ref().filter(|_| focus.is_some() && !copy_only);
-        control.restore(entry.bytes.clone(), entry.types(), paste);
+        if let Err(error) = clipboard::restore(cx, entry.bytes.clone(), entry.types(), paste) {
+            tracing::warn!("cannot copy again: {error:#}");
+            self.notice = Some("Couldn’t copy");
+            return cx.notify();
+        }
         self.order += 1;
         entry.order = self.order;
         entry.time = dwerg_services::clock::now().format("%H:%M").to_string();
@@ -359,10 +340,10 @@ impl Clipboard {
             0xff50 => self.history.at = 0,
             0xff57 => self.history.at = last,
             keys::ESCAPE if first && self.history.query.is_empty() => return self.close(),
-            keys::ENTER if first => return self.choose(mods.contains(Modifiers::Shift)),
+            keys::ENTER if first => return self.choose(mods.contains(Modifiers::Shift), cx),
             DELETE if first => return self.remove(cx),
             _ if first && ctrl && matches!(sym, 0x70 | 0x50) => return self.pin(cx),
-            _ if first && ctrl && matches!(sym, 0x63 | 0x43) => return self.choose(true),
+            _ if first && ctrl && matches!(sym, 0x63 | 0x43) => return self.choose(true, cx),
             _ => {
                 match sym {
                     keys::ESCAPE if first => self.history.query.clear(),

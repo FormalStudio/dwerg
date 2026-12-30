@@ -49,6 +49,8 @@ const LETTERS: usize = 400;
 
 struct Hold {
     cookie: u32,
+    /// The app it is for, in the words of who asks. The portal asks for others.
+    app: String,
     flags: u32,
 }
 
@@ -111,7 +113,7 @@ impl List {
     }
 
     async fn add(&self, bus: &Connection, header: &Header<'_>, held: Inhibitor) -> fdo::Result<u32> {
-        let (name, flags) = (sender(header)?, held.flags);
+        let (name, flags, app) = (sender(header)?, held.flags, held.app_id.clone());
         let (cookie, is_new) = {
             let mut askers = self.askers();
             let count = askers.by.len();
@@ -125,7 +127,7 @@ impl List {
             if asker.holds.len() >= MOST {
                 return Err(fdo::Error::LimitsExceeded(format!("{MOST} inhibitors are held already")));
             }
-            asker.holds.push(Hold { cookie, flags });
+            asker.holds.push(Hold { cookie, app, flags });
             (cookie, is_new)
         };
         if is_new {
@@ -177,7 +179,8 @@ impl List {
     fn all(&self) -> Vec<Asked> {
         let ask = |asker: &Asker| {
             let has = |flag| asker.holds.iter().any(|hold| hold.flags & flag != 0);
-            Asked { displays: has(IDLE), machine: has(SUSPEND), program: asker.program.clone() }
+            let apps = asker.holds.iter().map(|hold| hold.app.clone()).collect();
+            Asked { displays: has(IDLE), machine: has(SUSPEND), program: asker.program.clone(), apps }
         };
         self.askers().by.values().map(ask).collect()
     }
@@ -189,7 +192,7 @@ async fn remove(server: &ObjectServer, path: &str) {
     }
 }
 
-fn sender(header: &Header<'_>) -> fdo::Result<UniqueName<'static>> {
+pub fn sender(header: &Header<'_>) -> fdo::Result<UniqueName<'static>> {
     header.sender().map(|name| name.to_owned()).ok_or_else(|| fdo::Error::Failed("nobody has sent this".into()))
 }
 
@@ -278,7 +281,7 @@ impl Lock {
         self.teller.tell(News::Lock);
     }
 
-    /// Only the user ends it, at the lock itself.
+    /// As GNOME's, whose own screensaver counts before it locks. Only the user ends the lock, at the lock itself.
     fn set_active(&self, value: bool) {
         if value {
             self.lock();
@@ -302,7 +305,7 @@ impl Lock {
 }
 
 /// Without a flag that lets others replace this one, or any program could answer for the lock.
-async fn take(bus: &Connection, name: &str, flags: &[RequestNameFlags]) -> zbus::Result<()> {
+pub async fn take(bus: &Connection, name: &str, flags: &[RequestNameFlags]) -> zbus::Result<()> {
     match bus.request_name_with_flags(name, flags.iter().copied().collect()).await {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(()),
         Ok(_) | Err(zbus::Error::NameTaken) => {

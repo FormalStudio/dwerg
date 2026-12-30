@@ -66,6 +66,13 @@ fn logind_locks_the_session_and_hears_of_it_but_can_not_unlock_it() {
         seat.act(&Command::Lock(false));
         until("logind knows that it is over", || (hint() == "no").then_some(()));
     }
+    // Whoever goes back to a session waits for that before anything of it is seen.
+    switch(OTHER);
+    run("loginctl", &["lock-session", session]);
+    until("logind knows while another session is seen", || (hint() == "yes").then_some(()));
+    assert_eq!(seat.report().locked, (true, false));
+    switch(OURS);
+    until("the lock is seen", || (seat.report().locked == (true, true)).then_some(()));
 }
 
 /// What a driver does not show it may still show once it has set the mode.

@@ -3,14 +3,14 @@
 
 mod saver;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dwerg_comp::{
     ClockKind,
     control::{Command, Pen, Touch},
 };
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
-use dwerg_test::{Desk, DeskOptions, Role};
+use dwerg_test::{Desk, DeskOptions, Role, patience};
 use wayland_protocols::{
     ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1,
     wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,

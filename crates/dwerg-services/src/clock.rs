@@ -74,6 +74,11 @@ impl ClockFormat {
         format!("{}, {}", self.day(at), at.format_localized(time, self.locale))
     }
 
+    /// The day of the month and the month.
+    pub fn date(&self, day: NaiveDate) -> String {
+        day.format_localized(day_and_month(self.locale), self.locale).to_string()
+    }
+
     /// The day in full.
     pub fn day<Z: TimeZone>(&self, at: &DateTime<Z>) -> String
     where
@@ -113,6 +118,12 @@ pub fn locale(variable: impl Fn(&str) -> Option<String>) -> Locale {
 pub fn decimal_point(variable: impl Fn(&str) -> Option<String>) -> &'static str {
     let locale = region("LC_NUMERIC", variable);
     pure_rust_locales::locale_match!(locale => LC_NUMERIC::DECIMAL_POINT)
+}
+
+/// The name of the session's locale for measurements.
+pub fn measurement(variable: impl Fn(&str) -> Option<String>) -> String {
+    let set = |name| variable(name).filter(|value| !value.is_empty());
+    set("LC_ALL").or_else(|| set("LC_MEASUREMENT")).or_else(|| set("LANG")).unwrap_or_default()
 }
 
 fn region(category: &str, variable: impl Fn(&str) -> Option<String>) -> Locale {

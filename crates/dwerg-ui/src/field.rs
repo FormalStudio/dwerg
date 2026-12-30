@@ -268,9 +268,8 @@ impl Field {
                 return self.delete_selected(cx);
             }
             ("v", true) => {
-                let text = cx.read_from_clipboard().and_then(|item| item.text());
                 cx.stop_propagation();
-                return text.map_or((), |text| self.write(&text, cx));
+                return self.paste(cx);
             }
             _ => return,
         }
@@ -307,6 +306,19 @@ impl Field {
             self.edit.replace(self.edit.selected(), "");
             self.changed(cx);
         }
+    }
+
+    // The owner of the text can be this process, which could not answer while it waits here.
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let read = cx.read_from_clipboard_async();
+        cx.spawn(async move |field, cx| {
+            if let Ok(Some(item)) = read.await
+                && let Some(text) = item.text()
+            {
+                field.update(cx, |field, cx| field.write(&text, cx)).ok();
+            }
+        })
+        .detach();
     }
 
     fn copy(&self, cx: &mut Context<Self>) {

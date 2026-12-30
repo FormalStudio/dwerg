@@ -12,11 +12,12 @@ use dwerg_comp::{
     surface::Way,
 };
 use dwerg_test::{Client, budget};
+use smithay::reexports::drm::Device as _;
 use wayland_client::protocol::wl_pointer;
 
 use crate::{
     hands::{leave_by_keys, plugged},
-    seat::{Awake, Flips, OTHER, OURS, Painter, Seat, moves, shows_text, switch, until},
+    seat::{Awake, Flips, OTHER, OURS, Painter, Seat, moves, run, shows_text, switch, terminal, until},
     uinput::Device,
     vkms::Card,
 };
@@ -117,8 +118,17 @@ fn columns(cards: &[Card; 2], y: u32, color: u32) -> Option<Vec<u32>> {
     Some(all.filter(|(seen, _)| **seen == color & 0xff_ffff).map(|(_, x)| x).collect())
 }
 
-/// Moves a window from the second display to the first and back, and looks whether all of it is there wherever it stops.
-fn goes_over_both(from_gpu: bool, faults: &[fn(&[u32]) -> Command], way: Option<Way>) {
+const TEN_BIT: [u8; 4] = *b"XR30";
+
+/// The same colour with ten bits for each of its three.
+fn in_ten_bits(color: u32) -> u32 {
+    let part = |shift: u32| color >> shift & 0xff;
+    [16, 8, 0].into_iter().fold(0, |all, shift| all << 10 | part(shift) << 2 | part(shift) >> 6)
+}
+
+/// Moves a window from the second display to the first and back, and looks whether all of it is there wherever it stops. With a
+/// format it is in memory of the first card.
+fn goes_over_both(format: Option<[u8; 4]>, faults: &[fn(&[u32]) -> Command], way: Option<Way>) {
     const LEFT: u32 = 0x110;
     const SIZE: (i32, i32) = (600, 400);
     let cards = cards();
@@ -133,9 +143,10 @@ fn goes_over_both(from_gpu: bool, faults: &[fn(&[u32]) -> Command], way: Option<
     let window = app.window("app", SIZE, GREEN);
     let device = cards[0].open();
     let show = |app: &mut dwerg_test::ScriptedClient, color: u32| {
-        if from_gpu {
-            let (memory, stride) = device.picture(SIZE, |_, _| color);
-            let buffer = app.gpu_buffer(memory.as_fd(), SIZE, stride);
+        if let Some(format) = format {
+            let own = if format == TEN_BIT { in_ten_bits(color) } else { color };
+            let (memory, stride) = device.picture(SIZE, |_, _| own);
+            let buffer = app.gpu_buffer(memory.as_fd(), SIZE, stride, format);
             window.surface.attach(Some(&buffer), 0, 0);
             window.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
             window.surface.commit();
@@ -192,26 +203,41 @@ fn goes_over_both(from_gpu: bool, faults: &[fn(&[u32]) -> Command], way: Option<
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_window_is_whole_while_it_goes_from_one_card_to_the_other() {
-    goes_over_both(false, &[], None);
+    goes_over_both(None, &[], None);
 }
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_window_drawn_by_one_card_is_whole_while_it_goes_to_the_other() {
-    goes_over_both(true, &[], Some(Way::Imported));
+    goes_over_both(Some(*b"XR24"), &[], Some(Way::Imported));
 }
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_window_that_the_other_card_cannot_read_is_whole_while_it_goes_there() {
-    goes_over_both(true, &[|gpus| Command::Unread(gpus[1])], Some(Way::Read));
+    goes_over_both(Some(*b"XR24"), &[|gpus| Command::Unread(gpus[1])], Some(Way::Read));
+}
+
+/// NVIDIA's driver takes a buffer without tiles as a picture to draw from and as nothing else, its own ones too.
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_window_that_its_own_card_only_draws_from_is_whole_while_it_goes_to_the_other() {
+    let faults: [fn(&[u32]) -> Command; 2] = [|gpus| Command::Unread(gpus[1]), |gpus| Command::Sampled(gpus[0])];
+    goes_over_both(Some(*b"XR24"), &faults, Some(Way::Read));
 }
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_window_that_the_other_card_reads_wrongly_goes_there_through_a_buffer_of_ours() {
     // The rows of the window are 2400 bytes apart.
-    goes_over_both(true, &[|gpus| Command::Misread(gpus[1], 1024)], Some(Way::Between));
+    goes_over_both(Some(*b"XR24"), &[|gpus| Command::Misread(gpus[1], 1024)], Some(Way::Between));
+}
+
+/// Mesa takes ten bits for each colour first where it can have them, and GL draws into no such picture without alpha.
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_window_with_ten_bits_that_the_other_card_reads_wrongly_is_whole_while_it_goes_there() {
+    goes_over_both(Some(TEN_BIT), &[|gpus| Command::Misread(gpus[1], 1024)], Some(Way::Between));
 }
 
 /// The software drivers of the virtual cards stand in for NVIDIA's.
@@ -219,7 +245,7 @@ fn a_window_that_the_other_card_reads_wrongly_goes_there_through_a_buffer_of_our
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_window_of_a_card_that_draws_for_no_other_goes_there_by_vulkan() {
     let faults: [fn(&[u32]) -> Command; 2] = [|gpus| Command::Misread(gpus[1], 1024), |gpus| Command::Undrawn(gpus[0])];
-    goes_over_both(true, &faults, Some(Way::Vulkan));
+    goes_over_both(Some(*b"XR24"), &faults, Some(Way::Vulkan));
 }
 
 #[test]
@@ -244,6 +270,126 @@ fn nothing_is_left_on_the_second_card_while_another_terminal_is_seen() {
     shows_window(&cards[1]);
     seat.end("TERM");
     assert!(cards[1].is_let_go(), "the session is seen after its end\n{}", cards[1].state());
+}
+
+/// Takes a card as a splash at boot does. Nobody else can show something on it until this lets go.
+fn hold(card: &Card) -> crate::vkms::Device {
+    let device = card.open();
+    device.acquire_master_lock().unwrap();
+    device
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_card_that_a_splash_still_has_is_lit_once_that_lets_go() {
+    let cards = cards();
+    let splash = hold(&cards[1]);
+    let seat = start(&cards);
+    for _ in 0..20 {
+        assert_eq!(seat.lit(1).outputs.len(), 1);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // It still has the file, as a program that goes on has.
+    splash.release_master_lock().unwrap();
+    seat.lit(2);
+    let _app = fill_second(&seat);
+    shows_window(&cards[1]);
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn the_first_card_is_waited_for_while_a_splash_has_it() {
+    let cards = cards();
+    let splash = hold(&cards[0]);
+    let begin = Instant::now();
+    let held = Duration::from_secs(3);
+    let seat = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(held);
+            splash.release_master_lock().unwrap();
+        });
+        start(&cards)
+    });
+    assert!(begin.elapsed() > held, "it did without the card");
+    seat.lit(2);
+    moves_with_a_painter(&seat);
+}
+
+/// The seat gives the cards to a session that it does not show yet, and says nothing when they are not free as it does.
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn cards_that_a_splash_has_when_the_session_gets_the_seat_are_lit_once_it_lets_go() {
+    let cards = cards();
+    let splashes = [0, 1].map(|n| hold(&cards[n]));
+    let began_away = || {
+        let log = run("journalctl", &["--no-pager", "-o", "cat", "-b", "_COMM=dwerg-tty-desk"]);
+        log.matches("the session is not on the seat yet").count()
+    };
+    let before = began_away();
+    let seat = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            until("the terminal is there", || (terminal() == OURS).then_some(()));
+            switch(OTHER);
+        });
+        start(&cards)
+    });
+    assert!(began_away() > before, "it had the seat from the start");
+    switch(OURS);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(seat.report().outputs.is_empty(), "they are not ours");
+    splashes.iter().for_each(|splash| splash.release_master_lock().unwrap());
+    seat.lit(2);
+    moves_with_a_painter(&seat);
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn cards_that_another_program_has_when_the_session_is_seen_again_are_lit_once_it_lets_go() {
+    let cards = cards();
+    let seat = start(&cards);
+    seat.lit(2);
+    let mut apps = [500., 1024. + 500.].map(|x| {
+        let mut app = seat.connect_as(Client::Sandboxed);
+        seat.act(&Command::Pointer { x, y: 400. });
+        let window = app.window("app", (320, 200), GREEN);
+        window.toplevel.set_fullscreen(None);
+        app.acknowledge(&window);
+        (app, window)
+    });
+    // Whoever opens a card that nobody has gets it, so this is done while the session has them.
+    let looks = [0, 1].map(|n| cards[n].open());
+    // What was seen last stays there while nobody shows something else, so only a new colour tells that a display is lit.
+    let mut paint = |color: u32| {
+        apps.iter_mut().for_each(|(app, window)| app.commit(&window.surface, (1024, 768), color));
+    };
+    let is_seen = |color: u32| {
+        for device in &looks {
+            let shows = |[_, middle]: &[u32; 2]| *middle == color & 0xff_ffff;
+            until("the new colour is seen", || device.shown(0).filter(shows));
+        }
+    };
+    paint(GREEN);
+    is_seen(GREEN);
+    // libseat says nothing of a terminal that was away and is back before it has looked.
+    for (color, is_told) in [(BLUE, true), (GREEN, false), (BLUE, true), (GREEN, false)] {
+        let signal = |name: &str| run("pkill", &[name, "-x", "dwerg-tty-desk"]);
+        if !is_told {
+            signal("-STOP");
+        }
+        switch(OTHER);
+        until("the session has let go", || {
+            cards.iter().all(|card| card.open().acquire_master_lock().is_ok()).then_some(())
+        });
+        let others = [0, 1].map(|n| hold(&cards[n]));
+        switch(OURS);
+        signal("-CONT");
+        paint(color);
+        until("the second card is given back", || (!has_open(&cards[1])).then_some(()));
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!has_open(&cards[1]), "it is not ours");
+        others.iter().for_each(|other| other.release_master_lock().unwrap());
+        is_seen(color);
+    }
 }
 
 #[test]

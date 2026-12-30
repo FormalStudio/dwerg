@@ -1,15 +1,17 @@
 //! Settings follows the desktop that holds the accessory channels. A signal carries no
 //! device data: a late one during session handover always reads from the current owner.
 use super::{Command, Control, Headset, Noise, Setting, claim};
+use crate::bus::{Again, hear, owners};
 use async_channel::{Receiver, Sender, bounded};
 use futures_lite::{StreamExt, future::or};
-use zbus::{Connection, Proxy, fdo, proxy::CacheProperties};
+use zbus::{Connection, MatchRule, Proxy, fdo, message::Type, proxy::CacheProperties};
 
 pub(super) const NAME: &str = "org.dwerg.Headphones";
 const PATH: &str = "/org/dwerg/Headphones";
 
 enum Request {
-    Snapshot(Sender<String>),
+    LeaveAlone(String, Sender<()>),
+    Snapshot(Sender<(String, bool)>),
     Write(String, Command, Sender<bool>),
     Retry,
 }
@@ -26,7 +28,17 @@ impl Interface {
 
 #[zbus::interface(name = "org.dwerg.Headphones")]
 impl Interface {
+    async fn leave_alone(&self, path: &str) -> fdo::Result<()> {
+        let (tx, rx) = bounded(1);
+        self.0.try_send(Request::LeaveAlone(path.into(), tx)).map_err(|_| unavailable())?;
+        rx.recv().await.map_err(|_| unavailable())
+    }
+
     async fn snapshot(&self) -> fdo::Result<String> {
+        Ok(self.status().await?.0)
+    }
+
+    async fn status(&self) -> fdo::Result<(String, bool)> {
         let (tx, rx) = bounded(1);
         self.0.try_send(Request::Snapshot(tx)).map_err(|_| unavailable())?;
         rx.recv().await.map_err(|_| unavailable())
@@ -74,9 +86,9 @@ impl Server {
         Ok(server)
     }
 
-    pub(super) async fn serve(&self, owner: &Connection, control: &Control, changes: Receiver<Vec<Headset>>) {
+    pub(super) async fn serve(&self, owner: &Connection, control: &Control, changes: Receiver<(Vec<Headset>, bool)>) {
         let Ok(emitter) = zbus::object_server::SignalEmitter::new(owner, PATH) else { return };
-        let mut current = Vec::new();
+        let mut current = (Vec::new(), false);
         loop {
             let update = async { changes.recv().await.ok().map(Ok) };
             let request = async { self.0.recv().await.ok().map(Err) };
@@ -88,12 +100,12 @@ impl Server {
                     }
                 }
                 Some(Err(Request::Snapshot(reply))) => {
-                    if let Ok(data) = serde_json::to_string(&current) {
-                        let _ = reply.try_send(data);
+                    if let Ok(data) = serde_json::to_string(&current.0) {
+                        let _ = reply.try_send((data, current.1));
                     }
                 }
                 Some(Err(Request::Write(path, command, reply))) => {
-                    let available = current.iter().any(|device| {
+                    let available = current.0.iter().any(|device| {
                         device.path == path
                             && match command {
                                 Command::Noise(mode) => {
@@ -105,6 +117,10 @@ impl Server {
                     let _ = reply.try_send(available && control.set(&path, command));
                 }
                 Some(Err(Request::Retry)) => control.retry(),
+                Some(Err(Request::LeaveAlone(path, reply))) => {
+                    control.leave_alone(&path);
+                    let _ = reply.try_send(());
+                }
                 None => return,
             }
         }
@@ -121,16 +137,19 @@ async fn proxy(bus: &Connection) -> zbus::Result<Proxy<'_>> {
         .await
 }
 
-pub(crate) async fn follow(bus: &Connection, tell: impl Fn(Vec<Headset>)) -> zbus::Result<()> {
+pub(crate) async fn follow(bus: &Connection, tell: impl Fn(Vec<Headset>, bool)) -> zbus::Result<()> {
     let source = proxy(bus).await?;
-    let mut owners = source.receive_owner_changed().await?;
-    let mut changes = source.receive_signal("Changed").await?;
+    let changes = MatchRule::builder().msg_type(Type::Signal).sender(NAME)?.path(PATH)?;
+    let changes = changes.interface(NAME)?.member("Changed")?.build();
+    let mut changes = hear(bus, [changes, owners(NAME)?], Again::when(|_| true)).await?;
     loop {
-        let snapshot: zbus::Result<String> = source.call("Snapshot", &()).await;
-        tell(snapshot.ok().and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default());
-        let owner = async { owners.next().await.map(|_| ()) };
-        let changed = async { changes.next().await.map(|_| ()) };
-        if or(owner, changed).await.is_none() {
+        let status: zbus::Result<(String, bool)> = source.call("Status", &()).await;
+        let (json, monitoring) = match status {
+            Ok(status) => status,
+            Err(_) => (source.call("Snapshot", &()).await.unwrap_or_default(), false),
+        };
+        tell(serde_json::from_str(&json).unwrap_or_default(), monitoring);
+        if changes.next().await.is_none() {
             return Ok(());
         }
     }
@@ -149,6 +168,10 @@ pub(crate) async fn retry(bus: &Connection) -> zbus::Result<()> {
     proxy(bus).await?.call("Retry", &()).await
 }
 
+pub(crate) async fn leave_alone(bus: &Connection, path: &str) -> zbus::Result<()> {
+    proxy(bus).await?.call("LeaveAlone", &(path,)).await
+}
+
 #[test]
 fn a_session_switch_releases_an_unanswered_snapshot() {
     let (tx, rx) = bounded(1);
@@ -157,4 +180,18 @@ fn a_session_switch_releases_an_unanswered_snapshot() {
     assert!(tx.try_send(Request::Snapshot(reply)).is_ok());
     drop(server);
     assert!(answer.is_closed());
+}
+
+#[test]
+fn many_changes_hold_up_no_answer() {
+    let answers = |call: &zbus::Message| {
+        let data = serde_json::to_string(&[Headset::default()]).unwrap_or_default();
+        crate::bus::tests::answer(call, &(data, true))
+    };
+    crate::bus::tests::flooded(NAME, [PATH, NAME, "Changed"], &(), answers, async |bus| {
+        let (tells, told) = async_channel::unbounded();
+        let follows = follow(bus, |all, monitoring| _ = tells.try_send((all.len(), monitoring)));
+        let now = or(async { follows.await.ok().and(None) }, async { told.recv().await.ok() }).await;
+        assert_eq!(now, Some((1, true)));
+    });
 }

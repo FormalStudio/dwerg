@@ -1,21 +1,24 @@
 //! The numbered endpoint keeps the vendor hints beside the ordinary notification until promotion.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, VecDeque},
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use super::{Act, BUTTONS, Button, End, Event, Id, NAMED, Notice, Picture, Urgency, get, text};
-use crate::live::{self, Change, Fields, Hints, Jobs, Launchers, Screen, Source};
+use crate::{
+    bus::{Heard, Inbox, hear, owner},
+    live::{self, Change, Fields, Hints, Jobs, LauncherKey, Launchers, Look, Screen, Source},
+};
 use async_channel::{Receiver, Sender};
 use fs_notifd::{BUS_NAME, CloseReason, OBJECT_PATH};
-use futures_lite::{StreamExt, future::or};
+use futures_lite::future::or;
 use zbus::{
-    Connection, MatchRule, MessageStream,
+    Connection, MatchRule,
     connection::Builder,
     interface,
-    message::{Header, Type},
+    message::{Header, Message, Type},
     zvariant::Value,
 };
 
@@ -27,6 +30,13 @@ const MAX_RECORDS: usize = 1024;
 const REPLAYS_PER_SENDER: usize = 64;
 const RUNNING_PER_SENDER: usize = 64;
 const RECORDS_PER_SENDER: usize = 512;
+/// Connections that wait after they have left, with progress that nobody has seen yet. Of more than that the first are as
+/// though they had never been there.
+const MAX_UNSEEN: usize = 64;
+/// Apps of connections that are known. Beyond it they are asked for once more.
+const MAX_APPS: usize = 1024;
+/// Deliveries that go before a signal, or an app that sends without end would keep every departure waiting.
+const DELIVERIES: usize = 64;
 
 struct Script {
     name: Arc<str>,
@@ -42,6 +52,9 @@ struct Record {
     resident: bool,
     live: bool,
     activity: bool,
+    /// What was sent under this number and is not told yet. Whatever is done with the number until then is done with the one
+    /// before it.
+    untold: u32,
     script: Option<Script>,
     _expiry: Option<zbus::Task<()>>,
 }
@@ -107,6 +120,12 @@ impl Registry {
         let (&oldest, _) =
             self.records.iter().filter(|(_, r)| !r.live && (!own || r.owner == owner)).min_by_key(|(_, r)| r.sent)?;
         self.remove(oldest).map(|record| (oldest, record))
+    }
+
+    /// Whether one that is about to be told is still there.
+    fn is_told(&mut self, id: u32) -> bool {
+        let record = self.records.get_mut(&id);
+        record.map(|record| record.untold = record.untold.saturating_sub(1)).is_some()
     }
 
     fn remove(&mut self, id: u32) -> Option<Record> {
@@ -205,6 +224,7 @@ impl Endpoint {
         if !daemon && (replaces_id != 0 || tag.is_some()) {
             self.check_script(bus, &owner, replaces_id, &notice.app_name, &tag).await;
         }
+        let has_keys = !keys.is_empty();
         let (id, live, was, evicted) = {
             let mut registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
             let id = registry.number(&owner, replaces_id, &notice.app_name, &tag, daemon);
@@ -229,6 +249,7 @@ impl Endpoint {
             });
             let cancelled = live.as_ref().is_some_and(|item| item.state == live::State::Cancelled);
             let evicted = if cancelled { None } else { registry.make_room(id, &owner) };
+            let untold = registry.records.get(&id).map_or(0, |before| before.untold) + 1;
             let record = Record {
                 sent: now,
                 owner,
@@ -237,6 +258,7 @@ impl Endpoint {
                 resident: notice.stays || running,
                 live: running,
                 activity: live.is_some(),
+                untold,
                 script,
                 _expiry: None,
             };
@@ -249,17 +271,21 @@ impl Endpoint {
         if !was && live.is_some() && replaces_id != 0 {
             let _ = self.out.send(Delivery::Notice(Event::Gone(Id::Number(id)))).await;
         }
-        // The bus may have delivered the departure before the object server ran this call.
-        // Check after registration, while a one-shot caller is still waiting for its reply.
-        if live.as_ref().is_some_and(|item| !item.state.ended())
-            && !connected(bus, sender.as_str()).await.unwrap_or(false)
-        {
-            self.records.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-            let _ = self.out.send(Delivery::Live(Change::Close(Source::Notice(id)), None)).await;
-            return Ok(id);
-        }
         if was && live.is_none() {
             let _ = self.out.send(Delivery::Live(Change::Close(Source::Notice(id)), None)).await;
+        }
+        // The bus may have delivered the departure before the object server ran this call, and then nobody waits for it.
+        // Check after registration, while a one-shot caller is still waiting for its reply.
+        let running = live.as_ref().is_some_and(|item| !item.state.ended());
+        if (running || has_keys && !daemon) && !live::connected(bus, sender.as_str()).await.unwrap_or(false) {
+            self.records.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+            if running {
+                let _ = self.out.send(Delivery::Live(Change::Close(Source::Notice(id)), None)).await;
+            } else {
+                let _ = self.out.send(Delivery::Notice(Event::Gone(Id::Number(id)))).await;
+                closed(bus, id, CloseReason::Dismissed).await;
+            }
+            return Ok(id);
         }
         let event = match live {
             Some(item) => Delivery::Live(Change::Set(Box::new(item)), Some(notice)),
@@ -290,11 +316,6 @@ impl Endpoint {
     }
 }
 
-async fn connected(bus: &Connection, owner: &str) -> Option<bool> {
-    let proxy = zbus::fdo::DBusProxy::new(bus).await.ok()?;
-    proxy.name_has_owner(owner.try_into().ok()?).await.ok()
-}
-
 impl Endpoint {
     async fn withdraw(&self, bus: &Connection, id: u32, record: Record, reason: CloseReason) {
         if record.activity {
@@ -320,7 +341,7 @@ impl Endpoint {
                 .map(|(_, r)| r.owner.clone())
         };
         if let Some(who) = candidate
-            && connected(bus, &who).await == Some(false)
+            && live::connected(bus, &who).await == Some(false)
         {
             let mut registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
             for record in registry.records.values_mut().filter(|r| r.owner == who) {
@@ -384,11 +405,86 @@ pub struct Server {
     screen: Screen,
 }
 
+enum Signal {
+    Launcher(LauncherKey),
+    Left {
+        owner: String,
+        /// It has nothing here but what it says as a launcher.
+        is_launcher: bool,
+    },
+}
+
+/// What launchers say and who leaves, in one order: an update that comes after the departure of its sender would stay. Only
+/// who has something here is heard to leave. Whatever is registered after that asks whether its sender is still there.
+struct Signals {
+    launchers: Launchers,
+    records: Shared,
+    jobs: Jobs,
+    waiting: VecDeque<Signal>,
+}
+
+impl Inbox for Signals {
+    fn put(&mut self, message: &Message) {
+        if let Some((name, new)) = owner(message) {
+            if name.starts_with(':') && new.is_empty() {
+                self.leaves(name);
+            }
+            return;
+        }
+        let header = message.header();
+        if header.interface().is_none_or(|interface| interface.as_str() != LAUNCHER) {
+            return;
+        }
+        let (Some(sender), Ok((uri, fields))) = (header.sender(), message.body().deserialize::<(String, Fields)>())
+        else {
+            return;
+        };
+        match self.launchers.hear(sender.as_str(), &uri, &fields) {
+            Some(Look::Due(key)) => self.waiting.push_back(Signal::Launcher(key)),
+            Some(Look::Over(key)) => {
+                self.waiting.retain(|signal| !matches!(signal, Signal::Launcher(other) if *other == key));
+            }
+            None => {}
+        }
+    }
+}
+
+impl Signals {
+    fn new(records: Shared, jobs: Jobs) -> Self {
+        Self { launchers: Launchers::default(), records, jobs, waiting: VecDeque::new() }
+    }
+
+    fn leaves(&mut self, owner: String) {
+        let has_launchers = self.launchers.leaves(&owner);
+        let has_records = {
+            let registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
+            registry.records.values().any(|record| record.owner == owner)
+        };
+        let is_launcher = !has_records && !self.jobs.has_of(&owner);
+        if is_launcher && !has_launchers {
+            return;
+        }
+        self.waiting.push_back(Signal::Left { owner, is_launcher });
+        let mut unseen = self.waiting.iter().filter_map(|signal| match signal {
+            Signal::Left { owner, is_launcher: true } if self.launchers.is_unseen(owner) => Some(owner),
+            _ => None,
+        });
+        // Only what ran and ended before anybody could look is given up.
+        if let Some(first) = unseen.next().cloned()
+            && unseen.count() >= MAX_UNSEEN
+        {
+            self.launchers.left(&first);
+            self.waiting.retain(|signal| match signal {
+                Signal::Launcher((owner, _)) | Signal::Left { owner, .. } => *owner != first,
+            });
+        }
+    }
+}
+
 pub(super) struct Streams {
     notices: Receiver<Delivery>,
     jobs: Receiver<Change>,
-    launcher: MessageStream,
-    left: MessageStream,
+    signals: Heard<Signals>,
 }
 
 impl Server {
@@ -396,21 +492,25 @@ impl Server {
         let records = Shared::default();
         let (out, notices) = async_channel::bounded(64);
         let bus = builder.serve_at(OBJECT_PATH, Endpoint { records: records.clone(), out })?.build().await?;
+        Self::on(bus, records, notices).await
+    }
+
+    async fn on(bus: Connection, records: Shared, notices: Receiver<Delivery>) -> zbus::Result<(Self, Streams)> {
         let left = MatchRule::builder()
             .msg_type(Type::Signal)
             .sender("org.freedesktop.DBus")?
             .member("NameOwnerChanged")?
             .arg(2, "")?
             .build();
-        let left = MessageStream::for_match_rule(left, &bus, None).await?;
-        let rule = MatchRule::builder().msg_type(Type::Signal).interface(LAUNCHER)?.member("Update")?.build();
-        let launcher = MessageStream::for_match_rule(rule, &bus, None).await?;
+        let updates = MatchRule::builder().msg_type(Type::Signal).interface(LAUNCHER)?.member("Update")?.build();
+        let (send, changes) = async_channel::bounded(64);
+        let jobs = Jobs::new(send);
+        let signals = hear(&bus, [left, updates], Signals::new(records.clone(), jobs.clone())).await?;
         let screen = Screen::default();
         screen.install(&bus).await?;
-        let (send, changes) = async_channel::bounded(64);
-        let jobs = Jobs::install(&bus, send).await?;
+        jobs.install(&bus).await?;
         crate::bus::wait_for(&bus, BUS_NAME).await?;
-        Ok((Self { bus, records, jobs, screen }, Streams { notices, jobs: changes, launcher, left }))
+        Ok((Self { bus, records, jobs, screen }, Streams { notices, jobs: changes, signals }))
     }
 
     pub fn connection(&self) -> &Connection {
@@ -435,125 +535,189 @@ impl Server {
     ) -> zbus::Result<()> {
         enum Next {
             Delivery(Delivery),
-            Signal(zbus::Message, bool),
+            Signal(Signal),
         }
-        let mut launchers = Launchers::default();
-        let mut apps = std::collections::HashMap::new();
+        let mut apps = HashMap::new();
+        let mut delivered = 0;
         loop {
             let notices = async { streams.notices.recv().await.ok().map(Next::Delivery) };
             let jobs = async { streams.jobs.recv().await.ok().map(|job| Next::Delivery(Delivery::Live(job, None))) };
-            let launcher = async { streams.launcher.next().await?.ok().map(|m| Next::Signal(m, false)) };
-            let left = async { streams.left.next().await?.ok().map(|m| Next::Signal(m, true)) };
-            match or(or(notices, jobs), or(launcher, left)).await {
-                Some(Next::Delivery(Delivery::Notice(event))) => hear(event),
-                Some(Next::Delivery(Delivery::Live(mut change, mut notice))) => {
-                    let mut departed = None;
-                    if let Change::Set(item) = &mut change
-                        && let Source::Notice(id) = item.source
-                    {
-                        // A departure can also win while the delivery waits for channel space.
-                        if !item.state.ended() {
-                            let registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
-                            let Some(record) = registry.records.get(&id) else { continue };
-                            if record.owner != item.owner {
-                                continue;
-                            }
-                            if record.script.as_ref().is_some_and(|s| s.left) {
-                                departed = Some(item.owner.clone());
-                            }
+            let signal =
+                async { streams.signals.next_of(|signals| signals.waiting.pop_front()).await.map(Next::Signal) };
+            let deliveries = or(notices, jobs);
+            let next = if delivered < DELIVERIES { or(deliveries, signal).await } else { or(signal, deliveries).await };
+            let is_delivery = matches!(next, Some(Next::Delivery(_)));
+            delivered = if is_delivery && delivered < DELIVERIES { delivered + 1 } else { 0 };
+            match next {
+                Some(Next::Delivery(delivery)) => self.deliver(&mut apps, delivery, hear, live).await,
+                Some(Next::Signal(Signal::Launcher(key))) => {
+                    let is_other = self.app(&mut apps, &key.0).await.is_some_and(|app| *app != key.1);
+                    let changes = streams.signals.with(|signals| {
+                        if is_other {
+                            signals.launchers.refuse(&key);
+                            return [None, None];
                         }
-                        if !apps.contains_key(&item.owner) {
-                            apps.insert(item.owner.clone(), live::identity(&self.bus, &item.owner).await);
-                        }
-                        if let Some(Some(id)) = apps.get(&item.owner) {
-                            item.app.clone_from(id);
-                            item.name = id.rsplit('.').next().unwrap_or(id).to_owned();
-                        }
-                        if let Some(notice) = &mut notice {
-                            notice.app = Some(item.app.as_str().into());
-                            notice.app_name = item.name.as_str().into();
-                        }
-                    }
-                    live(change, notice);
-                    if let Some(owner) = departed {
-                        apps.remove(&owner);
-                        live(Change::Left(owner), None);
-                    }
+                        signals.launchers.take(&key)
+                    });
+                    changes.into_iter().flatten().for_each(|change| live(change, None));
                 }
-                Some(Next::Signal(message, false)) => {
-                    let Ok((uri, fields)) = message.body().deserialize::<(String, Fields)>() else { continue };
-                    let Some(owner) = message.header().sender().map(ToString::to_string) else { continue };
-                    if !apps.contains_key(&owner) {
-                        apps.insert(owner.clone(), live::identity(&self.bus, &owner).await);
-                    }
-                    if let Some(change) = launchers.read(&owner, apps[&owner].as_deref(), &uri, &fields) {
-                        live(change, None);
-                    }
-                }
-                Some(Next::Signal(message, true)) => {
-                    let Ok((owner, _, _)) = message.body().deserialize::<(String, String, String)>() else { continue };
-                    if !owner.starts_with(':') {
-                        continue;
+                Some(Next::Signal(Signal::Left { owner, .. })) => {
+                    // What it sent before it left waits here, and would be told after its end.
+                    let notices = std::iter::from_fn(|| streams.notices.try_recv().ok()).take(streams.notices.len());
+                    let jobs = std::iter::from_fn(|| streams.jobs.try_recv().ok()).take(streams.jobs.len());
+                    for delivery in notices.chain(jobs.map(|job| Delivery::Live(job, None))) {
+                        self.deliver(&mut apps, delivery, hear, live).await;
                     }
                     apps.remove(&owner);
-                    launchers.left(&owner);
-                    self.jobs.left(&self.bus, &owner).await;
-                    let mut gone = Vec::new();
-                    {
-                        let mut registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
-                        for (&id, record) in &mut registry.records {
-                            if record.owner != owner {
-                                continue;
-                            }
-                            if let Some(script) = &mut record.script
-                                && record.sent.elapsed() < Duration::from_secs(1)
-                            {
-                                script.left = true;
-                                if !record.live {
-                                    continue;
-                                }
-                                // Replacing a record cancels its expiry, even for a long requested timeout.
-                                let deadline = record.sent + script.grace;
-                                let records = Arc::downgrade(&self.records);
-                                let who = owner.clone();
-                                record._expiry = Some(self.bus.executor().spawn(
-                                    async move {
-                                        async_io::Timer::at(deadline).await;
-                                        let Some(records) = records.upgrade() else { return };
-                                        let mut registry = records.lock().unwrap_or_else(|e| e.into_inner());
-                                        if registry.records.get(&id).is_some_and(|r| r.owner == who)
-                                            && let Some(record) = registry.records.remove(&id)
-                                            && let Some(script) = record.script
-                                        {
-                                            registry.hints.retire(id, script.name);
-                                        }
-                                    },
-                                    "retire one-shot notification",
-                                ));
-                            } else if record.live || !record.keys.is_empty() {
-                                gone.push((id, record.live));
-                            }
-                        }
-                        for &(id, _) in &gone {
-                            registry.remove(id);
-                        }
-                    }
-                    for (id, running) in gone {
-                        closed(&self.bus, id, CloseReason::Dismissed).await;
-                        if !running {
-                            hear(Event::Gone(Id::Number(id)));
-                        }
-                    }
-                    live(Change::Left(owner), None);
+                    self.left(owner, &streams, hear, live).await;
                 }
                 None => return Ok(()),
             }
         }
     }
 
+    async fn deliver(
+        &self,
+        apps: &mut HashMap<String, Option<String>>,
+        delivery: Delivery,
+        hear: &impl Fn(Event),
+        live: &impl Fn(Change, Option<Box<Notice>>),
+    ) {
+        let is_there = |id| self.records.lock().unwrap_or_else(|e| e.into_inner()).is_told(id);
+        let (mut change, mut notice) = match delivery {
+            Delivery::Notice(event) => {
+                // One that has gone meanwhile was told to be gone, or is after this.
+                if let Event::Shown(notice) = &event
+                    && let Id::Number(id) = notice.id
+                    && !is_there(id)
+                {
+                    return;
+                }
+                return hear(event);
+            }
+            Delivery::Live(change, notice) => (change, notice),
+        };
+        let mut departed = None;
+        // The departure of its sender can have been handled while this waited.
+        if let Change::Set(item) = &change
+            && let Source::Job(path, _) = &item.source
+            && !item.state.ended()
+            && !self.jobs.has(path)
+            && live::connected(&self.bus, &item.owner).await == Some(false)
+        {
+            return;
+        }
+        if let Change::Set(item) = &mut change
+            && let Source::Notice(id) = item.source
+        {
+            let is_there = is_there(id);
+            // A departure can also win while the delivery waits for channel space.
+            if !item.state.ended() {
+                let registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(record) = registry.records.get(&id) else { return };
+                if record.owner != item.owner {
+                    return;
+                }
+                if record.script.as_ref().is_some_and(|s| s.left) {
+                    departed = Some(item.owner.clone());
+                }
+            } else if !is_there && let Some(notice) = &mut notice {
+                // How it ended is still true, but nobody hears its buttons.
+                notice.buttons.clear();
+                notice.opens = None;
+            }
+            if let Some(id) = self.app(apps, &item.owner).await {
+                item.app.clone_from(id);
+                item.name = id.rsplit('.').next().unwrap_or(id).to_owned();
+            }
+            if let Some(notice) = &mut notice {
+                notice.app = Some(item.app.as_str().into());
+                notice.app_name = item.name.as_str().into();
+            }
+        }
+        live(change, notice);
+        if let Some(owner) = departed {
+            apps.remove(&owner);
+            live(Change::Left(owner), None);
+        }
+    }
+
+    /// The app of a connection, where the system knows one.
+    async fn app<'a>(&self, apps: &'a mut HashMap<String, Option<String>>, owner: &str) -> Option<&'a String> {
+        if !apps.contains_key(owner) {
+            if apps.len() >= MAX_APPS {
+                apps.clear();
+            }
+            apps.insert(owner.to_owned(), live::identity(&self.bus, owner).await);
+        }
+        apps.get(owner)?.as_ref()
+    }
+
+    /// Takes away what a connection had that is gone.
+    async fn left(
+        &self,
+        owner: String,
+        streams: &Streams,
+        hear: &impl Fn(Event),
+        live: &impl Fn(Change, Option<Box<Notice>>),
+    ) {
+        streams.signals.with(|signals| signals.launchers.left(&owner));
+        self.jobs.left(&self.bus, &owner).await;
+        let mut gone = Vec::new();
+        {
+            let mut registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
+            for (&id, record) in &mut registry.records {
+                if record.owner != owner {
+                    continue;
+                }
+                if let Some(script) = &mut record.script
+                    && record.sent.elapsed() < Duration::from_secs(1)
+                {
+                    script.left = true;
+                    if !record.live {
+                        continue;
+                    }
+                    // Replacing a record cancels its expiry, even for a long requested timeout.
+                    let deadline = record.sent + script.grace;
+                    let records = Arc::downgrade(&self.records);
+                    let who = owner.clone();
+                    record._expiry = Some(self.bus.executor().spawn(
+                        async move {
+                            async_io::Timer::at(deadline).await;
+                            let Some(records) = records.upgrade() else { return };
+                            let mut registry = records.lock().unwrap_or_else(|e| e.into_inner());
+                            if registry.records.get(&id).is_some_and(|r| r.owner == who)
+                                && let Some(record) = registry.records.remove(&id)
+                                && let Some(script) = record.script
+                            {
+                                registry.hints.retire(id, script.name);
+                            }
+                        },
+                        "retire one-shot notification",
+                    ));
+                } else if record.live || !record.keys.is_empty() {
+                    gone.push((id, record.live));
+                }
+            }
+            for &(id, _) in &gone {
+                registry.remove(id);
+            }
+        }
+        for (id, running) in gone {
+            closed(&self.bus, id, CloseReason::Dismissed).await;
+            if !running {
+                hear(Event::Gone(Id::Number(id)));
+            }
+        }
+        live(Change::Left(owner), None);
+    }
+
     pub async fn end(&self, id: u32, why: End) {
-        let record = self.records.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-        if record.is_some() {
+        let is_ended = {
+            let mut registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
+            registry.records.get(&id).is_some_and(|record| record.untold == 0) && registry.remove(id).is_some()
+        };
+        if is_ended {
             closed(
                 &self.bus,
                 id,
@@ -646,7 +810,7 @@ mod tests {
             let (send, receive) = async_channel::unbounded();
             let hear = |change, _| send.try_send(change).unwrap();
             let check = async {
-                assert!(matches!(receive.recv().await.unwrap(), Change::Left(name) if name == owner));
+                crate::bus::tests::left(&open().build().await.unwrap(), &owner).await;
                 drop(stalled);
                 assert!(
                     matches!(receive.recv().await.unwrap(), Change::Close(Source::Notice(_))),
@@ -664,5 +828,226 @@ mod tests {
             async_io::Timer::after(Duration::from_secs(8)).await;
             panic!("no response on the private bus");
         }));
+    }
+
+    /// A server that does nothing but what `steps` has it do.
+    async fn by_hand(address: &str) -> (Server, Streams) {
+        let records = Shared::default();
+        let (out, notices) = async_channel::bounded(64);
+        let builder = Builder::address(address).unwrap().internal_executor(false);
+        let builder = builder.serve_at(OBJECT_PATH, Endpoint { records: records.clone(), out }).unwrap();
+        let bus = builder.build().await.unwrap();
+        crate::bus::tests::steps(&bus, Server::on(bus.clone(), records, notices)).await.unwrap()
+    }
+
+    #[test]
+    fn an_update_never_outlives_its_sender() {
+        use crate::bus::tests::{left, private, steps};
+        private(async |address| {
+            let connect = async || Builder::address(address).unwrap().build().await.unwrap();
+            let other = connect().await;
+            for round in 0..12 {
+                let app = connect().await;
+                let owner = app.unique_name().unwrap().to_string();
+                // A connection of its own for each round: the order of its streams is another one each time.
+                let (server, streams) = by_hand(address).await;
+                let bus = server.bus.clone();
+                let name = format!("org.example.Other{round}");
+                other.request_name(&*name).await.unwrap();
+                other.release_name(&*name).await.unwrap();
+                let said = ("application://files.desktop", HashMap::from([("progress-visible", Value::from(true))]));
+                app.emit_signal(None::<()>, "/launcher", LAUNCHER, "Update", &said).await.unwrap();
+                app.close().await.unwrap();
+                left(&other, &owner).await;
+                let (send, receive) = async_channel::unbounded();
+                let hear = |change, _| send.try_send(change).unwrap();
+                let follows = async {
+                    server.follow(streams, &|_| {}, &hear).await.unwrap();
+                    panic!("server stopped");
+                };
+                let check = async {
+                    let mut store = live::Store::default();
+                    let mut has_left = false;
+                    loop {
+                        let now = (Instant::now(), std::time::SystemTime::now());
+                        let quiet = async {
+                            async_io::Timer::after(Duration::from_millis(50)).await;
+                            None
+                        };
+                        match or(async { receive.recv().await.ok() }, quiet).await {
+                            Some(Change::Set(item)) => _ = store.set(*item, now.0, now.1),
+                            Some(Change::Close(source)) => store.remove(&source),
+                            Some(Change::Left(who)) => {
+                                has_left |= who == owner;
+                                store.left(&who, now.0);
+                            }
+                            None if has_left => break,
+                            None => {}
+                        }
+                    }
+                    assert!(store.entries().is_empty(), "a row stays for a launcher that has left");
+                };
+                steps(&bus, or(check, follows)).await;
+            }
+        });
+    }
+
+    fn signals() -> Signals {
+        Signals::new(Shared::default(), Jobs::new(async_channel::bounded(1).0))
+    }
+
+    fn update(from: &str, shown: bool) -> Message {
+        let body = ("application://files.desktop", HashMap::from([("progress-visible", Value::from(shown))]));
+        crate::bus::tests::signal(from, ["/launcher", LAUNCHER, "Update"], &body)
+    }
+
+    #[test]
+    fn only_who_has_something_here_is_heard_to_leave() {
+        use crate::bus::tests::owned;
+        let mut all = signals();
+        all.put(&update(":2.1", true));
+        for n in 0..5000 {
+            all.put(&owned(&format!(":1.{n}"), ""));
+            all.put(&owned("org.example.Name", ""));
+            all.put(&update(":2.1", n % 2 == 0));
+        }
+        assert!(all.waiting.is_empty(), "it was hidden before anybody has seen it");
+        all.put(&update(":2.1", true));
+        all.put(&owned(":2.1", ""));
+        let key = (":2.1".to_owned(), "files".to_owned());
+        assert!(matches!(all.waiting.pop_front(), Some(Signal::Launcher(of)) if of == key));
+        assert!(matches!(all.launchers.take(&key), [None, Some(Change::Set(_))]));
+        assert!(matches!(all.waiting.pop_front(), Some(Signal::Left { owner, .. }) if owner == ":2.1"));
+        assert!(all.waiting.is_empty());
+    }
+
+    #[test]
+    fn what_ran_unseen_takes_no_room_of_what_somebody_sees() {
+        use crate::bus::tests::owned;
+        let mut all = signals();
+        all.put(&update(":2.1", true));
+        let Some(Signal::Launcher(key)) = all.waiting.pop_front() else { panic!("nothing is due") };
+        all.launchers.take(&key);
+        all.put(&owned(":2.1", ""));
+        for n in 0..5000 {
+            all.put(&update(&format!(":1.{n}"), true));
+            all.put(&owned(&format!(":1.{n}"), ""));
+            assert!(all.waiting.len() <= 2 * MAX_UNSEEN + 3, "{} wait", all.waiting.len());
+        }
+        assert!(matches!(all.waiting.pop_front(), Some(Signal::Left { owner, .. }) if owner == ":2.1"));
+        assert!(matches!(all.waiting.pop_back(), Some(Signal::Left { owner, .. }) if owner == ":1.4999"));
+    }
+
+    async fn notify(from: &Connection, replaces: u32, title: &str, actions: &[&str]) -> u32 {
+        let body = ("Boats", replaces, "", title, "", actions, HashMap::<&str, Value<'_>>::new(), 0_i32);
+        let said = from.call_method(Some(BUS_NAME), OBJECT_PATH, Some(BUS_NAME), "Notify", &body).await;
+        said.unwrap().body().deserialize().unwrap()
+    }
+
+    /// What the server tells of, until it has said nothing for a while. `sends` runs once it has told of all that `before`
+    /// has sent it, and it tells of nothing meanwhile.
+    fn told<K, T>(
+        before: impl AsyncFnOnce(&str) -> K,
+        sends: impl AsyncFnOnce(&str) -> T,
+        ends: impl Fn(&Server, &Event),
+    ) -> (T, Vec<Result<Event, Change>>) {
+        use std::{cell::RefCell, future::poll_fn, task::Poll};
+        crate::bus::tests::private(async |address| {
+            let (server, streams) = Server::start(Builder::address(address).unwrap()).await.unwrap();
+            let _stays = before(address).await;
+            let all = RefCell::new(Vec::new());
+            let hear = |event| {
+                ends(&server, &event);
+                all.borrow_mut().push(Ok(event));
+            };
+            let live = |change, _| all.borrow_mut().push(Err(change));
+            let mut follows = Box::pin(server.follow(streams, &hear, &live));
+            let waits = poll_fn(|context| Poll::Ready(follows.as_mut().poll(context).is_pending())).await;
+            assert!(waits);
+            let sent = sends(address).await;
+            // The task that takes signals off the bus is another one than what answers.
+            async_io::Timer::after(Duration::from_millis(50)).await;
+            let quiet = async {
+                async_io::Timer::after(Duration::from_millis(300)).await;
+                Ok(())
+            };
+            or(follows, quiet).await.unwrap();
+            (sent, all.into_inner())
+        })
+    }
+
+    async fn connect(address: &str) -> Connection {
+        Builder::address(address).unwrap().build().await.unwrap()
+    }
+
+    #[test]
+    fn a_notice_with_buttons_never_comes_after_its_own_end() {
+        // As many as go before a departure, so that this is what the server looks for next.
+        let before = async |address: &str| {
+            let other = connect(address).await;
+            for _ in 0..DELIVERIES {
+                notify(&other, 0, "Other", &[]).await;
+            }
+            other
+        };
+        let sends = async |address: &str| {
+            let app = connect(address).await;
+            let owner = app.unique_name().unwrap().to_string();
+            let id = notify(&app, 0, "Last", &["open", "Open"]).await;
+            app.close().await.unwrap();
+            crate::bus::tests::left(&connect(address).await, &owner).await;
+            id
+        };
+        let (id, all) = told(before, sends, |_, _| {});
+        let is_shown = |it: &Result<Event, Change>| matches!(it, Ok(Event::Shown(it)) if it.id == Id::Number(id));
+        let is_gone = |it: &Result<Event, Change>| matches!(it, Ok(Event::Gone(it)) if *it == Id::Number(id));
+        let shown: Vec<_> = (0..all.len()).filter(|at| is_shown(&all[*at])).collect();
+        let gone: Vec<_> = (0..all.len()).filter(|at| is_gone(&all[*at])).collect();
+        assert_eq!((shown, gone), (vec![DELIVERIES], vec![DELIVERIES + 1]));
+    }
+
+    #[test]
+    fn what_replaces_a_notice_is_told_after_the_end_of_the_one_before() {
+        let ids = Mutex::new(Vec::new());
+        let sends = async |address: &str| {
+            let app = connect(address).await;
+            let first = notify(&app, 0, "First", &[]).await;
+            assert_eq!(notify(&app, first, "Second", &["open", "Open"]).await, first);
+            ids.lock().unwrap().push(first);
+            app
+        };
+        // The user has the first one away while the second waits.
+        let ends = |server: &Server, event: &Event| {
+            if matches!(event, Event::Shown(notice) if &*notice.title == "First") {
+                async_io::block_on(server.end(ids.lock().unwrap()[0], End::Dismissed));
+            }
+        };
+        let (_app, all) = told(async |_| {}, sends, ends);
+        let titles: Vec<_> =
+            all.iter().map(|it| matches!(it, Ok(Event::Shown(it)) if &*it.title == "Second")).collect();
+        assert_eq!(titles, [false, true], "{}", all.len());
+    }
+
+    #[test]
+    fn an_update_among_many_departures_is_told_before_its_own() {
+        let sends = async |address: &str| {
+            for _ in 0..513 {
+                connect(address).await.close().await.unwrap();
+            }
+            let app = connect(address).await;
+            let owner = app.unique_name().unwrap().to_string();
+            let said = ("application://files.desktop", HashMap::from([("progress-visible", Value::from(true))]));
+            app.emit_signal(None::<()>, "/launcher", LAUNCHER, "Update", &said).await.unwrap();
+            app.close().await.unwrap();
+            crate::bus::tests::left(&connect(address).await, &owner).await;
+            owner
+        };
+        let (owner, all) = told(async |_| {}, sends, |_, _| {});
+        let own = all.iter().map(|it| match it {
+            Err(Change::Set(item)) if item.owner == owner => "set",
+            Err(Change::Left(who)) if *who == owner => "left",
+            _ => "other",
+        });
+        assert_eq!(own.collect::<Vec<_>>(), ["set", "left"]);
     }
 }

@@ -29,6 +29,7 @@ use super::{
     client::{X11App, x11_app},
     faults::{signal, xwayland},
     open, pointer,
+    stall::Drawn,
 };
 use crate::{
     drag::{Side, has},
@@ -422,6 +423,27 @@ fn what_is_asked_of_a_drag_waits_for_no_xwayland() {
     signal(process, Signal::CONT);
     assert_eq!(x11.asked().target, x11.app.atom("image/png"));
     assert_eq!(xwayland(&desk), Some(process));
+}
+
+#[test]
+fn what_is_dragged_over_an_x11_window_waits_for_no_xwayland() {
+    let desk = Desk::start(&["640x480"]);
+    let x11 = Xdnd::at(&desk, "x11", 420, true);
+    let mut drawn = Drawn::open(&desk);
+    let mut from = Side::new(&desk, "from", 0., GREEN);
+    point(&desk, (100., 150.));
+    button(&desk, true);
+    let hand = from.app.pointer.clone();
+    from.lifts(&hand);
+    x11.app.events();
+    let server = xwayland(&desk).unwrap();
+    signal(server, Signal::STOP);
+    drawn.goes_on(&desk, server, "something is dragged over a window", || point(&desk, (520., 150.)));
+    signal(server, Signal::CONT);
+    let enter = x11.told("XdndEnter");
+    assert!(enter[2..].contains(&x11.app.atom("UTF8_STRING")), "{enter:?}");
+    assert_eq!(x11.told("XdndPosition")[2], 520 << 16 | 150);
+    button(&desk, false);
 }
 
 #[test]

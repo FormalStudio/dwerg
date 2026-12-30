@@ -306,7 +306,10 @@ impl State {
         Own {
             region: text("LC_ALL").or_else(|| text("LC_TIME")).or_else(|| text("LANG")).unwrap_or_default(),
             is_24_hours: self.settings.clock.format.map(|hours| hours == Hours::Day),
-            font: (fonts.family().unwrap_or_default(), (fonts.text_scale() * 1e6).round() as u32),
+            font: (
+                fonts.family().unwrap_or_default(),
+                (fonts.text_scale() * self.settings.accessibility.text() * 1e6).round() as u32,
+            ),
             displays: self.settings.displays(),
             face: text("USER").and_then(|name| dwerg_settings::face(&name, home.as_deref().filter(|_| shows))),
             paper: paper.map(|(picture, way)| (picture, way, parts)),

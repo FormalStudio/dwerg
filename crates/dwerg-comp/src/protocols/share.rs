@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use dwerg_layout::{OutputId, WindowId};
 use dwerg_protocol::{
-    server::dwerg_desktop_v1::{Answer, DwergDesktopV1, ShareKind, SharePurpose},
+    server::dwerg_desktop_v1::{Answer, DwergDesktopV1, EVT_SHARE_IS_SINCE, ShareKind, SharePurpose},
     share::server::{
         dwerg_share_manager_v1::{self, DwergShareManagerV1},
-        dwerg_share_v1::{self, DwergShareV1, Error, Kind, Purpose, Refusal, Yes},
+        dwerg_share_v1::{self, Device, DwergShareV1, Error, Kind, Purpose, Refusal, Yes},
     },
 };
 use smithay::{
@@ -22,7 +22,7 @@ use smithay::{
     },
 };
 
-use super::Of;
+use super::{Of, barriers, control};
 use crate::{
     State,
     access::{Access, Restricted},
@@ -46,7 +46,7 @@ pub(super) struct Shares {
 
 impl Shares {
     pub fn new(display: &DisplayHandle, access: &Access) -> Self {
-        display.create_global::<State, DwergShareManagerV1, _>(1, Global(Box::new(access.filter(Restricted::Share))));
+        display.create_global::<State, DwergShareManagerV1, _>(2, Global(Box::new(access.filter(Restricted::Share))));
         Self { all: Vec::new(), last: 0 }
     }
 
@@ -69,6 +69,9 @@ struct Share {
     app_id: String,
     kinds: Kind,
     several: bool,
+    /// What the app wants to use or to hear of, and what it was allowed of that before.
+    devices: Device,
+    restores_devices: Device,
     /// What it was asked for.
     purpose: Option<Purpose>,
     restores: Vec<Restore>,
@@ -126,7 +129,7 @@ impl State {
 
     /// Whether a share gives one picture of each thing and no more.
     pub(super) fn gives_one(&self, From(number): From) -> bool {
-        self.protocols.shares.all.iter().any(|share| share.number == number && share.purpose != Some(Purpose::Cast))
+        self.protocols.shares.all.iter().any(|share| share.number == number && !share.is_followed())
     }
 
     /// Whether a picture of this may go to the portal still. Its streams end with it, but there can be more than one.
@@ -149,19 +152,25 @@ impl State {
         let purpose = match share.purpose {
             Some(Purpose::Area) => SharePurpose::Area,
             Some(Purpose::Colour) => SharePurpose::Colour,
+            Some(Purpose::Control) => SharePurpose::Control,
+            Some(Purpose::Capture) => SharePurpose::Capture,
             _ => SharePurpose::Cast,
         };
         let mut kinds = ShareKind::empty();
         kinds.set(ShareKind::Display, share.kinds.contains(Kind::Display));
         kinds.set(ShareKind::Window, share.kinds.contains(Kind::Window));
+        if share.purpose.is_some_and(is_of_hands) {
+            kinds.set(ShareKind::Keyboard, share.devices.contains(Device::Keyboard));
+            kinds.set(ShareKind::Pointer, share.devices.contains(Device::Pointer));
+            kinds.set(ShareKind::Touch, share.devices.contains(Device::Touch));
+        }
         let (several, can_be_remembered) = (share.several.into(), share.offers_to_remember().into());
         to.share_question(serial, share.app_id.clone(), purpose, kinds, several, can_be_remembered);
     }
 
     /// Tells a shell that has just come what is shared.
     pub(crate) fn send_shares(&self, to: &DwergDesktopV1) {
-        let casts = self.protocols.shares.all.iter().filter(|share| share.is_cast());
-        casts.for_each(|share| to.share(share.number, share.app_id.clone()));
+        self.protocols.shares.all.iter().filter(|share| share.is_in_bar()).for_each(|share| share.tell(to));
     }
 
     pub(super) fn casting(&self) -> bool {
@@ -187,7 +196,7 @@ impl State {
             _ => return,
         };
         let share = self.question_of_share(serial).and_then(|number| self.protocols.shares.get(number));
-        if let Some(share) = share.filter(|share| share.purpose == Some(Purpose::Cast) && share.kinds.contains(kind)) {
+        if let Some(share) = share.filter(|share| share.is_followed() && share.kinds.contains(kind)) {
             share.choose(of);
         }
     }
@@ -241,7 +250,7 @@ impl State {
             Of::Output(output) => self.outputs.info(output).is_some(),
             Of::Window(window) => self.is_listed(window),
         };
-        if share.of.is_empty() || !share.of.iter().all(is_there) {
+        if share.of.is_empty() && !share.needs_nothing() || !share.of.iter().all(is_there) {
             return self.refuse_share(number, Refusal::Impossible);
         }
         for (index, part) in (0..).zip(&share.of) {
@@ -266,16 +275,16 @@ impl State {
         if let Some([x, y, width, height]) = share.area {
             share.object.area(x, y, width, height);
         }
+        self.control_begins(number);
         share.object.granted(match share.is_remembered {
             _ if unasked => Yes::Unasked,
             true => Yes::Remembered,
             false => Yes::Once,
         });
-        let app_id = share.app_id.clone();
-        let share = &mut self.protocols.shares.all[at];
-        share.is_granted = true;
-        if share.is_cast() {
-            self.shell_desktops().for_each(|to| to.share(number, app_id.clone()));
+        self.protocols.shares.all[at].is_granted = true;
+        let share = &self.protocols.shares.all[at];
+        if share.is_in_bar() {
+            self.shell_desktops().for_each(|to| share.tell(to));
         } else {
             self.after(TAKING, move |state| state.end_share(number));
         }
@@ -292,7 +301,9 @@ impl State {
         let all = &mut self.protocols.shares.all;
         let share = all.iter().position(is).map(|at| all.remove(at))?;
         self.end_shared(From(share.number));
-        if share.is_cast() {
+        self.control_ends(share.number);
+        self.capture_ends(share.number);
+        if share.is_in_bar() {
             self.shell_desktops().for_each(|to| to.share_gone(share.number));
         }
         Some(share)
@@ -379,8 +390,15 @@ impl State {
         if share.purpose.is_some() {
             return object.post_error(Error::AlreadyAsked, "it was asked for before");
         }
+        if is_of_hands(purpose) && share.devices.is_empty() {
+            return self.refuse_share(number, Refusal::Impossible);
+        }
         let known = match purpose {
             Purpose::Cast => self.restored(share),
+            Purpose::Control if !share.restores_devices.contains(share.devices) => None,
+            Purpose::Control if share.kinds.is_empty() => Some(Vec::new()),
+            Purpose::Control => self.restored(share),
+            Purpose::Capture if share.restores_devices.contains(share.devices) => Some(Vec::new()),
             // It would be of a moment that nobody asked for when it came after the lock.
             Purpose::Picture if self.is_locked() => return self.refuse_share(number, Refusal::Impossible),
             Purpose::Picture => Some(self.desktop.layout().outputs().map(|output| Of::Output(output.id)).collect()),
@@ -405,12 +423,67 @@ impl State {
 
 impl Share {
     fn offers_to_remember(&self) -> bool {
-        self.can_be_remembered && self.purpose == Some(Purpose::Cast)
+        self.can_be_remembered && (self.is_followed() || self.purpose == Some(Purpose::Capture))
+    }
+
+    /// Whether its pictures go on, for as long as it does.
+    fn is_followed(&self) -> bool {
+        matches!(self.purpose, Some(Purpose::Cast | Purpose::Control))
+    }
+
+    /// Whether the user says yes to it without choosing anything.
+    fn needs_nothing(&self) -> bool {
+        self.purpose == Some(Purpose::Capture) || self.purpose == Some(Purpose::Control) && self.kinds.is_empty()
+    }
+
+    /// Whether something of the session goes out with it for as long as it lasts.
+    fn is_cast(&self) -> bool {
+        self.is_granted && self.is_followed() && !self.of.is_empty()
     }
 
     /// Whether the bar shows it.
-    fn is_cast(&self) -> bool {
-        self.is_granted && self.purpose == Some(Purpose::Cast)
+    fn is_in_bar(&self) -> bool {
+        self.is_granted && (self.is_followed() || self.purpose == Some(Purpose::Capture))
+    }
+
+    fn tell(&self, to: &DwergDesktopV1) {
+        to.share(self.number, self.app_id.clone());
+        let purpose = match self.purpose {
+            Some(Purpose::Control) => SharePurpose::Control,
+            Some(Purpose::Capture) => SharePurpose::Capture,
+            _ => return,
+        };
+        if to.version() >= EVT_SHARE_IS_SINCE {
+            to.share_is(self.number, purpose);
+        }
+    }
+}
+
+/// Whether a share is about what the user's hands do.
+fn is_of_hands(purpose: Purpose) -> bool {
+    matches!(purpose, Purpose::Control | Purpose::Capture)
+}
+
+impl State {
+    fn has_device(&self, number: u32, purpose: Purpose, device: Device) -> bool {
+        let share = self.protocols.shares.all.iter().find(|share| share.number == number && share.is_granted);
+        share.is_some_and(|share| share.purpose == Some(purpose) && share.devices.contains(device))
+    }
+
+    /// Whether the app of a share does now what hands do with this.
+    pub(super) fn may_control(&self, number: u32, device: Device) -> bool {
+        self.has_device(number, Purpose::Control, device)
+    }
+
+    /// Whether it hears of what they do.
+    pub(super) fn may_capture(&self, number: u32, device: Device) -> bool {
+        self.has_device(number, Purpose::Capture, device)
+    }
+
+    /// What this part of a share is of, as long as that is there.
+    pub(super) fn part_of_share(&self, number: u32, index: usize) -> Option<Of> {
+        let share = self.protocols.shares.all.iter().find(|share| share.number == number)?;
+        share.of.get(index).filter(|part| part.is == Is::There).map(|part| part.of)
     }
 }
 
@@ -456,6 +529,8 @@ impl Dispatch2<DwergShareManagerV1, State> for Object {
                     app_id: String::new(),
                     kinds: Kind::Display | Kind::Window,
                     several: false,
+                    devices: Device::empty(),
+                    restores_devices: Device::empty(),
                     purpose: None,
                     restores: Vec::new(),
                     of: Vec::new(),
@@ -507,6 +582,24 @@ impl Dispatch2<DwergShareV1, State> for Object {
             Request::OfferToRemember => share.into_iter().for_each(|share| share.can_be_remembered = true),
             Request::Ask { purpose: WEnum::Value(purpose) } => state.ask_to_share(object, purpose, client),
             Request::Ask { .. } => object.post_error(Error::InvalidValue, "not a purpose"),
+            Request::SetDevices { devices: WEnum::Value(devices) } => {
+                share.into_iter().for_each(|share| share.devices = devices);
+            }
+            Request::RestoreDevices { devices: WEnum::Value(devices) } => {
+                share.into_iter().for_each(|share| share.restores_devices = devices);
+            }
+            Request::SetDevices { .. } | Request::RestoreDevices { .. } => {
+                object.post_error(Error::InvalidValue, "not a device");
+            }
+            // One of a share that is over does nothing.
+            Request::GetControl { id } => {
+                let number = share.map_or(0, |share| share.number);
+                state.protocols.controls.add(init.init(id, control::Object), number);
+            }
+            Request::GetCapture { id } => {
+                let number = share.map_or(0, |share| share.number);
+                state.protocols.barriers.add(init.init(id, barriers::Object), number);
+            }
             Request::GetSource { id, index } => state.source_of(object, id, index as usize, init),
             _ => {}
         }

@@ -153,6 +153,14 @@ table! {
         },
     }
 
+    /// Connections initiated when the adapter becomes ready.
+    pub struct Bluetooth {
+        /// Paired devices to connect at sign-in or when Bluetooth turns on.
+        pub auto_connect: Vec<String> = Vec::new() => Bluetooth / File: "Connect Bluetooth Devices Automatically" {
+            words: "paired device", plugin: Plugin::Never,
+        },
+    }
+
     /// Connections to paired headphones.
     pub struct Headphones {
         /// Connect nearby trusted earbuds when the case opens.

@@ -1,0 +1,13 @@
+# WP 4B. The memory of a script is held by its host itself: 32 MB in the script and 64 MB of addresses.
+
+[plugin-call]
+limit = 50
+unit = "ms of the processor for one answer of the weather or the calendar with a full year of events, in a build with debug assertions, half of what the host allows"
+
+[plugins-wakeups]
+limit = 0
+unit = "of any thread of the shell in 20 s at rest, with the weather in the bar and the calendar's events read"
+
+[plugins-memory]
+limit = 12
+unit = "MB, anonymous, that the shell has more with both plugins on"

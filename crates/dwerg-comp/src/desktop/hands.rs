@@ -523,7 +523,9 @@ impl State {
             None if self.menu_pressed(hand, at) => return true,
             None => Pressed::Behind(self.workspace_at(at)),
         };
-        self.desktop.hands.grip.begin(hand, Moves::Press(Press { on, from: at }));
+        if !self.awaits_picker() {
+            self.desktop.hands.grip.begin(hand, Moves::Press(Press { on, from: at }));
+        }
         true
     }
 

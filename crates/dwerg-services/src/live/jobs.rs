@@ -24,12 +24,14 @@ pub(crate) struct Jobs {
 }
 
 impl Jobs {
-    pub async fn install(bus: &Connection, out: Sender<Change>) -> zbus::Result<Self> {
-        let jobs = Self { paths: Paths::default(), out };
-        bus.object_server().at(PATH, jobs.clone()).await?;
-        bus.object_server().at(PATH, Legacy(jobs.clone())).await?;
-        crate::bus::wait_for(bus, SERVER).await?;
-        Ok(jobs)
+    pub fn new(out: Sender<Change>) -> Self {
+        Self { paths: Paths::default(), out }
+    }
+
+    pub async fn install(&self, bus: &Connection) -> zbus::Result<()> {
+        bus.object_server().at(PATH, self.clone()).await?;
+        bus.object_server().at(PATH, Legacy(self.clone())).await?;
+        crate::bus::wait_for(bus, SERVER).await
     }
 
     async fn start(
@@ -60,12 +62,18 @@ impl Jobs {
             }
             paths.insert(path.clone(), (owner, modern));
         }
+        let (owner, source) = (live.owner.clone(), live.source.clone());
         let mut job = Job { live, caps, jobs: self.clone(), done: 0, total: 0, percent: None, error: 0 };
         job.send().await;
         if modern {
             bus.object_server().at(path.as_str(), job).await?;
         } else {
             bus.object_server().at(path.as_str(), OldJob(job)).await?;
+        }
+        // The departure can have been handled before the path was there to be retired.
+        if !super::connected(bus, &owner).await.unwrap_or(false) {
+            self.remove(bus, path.clone(), modern);
+            let _ = self.out.send(Change::Close(source)).await;
         }
         OwnedObjectPath::try_from(path).map_err(|e| fdo::Error::Failed(e.to_string()))
     }
@@ -82,6 +90,15 @@ impl Jobs {
         for (path, new) in paths {
             self.remove(bus, path, new);
         }
+    }
+
+    pub fn has(&self, path: &str) -> bool {
+        self.paths.lock().unwrap_or_else(|e| e.into_inner()).contains_key(path)
+    }
+
+    /// Whether there is one of this connection.
+    pub fn has_of(&self, owner: &str) -> bool {
+        self.paths.lock().unwrap_or_else(|e| e.into_inner()).values().any(|(who, _)| who == owner)
     }
 
     fn remove(&self, bus: &Connection, path: String, modern: bool) {
@@ -311,5 +328,70 @@ impl OldJob {
         self.0.check(&h)?;
         self.0.finish(bus, self.0.error, message).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a missing bus fails the test")]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use zbus::{connection::Builder, fdo::DBusProxy};
+
+    #[test]
+    fn a_late_request_after_departure_leaves_no_job() {
+        crate::bus::tests::private(async |address| {
+            let connect = async || Builder::address(address).unwrap().build().await.unwrap();
+            // As the shell has it: one that serves nothing when it connects can miss the first call.
+            let bus = Builder::address(address).unwrap().serve_at("/other", zbus::fdo::ObjectManager).unwrap();
+            let bus = bus.build().await.unwrap();
+            let (out, changes) = async_channel::unbounded();
+            let jobs = Jobs::new(out);
+            jobs.install(&bus).await.unwrap();
+            let names = DBusProxy::new(&bus).await.unwrap();
+            for modern in [true, false] {
+                let client = connect().await;
+                let owner = client.unique_name().unwrap().clone();
+                let request = zbus::Message::method_call(PATH, "requestView").unwrap().destination(SERVER).unwrap();
+                let request = if modern {
+                    request.interface("org.kde.JobViewServerV2").unwrap().build(&("files", 0_i32, Fields::new()))
+                } else {
+                    request.interface(SERVER).unwrap().build(&("files", "", 0_i32))
+                };
+                let leaves = async {
+                    client.send(&request.unwrap()).await.unwrap();
+                    client.close().await.unwrap();
+                    while names.name_has_owner(owner.clone().into()).await.unwrap() {
+                        async_io::Timer::after(Duration::from_millis(5)).await;
+                    }
+                    jobs.left(&bus, &owner).await;
+                };
+                // The request waits at its interface until the departure has been handled.
+                let server = bus.object_server();
+                if modern {
+                    let endpoint = server.interface::<_, Jobs>(PATH).await.unwrap();
+                    let _stalled = endpoint.get_mut().await;
+                    leaves.await;
+                } else {
+                    let endpoint = server.interface::<_, Legacy>(PATH).await.unwrap();
+                    let _stalled = endpoint.get_mut().await;
+                    leaves.await;
+                }
+                let Change::Set(job) = changes.recv().await.unwrap() else { panic!("no job was made") };
+                assert_eq!(job.owner, owner.as_str());
+                let closed = changes.recv().await.unwrap();
+                assert!(matches!(&closed, Change::Close(source) if *source == job.source), "the row stays");
+                assert!(jobs.paths.lock().unwrap().is_empty(), "the job keeps its place");
+                let Source::Job(path, is_modern) = &job.source else { panic!("{:?}", job.source) };
+                assert_eq!(*is_modern, modern);
+                let is_there = async || match modern {
+                    true => server.interface::<_, Job>(path.as_str()).await.is_ok(),
+                    false => server.interface::<_, OldJob>(path.as_str()).await.is_ok(),
+                };
+                while is_there().await {
+                    async_io::Timer::after(Duration::from_millis(5)).await;
+                }
+            }
+        });
     }
 }

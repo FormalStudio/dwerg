@@ -7,6 +7,7 @@ mod holds;
 mod inhibit;
 mod notify;
 mod pads;
+mod rest;
 mod saver;
 mod wake;
 
@@ -73,12 +74,15 @@ pub(crate) struct Idle {
     /// Holds on the machine.
     machine: Span,
     holds: holds::Holds,
+    rest: rest::Rest,
     notify: notify::Notify,
     /// What is over the displays, and how black it is. A screensaver comes over what dims.
     savers: Vec<(OutputId, NodeId, f64)>,
     art: BTreeMap<OutputId, saver::Saver>,
     face: u8,
     last_style: Option<dwerg_settings::ScreensaverStyle>,
+    /// The buses were told that it is on.
+    is_saver_told: bool,
     saver_corner: Option<(OutputId, dwerg_settings::keys::Corner, Time)>,
     /// The displays that were switched off for the time.
     dark: BTreeSet<OutputId>,
@@ -123,11 +127,13 @@ impl Idle {
             games: Span::default(),
             machine: Span::default(),
             holds: holds::Holds::default(),
+            rest: rest::Rest::default(),
             notify: notify::Notify::default(),
             savers: Vec::new(),
             art: BTreeMap::new(),
             face: 0,
             last_style: None,
+            is_saver_told: false,
             saver_corner: None,
             dark: BTreeSet::new(),
             all_dark: None,
@@ -205,11 +211,23 @@ impl State {
         for output in std::mem::take(&mut self.idle.dark) {
             self.power(output, true);
         }
+        self.tell_screensaver();
         true
+    }
+
+    fn tell_screensaver(&mut self) {
+        let has_one = |output: &OutputId| self.idle.savers.iter().any(|(on, _, black)| on == output && *black >= 1.);
+        let outputs = self.outputs.ids();
+        let is_on =
+            outputs.iter().any(has_one) && outputs.iter().all(|output| has_one(output) || self.is_dark(*output));
+        if std::mem::replace(&mut self.idle.is_saver_told, is_on) != is_on {
+            self.tell_bus(|bus| bus.screensaver(is_on));
+        }
     }
 
     /// Something that holds the displays or the machine came or went.
     pub(crate) fn holds_changed(&mut self) {
+        self.needs_changed();
         let (now, held) = (self.now(), self.idle_held());
         let idle = &mut self.idle;
         let before = (idle.others.held, idle.games.held, idle.machine.held);
@@ -316,6 +334,7 @@ impl State {
             self.idle.dark.insert(output);
             self.power(output, false);
         }
+        self.tell_screensaver();
         self.suspend_when_due(&mut due);
         self.idle.pads_count = listens;
         if listens && !std::mem::replace(&mut self.idle.pads_watched, true) {

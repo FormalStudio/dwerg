@@ -37,13 +37,25 @@ fn path(id: u32) -> OwnedObjectPath {
     ObjectPath::try_from(format!("/org/freedesktop/Accounts/User{id}")).unwrap().into()
 }
 
-struct Accounts(Vec<u32>, Sender<Call>);
+pub const PATH: &str = "/org/freedesktop/Accounts";
+
+pub type Wait = Pin<Box<dyn Future<Output = ()> + Send + Sync>>;
+
+pub struct Accounts {
+    users: Vec<u32>,
+    calls: Sender<Call>,
+    /// What the next answer with the users waits for.
+    pub waits: Option<Wait>,
+}
 
 #[interface(name = "org.freedesktop.Accounts")]
 impl Accounts {
-    fn list_cached_users(&self) -> Vec<OwnedObjectPath> {
-        let _ = self.1.send(Call::Read);
-        self.0.iter().copied().map(path).collect()
+    async fn list_cached_users(&mut self) -> Vec<OwnedObjectPath> {
+        if let Some(waits) = self.waits.take() {
+            waits.await;
+        }
+        let _ = self.calls.send(Call::Read);
+        self.users.iter().copied().map(path).collect()
     }
 
     fn find_user_by_id(&self, id: i64) -> OwnedObjectPath {
@@ -51,12 +63,12 @@ impl Accounts {
     }
 
     fn create_user(&self, login: &str, name: &str, kind: i32) -> OwnedObjectPath {
-        self.1.send(Call::Create(login.into(), name.into(), kind)).unwrap();
+        self.calls.send(Call::Create(login.into(), name.into(), kind)).unwrap();
         path(NEW)
     }
 
     fn delete_user(&self, id: i64, files: bool) {
-        self.1.send(Call::Delete(id, files)).unwrap();
+        self.calls.send(Call::Delete(id, files)).unwrap();
     }
 }
 
@@ -114,7 +126,7 @@ pub struct Authority {
     /// Whether it fails to answer a question that nobody is asked a password for.
     pub fails: bool,
     /// What the next one who is asked for a password takes to type it.
-    pub password: Option<Pin<Box<dyn Future<Output = ()> + Send + Sync>>>,
+    pub password: Option<Wait>,
 }
 
 impl Authority {
@@ -189,7 +201,7 @@ pub async fn start(address: &str, count: usize) -> (Connection, Receiver<Call>) 
         .unwrap()
         .serve_at("/org/freedesktop/PolicyKit1/Authority", authority)
         .unwrap()
-        .serve_at("/org/freedesktop/Accounts", Accounts(ids, send.clone()))
+        .serve_at(PATH, Accounts { users: ids, calls: send.clone(), waits: None })
         .unwrap();
     for (id, login, name, kind) in users {
         service = service.serve_at(path(id), User(id, login, name, kind, send.clone())).unwrap();

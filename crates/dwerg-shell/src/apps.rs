@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use dwerg_services::{
     apps::{self, App as Installed, Apps as AllApps, NEW_WINDOW, Session, Start, Watch},
     audio::Playing,
+    games::{self, Places},
     media::Player,
 };
 use dwerg_settings::{Click, Dock, PinChange, of_pin, write_pin};
-use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Task};
+use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity, SharedString, Task};
 
 use crate::{
     model::{Desktop, Overview, Window},
@@ -72,6 +73,9 @@ pub struct Apps {
     saving: bool,
     /// Until they are read there is no telling which pins are apps.
     installed: Option<AllApps>,
+    /// Those of the launchers, which have no desktop file.
+    games: Vec<Installed>,
+    looking: Task<()>,
     /// Those that are pinned and all that run, also when the dash leaves the latter out.
     entries: Vec<Entry>,
 }
@@ -89,6 +93,8 @@ impl Apps {
                 changes: 0,
                 saving: false,
                 installed: None,
+                games: Vec::new(),
+                looking: Task::ready(()),
                 entries: Vec::new(),
             }
         });
@@ -99,9 +105,11 @@ impl Apps {
             loop {
                 let (from, session) = (folders.clone(), session.clone());
                 // Watched first, so that no change between the two is missed.
-                let read = async move { (Watch::new(&from), AllApps::read(&from, &session)) };
-                let (watch, installed) = cx.background_spawn(read).await;
+                let read = async move { (Watch::new(&from), AllApps::read(&from, &session), games()) };
+                let (watch, mut installed, games) = cx.background_spawn(read).await;
                 let told = apps.update(cx, |apps, cx| {
+                    installed.set_games(&games);
+                    apps.games = games;
                     apps.installed = Some(installed);
                     apps.refresh(cx);
                     // The names are known now, also when the dash is as it was.
@@ -123,6 +131,21 @@ impl Apps {
         this
     }
 
+    /// Looks for games that came or went. Nobody watches the files of the launchers.
+    pub(crate) fn look_for_games(&mut self, cx: &mut Context<Self>) {
+        let read = cx.background_spawn(async { games() });
+        self.looking = cx.spawn(async move |apps, cx| {
+            let games = read.await;
+            let _ = apps.update(cx, |apps, cx| {
+                let Some(installed) = apps.installed.as_mut().filter(|_| apps.games != games) else { return };
+                installed.set_games(&games);
+                apps.games = games;
+                apps.refresh(cx);
+                cx.notify();
+            });
+        });
+    }
+
     /// Has other settings. Pins that are on their way into the file are newer than those that come from it.
     pub fn set_dock(&mut self, dock: &Dock, cx: &mut Context<Self>) {
         let pinned = if self.saving { self.dock.pinned.clone() } else { dock.pinned.clone() };
@@ -132,6 +155,16 @@ impl Apps {
         if !same {
             cx.notify();
         }
+    }
+
+    /// All that are installed, once they are read.
+    pub(crate) fn installed(&self) -> Option<&AllApps> {
+        self.installed.as_ref()
+    }
+
+    /// Starts what the user has written.
+    pub(crate) fn run(&self, app: Installed, cx: &mut App) {
+        self.launch(app, Start::Open, cx);
     }
 
     /// The user's settings file.
@@ -147,6 +180,16 @@ impl Apps {
     /// What belongs in the overview, including apps that have never run.
     pub fn shown(&self) -> impl Iterator<Item = &Installed> {
         self.installed.iter().flat_map(AllApps::iter).filter(|app| app.shown)
+    }
+
+    /// What the search finds: these and the games.
+    pub fn found(&self) -> impl Iterator<Item = &Installed> {
+        self.installed.iter().flat_map(AllApps::iter).filter(|app| app.shown || app.game)
+    }
+
+    /// The windows of an app, the one used last first.
+    pub(crate) fn windows_of(&self, id: &str) -> Vec<u32> {
+        self.entries.iter().find(|entry| entry.id == id).map(|entry| entry.windows.clone()).unwrap_or_default()
     }
 
     /// The app that a window belongs to.
@@ -225,15 +268,19 @@ impl Apps {
         }
     }
 
-    /// Does what a click on an app does: goes to its window or starts it. With `another` it opens one more window, if
-    /// the app can.
-    pub fn press(&self, id: &str, another: bool, cx: &mut App) {
+    /// Does what a click on an app does on a display: goes to its window, one that is there before any other, or starts
+    /// it. With `another` it opens one more window, if the app can.
+    pub fn press(&self, id: &str, another: bool, on: DisplayId, cx: &mut App) {
         let Some(entry) = self.entries.iter().find(|entry| entry.id == id) else { return };
         let app = self.installed.as_ref().and_then(|installed| installed.get(id));
         let another = another || self.dock.click == Click::NewWindow;
-        match (entry.windows.first(), app) {
+        let desktop = self.desktop.read(cx);
+        let here = desktop.output(on, cx).map(|(output, _)| output);
+        let output = |window: &u32| Some(desktop.workspaces.get(&desktop.windows.get(window)?.workspace)?.output);
+        let window = entry.windows.iter().find(|window| output(window) == here).or(entry.windows.first());
+        match (window, app) {
             (Some(_), Some(app)) if another && app.opens_windows() => self.launch(app.clone(), Start::NewWindow, cx),
-            (Some(window), _) => self.desktop.read(cx).activate(*window),
+            (Some(window), _) => desktop.activate(*window),
             (None, Some(app)) => self.launch(app.clone(), Start::Open, cx),
             (None, None) => {}
         }
@@ -246,7 +293,7 @@ impl Apps {
         let other;
         let entry = match (entry, app) {
             (Some(entry), _) => entry,
-            (None, Some(app)) if app.shown => {
+            (None, Some(app)) if app.shown || app.game => {
                 other = installed_entry(app, false);
                 &other
             }
@@ -371,6 +418,10 @@ impl Apps {
             }
         });
     }
+}
+
+fn games() -> Vec<Installed> {
+    games::read(&Places::new(|name| std::env::var(name).ok()))
 }
 
 fn offers(entry: &Entry, app: Option<&Installed>, desktop: &Desktop) -> Vec<Vec<(SharedString, Offer)>> {

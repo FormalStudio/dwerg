@@ -4,7 +4,7 @@ use dwerg_settings::{Action, Level, Page, Record, records};
 use nd::prelude::*;
 
 use crate::{
-    Model, fingers,
+    Model, Shown, fingers,
     keyboard::LAYOUTS,
     shortcuts::{self, COMMANDS},
 };
@@ -26,14 +26,7 @@ pub const PAGES: [(&str, &[Page]); 5] = [
     ("Devices", &[Page::Displays, Page::Sound, Page::Printers, Page::Power, Page::Pointing, Page::Keyboard]),
     (
         "Desktop",
-        &[
-            Page::Appearance,
-            Page::Screensaver,
-            Page::Bar,
-            Page::Windows,
-            Page::Workspaces,
-            Page::Notifications,
-        ],
+        &[Page::Appearance, Page::Screensaver, Page::Bar, Page::Windows, Page::Workspaces, Page::Notifications],
     ),
     ("Apps", &[Page::Apps, Page::Plugins]),
     ("System", &[Page::Privacy, Page::Users, Page::Fingerprint, Page::Accessibility, Page::Region, Page::About]),
@@ -123,7 +116,7 @@ pub(crate) fn is_there(page: Page, model: &Model) -> bool {
 fn words(page: Page) -> &'static str {
     match page {
         Page::About => {
-            "about dwerg version system information hardware computer device name model processor cpu memory ram storage disk graphics gpu architecture linux distribution os kernel wayland software updates firmware restart"
+            "about dwerg version system information hardware computer device name model processor cpu memory ram storage disk graphics gpu architecture linux distribution os kernel wayland software updates firmware packages restart"
         }
         Page::Power => "power mode profile performance balanced battery saver",
         Page::Network => {
@@ -135,17 +128,31 @@ fn words(page: Page) -> &'static str {
         Page::Bluetooth => "bluetooth wireless devices headphones pair connect",
         Page::Sound => "sound volume output input device speakers headphones microphone mute apps",
         Page::Printers => "printers printing queue jobs cancel test page ink toner paper cups add address default",
-        Page::Apps => "apps default applications web mail calendar music video photos text files terminal types mime links start at login startup autostart session.autostart",
+        Page::Apps => "apps applications installed",
         Page::Users => "users accounts name login administrator password profile picture avatar add remove",
         Page::Region => "time date zone language formats region locale automatic network clock ntp",
         _ => "",
     }
 }
 
-/// Whether a search is for something on a page that is no setting: each word of it begins one there.
-pub(crate) fn is_found(page: Page, wanted: &str) -> bool {
+pub(crate) fn destination(page: Page, wanted: &str) -> Option<Shown> {
     let wanted = wanted.to_lowercase();
-    wanted.split_whitespace().all(|part| words(page).split(' ').any(|word| word.starts_with(part)))
+    let matches =
+        |terms: &str| wanted.split_whitespace().all(|part| terms.split(' ').any(|word| word.starts_with(part)));
+    if matches(words(page)) {
+        return Some(Shown::Page(page.id()));
+    }
+    if page != Page::Apps {
+        return None;
+    }
+    [
+        ("apps applications start at login startup autostart session.autostart", Shown::Startup),
+        ("apps applications default web browser mail calendar music video photos text files terminal", Shown::Defaults),
+        ("other default file types mime links associations", Shown::FileTypes),
+        ("add a startup app start at login", Shown::AddStartup),
+    ]
+    .into_iter()
+    .find_map(|(terms, shown)| matches(terms).then_some(shown))
 }
 
 /// The page with an id.
@@ -254,12 +261,10 @@ fn groups(page: Page) -> Vec<Together> {
                 &["overview.top-left", "overview.top-right", "overview.bottom-left", "overview.bottom-right"],
             ),
         ],
-        Page::Notifications => {
-            &[
-                ("Banners", &["notifications.do-not-disturb", "notifications.position", "notifications.time"]),
-                ("Live Activities", &["live.lock-screen"]),
-            ]
-        }
+        Page::Notifications => &[
+            ("Banners", &["notifications.do-not-disturb", "notifications.position", "notifications.time"]),
+            ("Live Activities", &["live.lock-screen"]),
+        ],
         Page::Network | Page::Bluetooth | Page::Apps | Page::Users | Page::Printers | Page::Plugins => &[],
         Page::Headphones => &[("Connection", &["headphones.auto-connect"])],
         Page::Privacy => &[("Screen Lock", &["lock."]), ("Login", &["session."]), ("Permissions", &["privacy."])],

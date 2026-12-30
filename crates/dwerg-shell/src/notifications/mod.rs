@@ -37,7 +37,7 @@ use self::{
 };
 use crate::{
     apps::{Apps, one_line},
-    model::Desktop,
+    model::{CopyFailed, Desktop},
     panel::Seats,
     surface::{Surface, activation_token},
     words,
@@ -140,6 +140,7 @@ impl Notifications {
     /// Without any.
     pub fn new(desktop: Entity<Desktop>, times: Times, cx: &mut Context<Self>) -> Self {
         cx.observe(&desktop, |this, _, cx| this.look_at_desktop(cx)).detach();
+        cx.subscribe(&desktop, |this, _, _: &CopyFailed, cx| this.copy_failed(cx)).detach();
         let live = cx.new(|cx| crate::live::Activities::new(desktop.clone(), cx));
         cx.observe(&live, |this, _, cx| {
             if this.is_listed {
@@ -250,6 +251,28 @@ impl Notifications {
             listed: self.is_listed,
             locked: self.is_locked,
         }
+    }
+
+    pub(crate) fn switch_failed(&mut self, cx: &mut Context<Self>) {
+        let notice = Notice {
+            id: Id::Own("switch-user"),
+            title: "Couldn’t switch users".into(),
+            body: "Try again from the power menu.".into(),
+            is_passing: false,
+            ..screenshot_notice(None)
+        };
+        self.take_in(notice, None, cx);
+    }
+
+    fn copy_failed(&mut self, cx: &mut Context<Self>) {
+        let notice = Notice {
+            id: Id::Own("copy"),
+            title: "Couldn’t copy".into(),
+            body: "Try again.".into(),
+            is_passing: false,
+            ..screenshot_notice(None)
+        };
+        self.take_in(notice, None, cx);
     }
 
     pub(crate) fn recording(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {

@@ -2,10 +2,13 @@
 
 use std::time::Duration;
 
-use zbus::{Connection, Result, proxy, zvariant::OwnedObjectPath};
+use zbus::{
+    Connection, Result, proxy,
+    zvariant::{OwnedObjectPath, Value},
+};
 
 /// Name, description, three states, the unit it follows, its path, and a job with its kind and path.
-type Listed = (String, String, String, String, String, String, OwnedObjectPath, u32, String, OwnedObjectPath);
+pub type ListedUnit = (String, String, String, String, String, String, OwnedObjectPath, u32, String, OwnedObjectPath);
 
 #[proxy(
     interface = "org.freedesktop.systemd1.Manager",
@@ -16,11 +19,13 @@ type Listed = (String, String, String, String, String, String, OwnedObjectPath, 
 pub trait Manager {
     fn kill_unit(&self, name: &str, whom: &str, signal: i32) -> Result<()>;
     fn load_unit(&self, name: &str) -> Result<OwnedObjectPath>;
-    fn list_units_by_patterns(&self, states: &[&str], patterns: &[&str]) -> Result<Vec<Listed>>;
+    fn list_units_by_patterns(&self, states: &[&str], patterns: &[&str]) -> Result<Vec<ListedUnit>>;
+    fn list_units_by_names(&self, names: &[&str]) -> Result<Vec<ListedUnit>>;
     fn reload(&self) -> Result<()>;
     fn reset_failed_unit(&self, name: &str) -> Result<()>;
     fn restart_unit(&self, name: &str, mode: &str) -> Result<OwnedObjectPath>;
     fn set_environment(&self, assignments: &[String]) -> Result<()>;
+    fn set_unit_properties(&self, name: &str, runtime: bool, properties: &[(&str, Value<'_>)]) -> Result<()>;
     fn start_unit(&self, name: &str, mode: &str) -> Result<OwnedObjectPath>;
     fn stop_unit(&self, name: &str, mode: &str) -> Result<OwnedObjectPath>;
     fn subscribe(&self) -> Result<()>;

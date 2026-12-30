@@ -91,7 +91,12 @@ impl Scene<'_> {
         }
         let mut shell = vec!["env".into(), format!("LANG={}", self.language).into()];
         shell.push(format!("XDG_DATA_HOME={}", folder.path().display()).into());
+        // In a session of Dwerg's the shell writes into the files of Qt's apps there.
+        shell.push(format!("XDG_CONFIG_HOME={}", folder.path().join("config").display()).into());
         shell.push(format!("XDG_STATE_HOME={}", folder.path().join("state").display()).into());
+        // What the search finds in it is what a test puts there.
+        std::fs::create_dir(folder.path().join("home")).unwrap();
+        shell.push(format!("HOME={}", folder.path().join("home").display()).into());
         shell.extend(self.environment.iter().map(Into::into));
         shell.extend([program("examples/stage").into(), file.into_os_string(), self.clock.into()]);
         // The bar has the icons of a machine that says what it is.

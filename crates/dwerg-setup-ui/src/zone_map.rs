@@ -9,6 +9,11 @@ use std::{
 use dwerg_setup::{Place, Zone, Zones, map};
 use nd::{native::Role, prelude::*};
 
+/// Inside the inset the map is twice as wide as it is high.
+pub fn height(width: f32) -> f32 {
+    width / 2. + INSET
+}
+
 pub fn label(zone: &Zone) -> String {
     let place = if zone.note.starts_with(&zone.city) { &zone.note } else { &zone.city };
     match zone.countries.first() {
@@ -28,6 +33,7 @@ pub struct Type(pub char);
 pub(crate) fn bind_keys(cx: &mut App) {
     let context = Some("ZoneMap");
     cx.bind_keys([
+        KeyBinding::new("space", nd::actions::Confirm, context),
         KeyBinding::new("left", Move(-1, 0), context),
         KeyBinding::new("right", Move(1, 0), context),
         KeyBinding::new("up", Move(0, -1), context),

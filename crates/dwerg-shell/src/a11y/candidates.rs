@@ -2,11 +2,17 @@
 
 use async_channel::Sender;
 use dwerg_protocol::client::dwerg_desktop_v1::FieldState;
+use dwerg_services::bus::{Inbox, hear};
 use dwerg_ui::gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px, size,
 };
-use zbus::{Connection, export::ordered_stream::OrderedStreamExt, fdo::DBusProxy, interface, message::Header};
+use zbus::{
+    Connection, MatchRule,
+    fdo::DBusProxy,
+    interface,
+    message::{Header, Type},
+};
 
 use crate::{
     look::Look,
@@ -70,20 +76,37 @@ impl Input {
     }
 }
 
+/// Whether the list is shown and which entry is chosen, as the input method said last.
+#[derive(Default)]
+struct Says {
+    show: Option<bool>,
+    cursor: Option<i32>,
+}
+
+impl Inbox for Says {
+    fn put(&mut self, message: &zbus::Message) {
+        let body = message.body();
+        match message.header().member().map(|member| member.as_str()) {
+            Some("ShowLookupTable") => self.show = body.deserialize().ok().or(self.show),
+            Some("UpdateLookupTableCursor") => self.cursor = body.deserialize().ok().or(self.cursor),
+            _ => {}
+        }
+    }
+}
+
+impl Says {
+    fn take(&mut self) -> Option<Message> {
+        self.show.take().map(Message::Show).or_else(|| self.cursor.take().map(Message::Cursor))
+    }
+}
+
 async fn listen(bus: &Connection, tx: Sender<Message>) -> zbus::Result<()> {
     bus.object_server().at(PATH, Input(tx.clone())).await?;
-    let proxy = zbus::Proxy::new(bus, SENDER, "/kimpanel", SENDER).await?;
-    let mut signals = proxy.receive_all_signals().await?;
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(SENDER)?.path("/kimpanel")?.interface(SENDER)?;
+    let mut signals = hear(bus, [rule.build()], Says::default()).await?;
     bus.request_name(PANEL).await?;
     bus.emit_signal(None::<&str>, PATH, PANEL, "PanelCreated", &()).await?;
-    while let Some(signal) = signals.next().await {
-        let body = signal.body();
-        let msg = match signal.header().member().map(|m| m.as_str()) {
-            Some("ShowLookupTable") => body.deserialize().map(Message::Show),
-            Some("UpdateLookupTableCursor") => body.deserialize().map(Message::Cursor),
-            _ => continue,
-        };
-        let Ok(msg) = msg else { continue };
+    while let Some(msg) = signals.next_of(Says::take).await {
         if tx.send(msg).await.is_err() {
             break;
         }

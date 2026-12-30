@@ -11,24 +11,25 @@ use std::{
 
 use dwerg_comp::{backend::BackendError, surface::Buffers};
 use dwerg_render::{DeviceId, REHEARSAL, Renderer};
-use rustix::fs::Dev;
-use smithay::{
-    backend::{
-        allocator::{
-            Allocator as _, Format, Modifier,
-            dmabuf::AsDmabuf as _,
-            format::FormatSet,
-            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
-        },
-        drm::{DrmDevice, DrmDeviceFd, DrmDeviceNotifier},
-        egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
-        renderer::{ImportDma as _, gles::GlesRenderer},
-        udev,
+use rustix::{
+    fs::{Dev, OFlags},
+    io::Errno,
+};
+use smithay::backend::{
+    allocator::{
+        Allocator as _, Format, Modifier,
+        dmabuf::AsDmabuf as _,
+        format::FormatSet,
+        gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
     },
-    utils::DeviceFd,
+    drm::{DrmDevice, DrmDeviceFd, DrmDeviceNotifier},
+    egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
+    renderer::{ImportDma as _, gles::GlesRenderer},
+    session::{AsErrno as _, Session as _, libseat::LibSeatSession},
+    udev,
 };
 
-use crate::work::FORMATS;
+use crate::work::{FORMATS, ours};
 
 /// The one that apps draw with.
 pub const MAIN: DeviceId = DeviceId(0);
@@ -47,6 +48,11 @@ pub struct Place {
     pub there: bool,
     /// What it was open as when it was taken out. It can be back before that is closed.
     pub lost: Option<DeviceId>,
+    /// The file that the seat has opened, for as long as it is to know of that. All work is done with a copy of it, so it can go
+    /// back whoever still has one.
+    pub seat: Option<OwnedFd>,
+    /// Another program has it, and that was said.
+    pub waits: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +68,7 @@ impl Place {
     pub fn new(path: PathBuf) -> Option<Self> {
         let id = rustix::fs::stat(&path).ok()?.st_rdev;
         let integrated = is_integrated(&path);
-        Some(Self { path, id, integrated, now: Now::Closed, there: true, lost: None })
+        Some(Self { path, id, integrated, now: Now::Closed, there: true, lost: None, seat: None, waits: false })
     }
 
     /// Whether something hangs on it, by what the kernel saw last. That does not wake it. What the kernel did not look for yet
@@ -70,6 +76,13 @@ impl Place {
     pub fn has_display(&self) -> bool {
         let status = |connector: PathBuf| std::fs::read_to_string(connector.join("status")).unwrap_or_default();
         connectors(&self.path).into_iter().any(|connector| matches!(status(connector).trim(), "connected" | "unknown"))
+    }
+
+    /// Another program has it.
+    pub fn found_busy(&mut self) {
+        if !std::mem::replace(&mut self.waits, true) {
+            tracing::info!(path = %self.path.display(), "another program has a GPU, which is asked for until it lets go of it");
+        }
     }
 
     /// Whether the text of the terminals is on its displays, so that something else is seen there when the session goes.
@@ -121,13 +134,75 @@ pub fn find(seat: &str) -> Vec<Place> {
     all
 }
 
-/// What an open card is made of.
-pub struct Opened {
+/// Why the seat gives no card.
+#[derive(Debug)]
+pub enum Untaken {
+    /// Another program shows something on it, such as the one that is seen while the machine starts. It will let go of it.
+    Busy,
+    Failed(String),
+}
+
+impl std::fmt::Display for Untaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Busy => "another program shows something on it",
+            Self::Failed(error) => error,
+        })
+    }
+}
+
+/// Has the seat give a card. The right to show something comes with the file or never: the seat asks the kernel for it when it
+/// opens one and when the session gets the seat, and says nothing when it was refused.
+pub fn take(session: &mut LibSeatSession, path: &Path) -> Result<(OwnedFd, DrmDeviceFd), Untaken> {
+    let failed = |error: &dyn std::fmt::Display| Untaken::Failed(error.to_string());
+    let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    let seat = session.open(path, flags).map_err(|error| match error.as_errno() {
+        Some(errno) if errno == Errno::BUSY.raw_os_error() => Untaken::Busy,
+        _ => failed(&error),
+    })?;
+    let taken = seat.try_clone().map(|fd| DrmDeviceFd::new(fd.into())).map_err(|error| failed(&error));
+    let taken = taken.and_then(|fd| if session.is_active() && !ours(&fd) { Err(Untaken::Busy) } else { Ok(fd) });
+    match taken {
+        Ok(fd) => Ok((seat, fd)),
+        Err(error) => {
+            give_back(session, seat);
+            Err(error)
+        }
+    }
+}
+
+/// The seat closes a card.
+pub fn give_back(session: &mut LibSeatSession, seat: OwnedFd) {
+    if let Err(error) = session.close(seat) {
+        tracing::warn!(%error, "the seat keeps a GPU that is closed");
+    }
+}
+
+/// The part of an open card that shows something. It comes anew with each file that the seat gives.
+pub struct Shows {
     pub fd: DrmDeviceFd,
     pub id: Dev,
     pub device: Box<DrmDevice>,
     pub flips: DrmDeviceNotifier,
     pub gbm: GbmDevice<DrmDeviceFd>,
+}
+
+fn failed(what: &str, error: &dyn std::fmt::Display) -> BackendError {
+    BackendError::Unavailable(format!("{what}: {error}"))
+}
+
+pub fn shows(fd: DrmDeviceFd) -> Result<Shows, BackendError> {
+    let (device, flips) = DrmDevice::new(fd.clone(), false).map_err(|e| failed("the GPU", &e))?;
+    if !device.is_atomic() {
+        return Err(failed("the GPU", &"its driver has no atomic commits"));
+    }
+    let gbm = GbmDevice::new(fd.clone()).map_err(|e| failed("GBM", &e))?;
+    Ok(Shows { fd, id: device.device_id(), device: Box::new(device), flips, gbm })
+}
+
+/// What an open card is made of.
+pub struct Opened {
+    pub shows: Shows,
     pub formats: Vec<Format>,
     /// What clients draw with: its render node, or the card where there is none.
     pub node: Dev,
@@ -157,17 +232,9 @@ impl Moved {
 
 /// Makes all that is needed to draw and show on a card. It takes as long as its driver does to wake it and to compile the
 /// shaders.
-pub fn open(fd: DeviceFd) -> Result<Opened, (DeviceFd, BackendError)> {
-    make(DrmDeviceFd::new(fd.clone())).map_err(|error| (fd, error))
-}
-
-fn make(fd: DrmDeviceFd) -> Result<Opened, BackendError> {
-    let failed = |what: &str, error: &dyn std::fmt::Display| BackendError::Unavailable(format!("{what}: {error}"));
-    let (device, flips) = DrmDevice::new(fd.clone(), false).map_err(|e| failed("the GPU", &e))?;
-    if !device.is_atomic() {
-        return Err(failed("the GPU", &"its driver has no atomic commits"));
-    }
-    let gbm = GbmDevice::new(fd.clone()).map_err(|e| failed("GBM", &e))?;
+pub fn open(fd: DrmDeviceFd) -> Result<Opened, BackendError> {
+    let shows = shows(fd)?;
+    let gbm = &shows.gbm;
     // SAFETY: no other display is made from this device, and Smithay keeps it as long as the context.
     let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|e| failed("EGL", &e))?;
     let context = EGLContext::new_with_priority(&display, ContextPriority::High).map_err(|e| failed("EGL", &e))?;
@@ -178,20 +245,15 @@ fn make(fd: DrmDeviceFd) -> Result<Opened, BackendError> {
     let render_node =
         EGLDevice::device_for_display(&display).ok().and_then(|it| it.try_get_render_node().ok().flatten());
     let mut renderer = Renderer::new(gles)?;
-    if let Err(error) = rehearse(&mut renderer, &gbm, &formats) {
+    if let Err(error) = rehearse(&mut renderer, gbm, &formats) {
         tracing::warn!(%error, "the first of each kind of picture will take longer to draw");
     }
-    let id = device.device_id();
     Ok(Opened {
-        fd,
-        id,
-        device: Box::new(device),
-        flips,
-        gbm,
         formats,
-        node: render_node.map_or(id, |node| node.dev_id()),
+        node: render_node.map_or(shows.id, |node| node.dev_id()),
         readable,
         renderer: Moved::new(renderer).map_err(|e| failed("EGL", &e))?,
+        shows,
     })
 }
 
@@ -234,6 +296,8 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// What is left of a card that is closed.
 pub struct Closing {
     pub fd: DrmDeviceFd,
+    /// The file it was drawn with.
+    pub drawn: DrmDeviceFd,
     pub device: Option<Box<DrmDevice>>,
     pub gbm: GbmDevice<DrmDeviceFd>,
     /// None if it is gone already.
@@ -241,10 +305,9 @@ pub struct Closing {
 }
 
 impl Closing {
-    /// Lets go of everything, and gives the file back that the seat has opened, once the thread for large pictures has let go of
-    /// it too.
-    pub fn finish(self) -> Result<OwnedFd, DeviceFd> {
-        let Self { fd, device, gbm, renderer } = self;
+    /// Lets go of everything, and waits until the thread for large pictures has let go of it too. Says whether it has.
+    pub fn finish(self) -> bool {
+        let Self { fd, drawn, device, gbm, renderer } = self;
         drop(renderer.map(Moved::arrive));
         drop(gbm);
         // One that is not paused sets what was on the card before the session.
@@ -252,12 +315,13 @@ impl Closing {
             device.pause();
         }
         let mut file = fd.device_fd();
-        drop(fd);
+        drop((fd, drawn));
         let until = Instant::now() + PATIENCE;
         loop {
-            match file.try_into() {
-                Err(still) if Instant::now() < until => file = still,
-                result => return result,
+            match TryInto::<OwnedFd>::try_into(file) {
+                Ok(_) => return true,
+                Err(_) if Instant::now() >= until => return false,
+                Err(still) => file = still,
             }
             std::thread::sleep(Duration::from_millis(5));
         }

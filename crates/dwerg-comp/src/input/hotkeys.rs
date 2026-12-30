@@ -41,8 +41,10 @@ use super::bindings::Bindings;
 /// `BTN_SIDE` to `BTN_TASK` of `linux/input-event-codes.h`.
 const SIDE_BUTTONS: std::ops::RangeInclusive<u32> = 0x113..=0x117;
 
-/// How many hotkeys a program has at most, with those that it has not described yet.
+/// How many hotkeys a program has at most, with those that it has not described yet. The portal has those of every app in a
+/// sandbox, and it asks the user about each.
 const MOST: usize = 64;
+const MOST_OF_PORTAL: usize = 1024;
 
 /// How many shared combinations a program gets in [`A_WHILE`], and at all. With one for each letter they
 /// could read what is written with Shift, and as well with a few that they change all the time.
@@ -105,7 +107,8 @@ impl Hotkeys {
             return true;
         }
         let Some(program) = program_of(object) else { return false };
-        let may = self.all.values().filter(|hotkey| hotkey.program == program).count() < MOST;
+        let most = if program.is_portal() { MOST_OF_PORTAL } else { MOST };
+        let may = self.all.values().filter(|hotkey| hotkey.program == program).count() < most;
         if may {
             self.all.insert(object.id(), Hotkey { object: object.clone(), program, bound: None });
         }
@@ -120,6 +123,9 @@ impl Hotkeys {
             now - *given < A_WHILE || have.any(|hotkey| hotkey.program == *of)
         });
         let Some(Hotkey { program, .. }) = all.get(object) else { return false };
+        if program.is_portal() {
+            return true;
+        }
         let its = || shared.iter().filter(|(of, ..)| of == program);
         if its().any(|(_, trigger, _)| *trigger == wanted) {
             return true;

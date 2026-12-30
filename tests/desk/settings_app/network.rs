@@ -136,3 +136,62 @@ fn network_pictures_sign_in() {
         false
     });
 }
+
+#[test]
+fn paired_and_network_details() {
+    for style in ["light", "dark"] {
+        for (page, scene) in [("bluetooth", "bluetooth"), ("network", "wifi"), ("network", "wired")] {
+            let machine = Fake::start();
+            let at = match scene {
+                "bluetooth" => {
+                    machine.bluetooth(true);
+                    machine.stranger(3, Some("Keyboard"));
+                    machine.device(2, "Earbuds", "audio-headset", true, Some(60));
+                    let device = format!("{}/dev_AA_BB_CC_DD_EE_02", crate::quick::fake::ADAPTER);
+                    machine.put(
+                        &device,
+                        "org.bluez.Device1",
+                        HashMap::from([
+                            ("Modalias".into(), Value::from("bluetooth:v004cp200f").try_to_owned().unwrap()),
+                            ("Trusted".into(), true.into()),
+                        ]),
+                    );
+                    [440., 218.]
+                }
+                "wifi" => {
+                    machine.wifi();
+                    machine.network("Harbour", 85, 0x100, true);
+                    machine.connected_profile(WIFI);
+                    [440., 218.]
+                }
+                _ => {
+                    machine.wired(100);
+                    machine.wired_profile();
+                    machine.connected_profile(crate::quick::fake::WIRED);
+                    [440., 135.]
+                }
+            };
+            let (app, _pipewire) = Settings::open_on_machine(DESKTOP, &machine, page, style);
+            std::thread::sleep(Duration::from_secs(2));
+            app.picture();
+            app.press(at);
+            std::thread::sleep(Duration::from_secs(1));
+            golden::check("settings/device-details", &format!("{scene}-{style}"), &app.without_its_scroll_bar())
+                .unwrap();
+            if page == "network" {
+                app.desk.control(&control::Command::Pointer { x: 492., y: 501. });
+                app.desk.frame();
+                app.desk.wheel(0., 40.);
+                app.desk.control(&control::Command::Pointer { x: 1., y: 1. });
+                app.desk.frame();
+                std::thread::sleep(Duration::from_secs(1));
+                golden::check(
+                    "settings/device-details",
+                    &format!("{scene}-configuration-{style}"),
+                    &app.without_its_scroll_bar(),
+                )
+                .unwrap();
+            }
+        }
+    }
+}

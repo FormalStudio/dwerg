@@ -28,6 +28,7 @@ mod geometry;
 mod homes;
 mod laid;
 mod layout;
+mod memory;
 mod model;
 mod open;
 mod overview;
@@ -45,6 +46,7 @@ pub use dwindle::Dwindle;
 pub use free::Free;
 pub use geometry::{Insets, Point, Rect, Size};
 pub use layout::{Ask, Event, Field, Follow, Layout, Occupant, Place, Step, Tiling};
+pub use memory::Memory;
 pub use model::{
     Edges, Given, Level, NewWindow, Output, OutputId, Over, Standing, Tile, Window, WindowId, WindowState, Workspace,
     WorkspaceId,

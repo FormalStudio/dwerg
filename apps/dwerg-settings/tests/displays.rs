@@ -413,3 +413,44 @@ fn a_rule_names_a_display_by_what_it_is(cx: &mut TestApp) {
     app.press("keep-rule");
     app.wait_for("output = \"Dell Two\"");
 }
+
+#[nd::test]
+fn a_late_read_of_the_previous_profile_cannot_change_the_new_selection(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, &format!("{MINE}profile = \"/calibrated/Mine.icc\"\n"), two(), LONG);
+    app.choose("display-profile", 1);
+    // Hold the first snapshot until the second choice is on screen.
+    let start = Instant::now();
+    let previous = loop {
+        assert!(start.elapsed() < Duration::from_secs(5), "the watcher did not see None");
+        match app.news.try_recv() {
+            Ok(read @ News::Read { .. }) => break read,
+            Ok(news) => app.model.update(app.cx, |model, cx| model.hear(news, cx)),
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    app.choose("display-profile", 0);
+    assert_eq!(app.value("display-profile"), "Automatic");
+    app.model.update(app.cx, |model, cx| model.hear(previous, cx));
+    app.cx.run_until_idle();
+    assert_eq!(app.value("display-profile"), "Automatic");
+    app.wait("the profile override is removed", |app| !app.file().contains("profile"));
+    fs::write(&app.file, format!("{MINE}profile = \"/calibrated/Other.icc\"\n")).unwrap();
+    app.wait("a later edit is visible", |app| app.value("display-profile") == "Other");
+}
+
+#[nd::test]
+fn the_colour_of_a_display_is_written_and_given_back(cx: &mut TestApp) {
+    let text = format!("{MINE}profile = \"/calibrated/Mine.icc\"\nwhite-point = 5200\n");
+    let mut app = Settings::open(cx, &text, two(), LONG);
+    assert_eq!((app.value("display-profile"), app.value("display-white-point")), ("Mine".into(), "5200 K".into()));
+    app.choose("display-profile", 1);
+    app.wait_for("profile = \"\"");
+    assert_eq!(app.value("display-profile"), "None");
+    app.choose("display-profile", 0);
+    app.wait("the system's counts again", |app| !app.file().contains("profile"));
+    assert_eq!(app.value("display-profile"), "Automatic");
+    app.choose("display-white-point", 4);
+    app.wait_for("white-point = 6500");
+    app.press("display-2");
+    assert_eq!(app.value("display-white-point"), "Automatic", "the other one has its own");
+}

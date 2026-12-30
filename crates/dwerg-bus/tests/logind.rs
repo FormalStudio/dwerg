@@ -18,7 +18,7 @@ use dwerg_comp::{
     ClockKind, Compositor, Options,
     a11y::keys::KeyEvent,
     backend::headless::Headless,
-    bus::{Bus, End, Sleep},
+    bus::{Bus, End, Needs, Sleep},
     input::HandEvent,
 };
 use dwerg_settings::{Origin, Settings};
@@ -374,6 +374,44 @@ fn logind_asks_for_the_lock_and_hears_when_it_is_seen_and_over() {
     }
 }
 
+/// Whoever goes back to it waits for the hint, so that nothing of the desktop is seen on the way.
+#[test]
+fn a_session_without_the_displays_says_that_it_is_locked_and_comes_back_with_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::start(dir, Some("7"));
+    let away = |machine: &mut Machine, away| {
+        let state = machine.compositor.state();
+        state.backend::<Headless>().unwrap().away = away;
+        state.note_power();
+    };
+    machine.until("it says that it is not locked", |_| logind.hints() == [false]);
+    // Asked before it hears that the displays are gone, or after.
+    for (round, first) in [true, false].into_iter().enumerate() {
+        if first {
+            machine.compositor.state().lock();
+            assert!(!machine.compositor.state().shows_lock());
+            away(&mut machine, true);
+        } else {
+            away(&mut machine, true);
+            logind.signal(true);
+        }
+        machine.until("the hint is set", |_| logind.hints().len() == 2 * round + 2);
+        let state = machine.compositor.state();
+        assert!(state.is_locked() && !state.shows_lock(), "the other session may have drawn nothing yet");
+        away(&mut machine, false);
+        machine.compositor.state().redraw_all();
+        machine.until("the lock is seen", |compositor| {
+            assert!(compositor.state().is_locked());
+            compositor.state().shows_lock()
+        });
+        machine.unlock();
+        machine.until("the hint is gone", |_| logind.hints().len() == 2 * round + 3);
+        assert_eq!(logind.hints(), [false, true].repeat(round + 1).into_iter().chain([false]).collect::<Vec<_>>());
+    }
+}
+
 #[test]
 fn a_logind_that_takes_no_hint_is_listened_to_all_the_same() {
     let dir = tempfile::tempdir().unwrap();
@@ -485,6 +523,8 @@ impl Bus for Slow {
     fn lit_at_lock(&mut self) {}
 
     fn input_method_hangs(&mut self) {}
+
+    fn apps_need(&mut self, _: Vec<Needs>) {}
 
     fn key(&mut self, _: KeyEvent) {}
 }

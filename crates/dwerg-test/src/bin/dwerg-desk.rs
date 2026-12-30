@@ -2,10 +2,13 @@
 //! `dwerg-desk <control socket> <wayland socket> <real|virtual> <output>... [-- <shell> <argument>...]`, or
 //! `--greeter <program> <argument>...` at the end for the login screen. The settings of a session are `settings.toml` beside the control
 //! socket, and wallpapers are kept in `DWERG_DESK_WALLPAPERS` if that is set, and the look of the user in `DWERG_CURTAIN`.
+//! The windows of the session are kept in the file `DWERG_DESK_SESSION`, if that is set.
+//! With `DWERG_DESK_BUS` it is on the user's bus at this address, by the thread that the desktop has for that.
 //! With `DWERG_DESK_LOCK` it has this program for its lock, and starts while another session has the displays.
 
 use std::{ffi::OsString, path::PathBuf};
 
+use dwerg_bus::Places;
 use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless};
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
@@ -46,12 +49,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings,
         backgrounds,
         wallpapers: std::env::var_os("DWERG_DESK_WALLPAPERS").map(PathBuf::from),
+        session: std::env::var_os("DWERG_DESK_SESSION").map(PathBuf::from),
         curtain: std::env::var_os("DWERG_CURTAIN").map(PathBuf::from),
         control: Some(control),
         ..Default::default()
     };
     // It opens the renderer, which the compositor has to prepare for first.
     let open = || if is_away { Headless::open_away(clock) } else { Headless::open(&outputs, clock) };
-    Compositor::new(options, |_| open())?.run()?;
+    let mut compositor = Compositor::new(options, |_| open())?;
+    if let Some(user) = std::env::var_os("DWERG_DESK_BUS") {
+        let user = Some(user.to_string_lossy().into_owned());
+        let places = Places { system: Some("unix:path=/nowhere".into()), user, session: None };
+        compositor.connect_bus(|teller| dwerg_bus::start(places, teller))?;
+    }
+    compositor.run()?;
     Ok(())
 }

@@ -3,12 +3,14 @@
 //! The compositor holds the display from its start ([`display`]) and starts Xwayland when the first client connects. Xwayland
 //! ends by itself a while after its last client, and the next one starts it again under the same number.
 //!
-//! The window manager can panic in some 190 places and waits for answers of Xwayland. So nothing outside this module keeps a
-//! handle into it: the layout and the scene know a window by its [`WindowId`](dwerg_layout::WindowId), and [`Said`] is what
-//! one says of itself, copied. Everything that touches the window manager goes through [`State::in_x11`], where a panic ends
-//! and a clock runs ([`watch`]). Both cost the X11 apps, and nothing else.
+//! The window manager can panic in some 190 places and waits for answers of Xwayland. What the desktop itself asks, it asks
+//! without a wait ([`asks`]). Nothing outside this module keeps a handle into the window manager: the layout and the scene know
+//! a window by its [`WindowId`](dwerg_layout::WindowId), and [`Said`] is what one says of itself, copied. Everything that
+//! touches the window manager goes through [`State::in_x11`], where a panic ends and a clock runs ([`watch`]). Both cost the
+//! X11 apps, and nothing else.
 
 mod arrange;
+mod asks;
 mod clipboard;
 mod display;
 mod drag;
@@ -16,6 +18,7 @@ mod manager;
 mod place;
 mod said;
 mod screen;
+mod tray;
 mod typing;
 mod watch;
 
@@ -55,6 +58,8 @@ use arrange::Screens;
 use display::Display;
 use manager::Manager;
 use screen::Outputs;
+use tray::Tray;
+use typing::Texts;
 use watch::Watch;
 
 /// How long Xwayland stays after its last client, in seconds. Many a script starts one small program after the other.
@@ -83,6 +88,8 @@ pub struct X11 {
     /// The displays as X11 has them, which are there before Xwayland is.
     screens: Screens,
     outputs: Outputs,
+    tray: Tray,
+    texts: Texts,
     /// How many calls into the module are under way.
     depth: u32,
     /// It has ended or one of them panicked, so what the module holds is not used any more and goes in a moment.
@@ -116,6 +123,8 @@ impl X11 {
             copied: [None, None],
             screens: Screens::default(),
             outputs: Outputs::default(),
+            tray: Tray::default(),
+            texts: Texts::default(),
             depth: 0,
             lost: false,
             #[cfg(feature = "test-control")]
@@ -319,11 +328,13 @@ impl State {
             // Most apps read the size of text once, as soon as they can connect.
             state.tell_x11_screen();
             state.tell_x11_all_copied();
-            let manager = state.x11.manager().ok_or("it has ended")?;
-            Ok::<_, Box<dyn std::error::Error>>(manager.wm.accept_clients()?)
+            Ok::<_, Box<dyn std::error::Error>>(())
         });
         match started {
-            Some(Ok(())) => self.listen_for_x11(true),
+            Some(Ok(())) => {
+                self.let_x11_clients_in();
+                self.listen_for_x11(true);
+            }
             Some(Err(error)) => {
                 tracing::error!(%error, "Xwayland has no window manager, so it is ended");
                 self.lose_x11();
@@ -376,6 +387,7 @@ impl State {
         }
         let mut manager = self.x11.server.take().and_then(|server| server.manager);
         let was_ready = manager.is_some();
+        let waiting = manager.as_mut().map(|manager| manager.asks.take());
         // A lock that was held at a panic is poisoned, and it is taken once more here.
         let handle = &self.handle;
         let ends = || {
@@ -388,6 +400,7 @@ impl State {
             tracing::debug!("the window manager for X11 panicked once more when it was dropped");
         }
         self.x11.lost = false;
+        waiting.into_iter().flatten().for_each(|then| then(self));
         self.forget_x11_copied();
         for id in self.xdg.x11_windows() {
             self.remove_x11_window(id);

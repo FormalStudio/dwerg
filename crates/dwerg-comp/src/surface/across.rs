@@ -13,13 +13,14 @@ use smithay::{
         allocator::{Buffer as _, Format, Fourcc, dmabuf::Dmabuf, format::has_alpha},
         renderer::{
             ExportMem as _, ImportDma as _, ImportMem as _,
-            gles::{GlesError, GlesRenderer, GlesTexture},
+            gles::{GlesRenderer, GlesTexture},
         },
     },
     reexports::wayland_server::{
         DisplayHandle, Resource as _,
         protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
     },
+    utils::Rectangle,
     wayland::{
         compositor::{Cacheable, SurfaceAttributes, SurfaceData, with_states},
         dmabuf::get_dmabuf,
@@ -27,9 +28,10 @@ use smithay::{
 };
 
 use super::{
+    mapped::can_reach,
     root_of,
     upload::{Cell, Order, Piece, Textures, Worker, damage, finish},
-    ways::{Faults, Take, Ways as Tries},
+    ways::{Failure, Faults, Take, Ways as Tries, readable},
 };
 use crate::State;
 
@@ -240,14 +242,22 @@ pub(super) fn read_back(
     renderers: &mut BTreeMap<DeviceId, GlesRenderer>,
     worker: &Worker,
     take: &Take<'_>,
-) -> Result<Option<GlesTexture>, GlesError> {
-    let (dmabuf, size, pieces) = (take.dmabuf, take.dmabuf.size(), take.different());
+) -> Result<Option<GlesTexture>, Failure> {
+    let (dmabuf, size) = (take.dmabuf, take.dmabuf.size());
     // As large as the picture, for that is how it is read from. Memory that nothing is written into costs nothing.
     let row = size.w as usize * 4;
     let mut pixels = vec![0; row * size.h as usize];
     let Some(gles) = renderers.get_mut(&take.from) else { return Ok(None) };
     worker.reach(take.from, false);
-    let source = gles.import_dmabuf(dmabuf, None)?;
+    if !can_reach(gles, dmabuf) {
+        return Err("no GPU here can reach that memory".into());
+    }
+    let is_sampled = take.faults.is_sampled(gles, take.from, dmabuf);
+    let imported = gles.import_dmabuf(dmabuf, None)?;
+    let source = readable(gles, &imported, is_sampled)?;
+    // What is different is said of the rows as the client has them.
+    let is_turned = imported.is_y_inverted() && !source.is_y_inverted();
+    let pieces = if is_turned { vec![Rectangle::from_size(size)] } else { take.different() };
     for piece in &pieces {
         let mapping = gles.copy_texture(&source, *piece, Fourcc::Abgr8888)?;
         let read = gles.map_texture(&mapping)?;
@@ -267,7 +277,7 @@ pub(super) fn read_back(
         // What a client leaves in the fourth byte of such a buffer is not to be seen through.
         None => {
             let format = if has_alpha(dmabuf.format().code) { Fourcc::Abgr8888 } else { Fourcc::Xbgr8888 };
-            gles.import_memory(&pixels, format, size, dmabuf.y_inverted())?
+            gles.import_memory(&pixels, format, size, source.is_y_inverted())?
         }
     };
     finish(gles)?;

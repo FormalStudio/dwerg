@@ -22,8 +22,10 @@ fn waits(action: Action) -> bool {
 }
 
 /// Rows that neither the shell nor the app hears of here, some because there is one display and no tile. `wm::acts` and
-/// `tiling` test what they do.
+/// `tiling` test what they do, and `portal` what stops a capture.
 const UNHEARD: &[&str] = &[
+    "game-panel", // No game in front. `game_panel` tests the shortcut over a game.
+    "stop-input-capture",
     "move",
     "resize",
     "float",
@@ -100,7 +102,10 @@ fn comes_of(action: Action) -> (String, &'static [&'static str]) {
         Action::InputNext | Action::InputPrevious => of("ActiveLayout {"),
         Action::ChooseLayout => of("WorkspaceLayout {"),
         Action::Lock => of("Locked"),
-        other => panic!("what comes of {}?", other.name()),
+        Action::Zoom | Action::ZoomIn => of("Zoom {"),
+        Action::ZoomOut => ("Zoom {".into(), &["Super+Alt+8"]),
+        other =>
+ panic!("what comes of {}?", other.name()),
     }
 }
 

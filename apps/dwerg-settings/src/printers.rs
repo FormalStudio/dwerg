@@ -246,14 +246,18 @@ impl View {
         let row = if *error == Error::Missing {
             prefs::row("cups-missing".into(), "CUPS is not installed or running.")
         } else {
-            let retry = button("retry-printing", "Refresh").on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                view.printing.error = None;
-                view.print_request(PrintRequest::Read, cx);
-                cx.notify();
-            }));
-            prefs::row("print-error".into(), "Couldn’t Complete Printer Request")
-                .help([error.to_string()])
-                .control(retry)
+            let retry = button("retry-printing", "Try Again").focusable().on_click(cx.listener(
+                |view, _: &ClickEvent, _, cx| {
+                    view.printing.error = None;
+                    view.print_request(PrintRequest::Read, cx);
+                    cx.notify();
+                },
+            ));
+            let row = match error {
+                Error::Refused => prefs::row("print-error".into(), "Printer access denied."),
+                _ => prefs::row("print-error".into(), "Couldn’t Complete Printer Request").help([error.to_string()]),
+            };
+            row.control(retry)
         };
         vec![prefs::group(None).rows([row.build(cx)])]
     }
@@ -275,6 +279,7 @@ impl View {
             return page(groups);
         };
         let add = button("add-printer", "Add Printer…")
+            .focusable()
             .on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.show(Shown::AddPrinter, window, cx)));
         if state.printers.is_empty() && groups.is_empty() {
             return status_page("No Printers Found")
@@ -283,11 +288,20 @@ impl View {
                 .child(add.accent())
                 .into_any_element();
         }
+        if state.printers.is_empty() {
+            let empty = prefs::row("no-printers".into(), "No Printers Found")
+                .help(["Search nearby or add a printer by its address.".to_owned()])
+                .control(add)
+                .build(cx);
+            groups.push(prefs::group(None).rows([empty]));
+            return page(groups);
+        }
         let rows = state.printers.iter().map(|printer| {
             let to = Shown::Printer(printer.name.clone(), printer.label.clone());
             let page = to.clone();
             let open = icon_button(format!("printer-{}", printer.name), Icon::ChevronRight)
                 .tooltip(format!("Open {}", printer.label))
+                .focusable()
                 .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.show(page.clone(), window, cx)));
             let weak = cx.weak_entity();
             prefs::row(format!("printer-{}-row", printer.name), printer.label.clone())
@@ -345,7 +359,8 @@ impl View {
     }
 
     fn add_found(&self, id: String, found: Option<Found>, cx: &Context<Self>) -> Button {
-        button(id, "Add").disabled(found.is_none() || self.printing.busy).on_click(cx.listener(
+        let disabled = found.is_none() || self.printing.busy;
+        button(id, "Add").tab_stop(!disabled).disabled(disabled).on_click(cx.listener(
             move |view, _: &ClickEvent, _, cx| {
                 if let Some(found) = &found {
                     view.print_request(PrintRequest::Add(found.clone()), cx);
@@ -371,9 +386,11 @@ impl View {
             .note(printer.is_default.then_some("Default"));
         if !printer.is_default {
             let id = name.to_owned();
-            info = info.control(button("make-default", "Make Default").disabled(busy).on_click(cx.listener(
-                move |view, _: &ClickEvent, _, cx| view.print_request(PrintRequest::Default(id.clone()), cx),
-            )));
+            info = info.control(button("make-default", "Make Default").tab_stop(!busy).disabled(busy).on_click(
+                cx.listener(move |view, _: &ClickEvent, _, cx| {
+                    view.print_request(PrintRequest::Default(id.clone()), cx)
+                }),
+            ));
         }
         let levels = printer.levels.iter().enumerate().map(|(index, level)| {
             prefs::row(format!("ink-{index}"), level.name.clone()).note(Some(format!("{}%", level.left))).build(cx)
@@ -392,7 +409,7 @@ impl View {
             };
             let mut row = prefs::row(format!("job-{id}"), label).subtitle(state);
             if job.is_own {
-                let cancel = button(format!("cancel-job-{id}"), "Cancel").disabled(busy).on_click(
+                let cancel = button(format!("cancel-job-{id}"), "Cancel").tab_stop(!busy).disabled(busy).on_click(
                     cx.listener(move |view, _: &ClickEvent, _, cx| view.print_request(PrintRequest::Cancel(id), cx)),
                 );
                 row = row.control(cancel);
@@ -404,25 +421,28 @@ impl View {
         }
         groups.push(prefs::group(Some("Print Queue".into())).rows(rows));
         let id = name.to_owned();
-        let test = button("test-page", "Print Test Page").disabled(busy || !printer.accepts).on_click(
+        let disabled = busy || !printer.accepts;
+        let test = button("test-page", "Print Test Page").tab_stop(!disabled).disabled(disabled).on_click(
             cx.listener(move |view, _: &ClickEvent, _, cx| view.print_request(PrintRequest::Test(id.clone()), cx)),
         );
         let (id, label) = (name.to_owned(), printer.label.clone());
         let view = cx.weak_entity();
-        let remove = button("remove-printer", "Remove…").disabled(busy).on_click(move |_: &ClickEvent, window, cx| {
-            let (weak, id) = (view.clone(), id.clone());
-            window.confirm(
-                cx,
-                format!("Remove “{label}”?"),
-                Some("This also cancels all jobs in its queue.".into()),
-                "Remove",
-                move |yes, cx| {
-                    if yes {
-                        let _ = weak.update(cx, |view, cx| view.print_request(PrintRequest::Remove(id), cx));
-                    }
-                },
-            );
-        });
+        let remove = button("remove-printer", "Remove…").tab_stop(!busy).disabled(busy).on_click(
+            move |_: &ClickEvent, window, cx| {
+                let (weak, id) = (view.clone(), id.clone());
+                window.confirm(
+                    cx,
+                    format!("Remove “{label}”?"),
+                    Some("This also cancels all jobs in its queue.".into()),
+                    "Remove",
+                    move |yes, cx| {
+                        if yes {
+                            let _ = weak.update(cx, |view, cx| view.print_request(PrintRequest::Remove(id), cx));
+                        }
+                    },
+                );
+            },
+        );
         let actions = h_flex().justify_center().gap(px(12.)).child(test).child(remove);
         groups.push(prefs::group(None).above(actions.into_any_element()));
         groups

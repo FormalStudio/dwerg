@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, rc::Rc, time::Duration};
 
+use chrono::{DateTime, FixedOffset, Local};
 use dwerg_anim::{Clock, Time, VirtualClock};
 use smithay::{
     reexports::calloop::{
@@ -41,6 +42,8 @@ pub(crate) struct Timers {
     clock: Rc<dyn Clock>,
     /// Set when the clock is virtual, and then no source of the event loop waits.
     by_hand: Option<Rc<VirtualClock>>,
+    /// What the clock on the wall showed at the start.
+    began: DateTime<FixedOffset>,
     waiting: BTreeMap<(Time, TimerId), Action>,
     sources: BTreeMap<TimerId, RegistrationToken>,
     last: u64,
@@ -54,7 +57,8 @@ impl Timers {
             Some(clock) => clock.clone(),
             None => Rc::new(RealClock(smithay::utils::Clock::new())),
         };
-        Self { clock, by_hand, waiting: BTreeMap::new(), sources: BTreeMap::new(), last: 0, handle }
+        let began = Local::now().fixed_offset();
+        Self { clock, by_hand, began, waiting: BTreeMap::new(), sources: BTreeMap::new(), last: 0, handle }
     }
 }
 
@@ -64,6 +68,14 @@ impl State {
     /// The time now.
     pub fn now(&self) -> Time {
         self.timers.clock.now()
+    }
+
+    /// The clock on the wall, in the machine's zone. The user can set it, so nothing waits for a time of it alone.
+    pub fn wall(&self) -> DateTime<FixedOffset> {
+        match self.timers.by_hand {
+            Some(_) => self.timers.began + self.now().since_start(),
+            None => Local::now().fixed_offset(),
+        }
     }
 
     /// Now, in the milliseconds of `wl_surface.frame` and `wl_keyboard`.

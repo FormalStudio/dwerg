@@ -20,7 +20,8 @@ use smithay::{
         egl::fence::EGLFence,
         renderer::{
             Bind, ExportMem as _, Frame as _, ImportDma as _, ImportMem as _, Offscreen as _, Renderer as _,
-            gles::{GlesError, GlesRenderer, GlesTexture},
+            Texture as _,
+            gles::{GlesRenderer, GlesTexture},
             sync::SyncPoint,
         },
     },
@@ -29,6 +30,7 @@ use smithay::{
 
 use super::{
     across,
+    mapped::can_reach,
     upload::{Piece, Worker, finish},
     vulkan::Vulkan,
 };
@@ -116,6 +118,8 @@ pub(crate) struct Faults {
     pub misread: Option<(DeviceId, u32)>,
     /// It draws nothing into a buffer for another GPU.
     pub undrawn: Option<DeviceId>,
+    /// It takes a client's buffer as a texture and as nothing else, as NVIDIA's driver does with its own ones in rows.
+    pub sampled: Option<DeviceId>,
 }
 
 /// A buffer that the thread is to take from one GPU to another, and what is different in it.
@@ -132,7 +136,7 @@ type Renderers = BTreeMap<DeviceId, GlesRenderer>;
 type Pair = (DeviceId, DeviceId);
 /// All that decides whether a way can be gone: the format, the bytes from row to row and the size.
 type Kind = (Format, u32, (i32, i32));
-type Failure = Box<dyn std::error::Error>;
+pub(super) type Failure = Box<dyn std::error::Error>;
 
 /// The rows of the pattern. A wrong pitch is seen in the second one.
 const ROWS: i32 = 32;
@@ -208,7 +212,7 @@ impl Ways {
         renderers: &mut Renderers,
         worker: &Worker,
         take: &Take<'_>,
-    ) -> Result<Option<GlesTexture>, GlesError> {
+    ) -> Result<Option<GlesTexture>, Failure> {
         let (began, pair) = (Instant::now(), (take.from, take.to));
         if !renderers.contains_key(&take.from) || !renderers.contains_key(&take.to) {
             return Ok(None);
@@ -535,6 +539,11 @@ impl Ways {
 }
 
 impl Faults {
+    /// Whether a GPU takes a buffer as a texture and as nothing else.
+    pub(super) fn is_sampled(&self, gles: &GlesRenderer, device: DeviceId, dmabuf: &Dmabuf) -> bool {
+        self.sampled == Some(device) || !gles.egl_context().dmabuf_render_formats().contains(&dmabuf.format())
+    }
+
     /// How many pixels beside its place this GPU sees what is in a buffer.
     fn shift(&self, device: DeviceId, of: &Dmabuf) -> i32 {
         let pitch = of.strides().next().unwrap_or(0);
@@ -598,7 +607,27 @@ fn import(gles: &mut GlesRenderer, device: DeviceId, dmabuf: &Dmabuf, faults: Fa
     if faults.unread == Some(device) {
         return Err("a test has it read nothing".into());
     }
+    if !can_reach(gles, dmabuf) {
+        return Err("it cannot reach that memory".into());
+    }
     Ok(gles.import_dmabuf(dmabuf, None)?)
+}
+
+/// Something with the same picture that its pixels can be read from. A driver can take a buffer as a texture only, and that is
+/// drawn into one of ours first, the right way up.
+pub(super) fn readable(
+    gles: &mut GlesRenderer,
+    source: &GlesTexture,
+    is_sampled: bool,
+) -> Result<GlesTexture, Failure> {
+    // Of `XR30` a driver can tell EGL that it draws into it, and refuse it here.
+    if !is_sampled && gles.bind(&mut source.clone()).is_ok() {
+        return Ok(source.clone());
+    }
+    let size = source.size();
+    let mut copy: GlesTexture = gles.create_buffer(Fourcc::Abgr8888, size)?;
+    let _ = draw(gles, source, (&mut copy, size), size, &[Rectangle::from_size(size)], 0)?;
+    Ok(copy)
 }
 
 /// Draws these pieces of a picture at their place in a target of some size, in place of what was there.
@@ -659,4 +688,26 @@ fn seen_as(memory: &Dmabuf, size: Size<i32, Pixels>, code: Fourcc, pitch: u32) -
     let (handle, offset) = memory.handles().zip(memory.offsets()).next().ok_or("it has no memory")?;
     other.add_plane(handle.as_fd().try_clone_to_owned()?, offset, pitch);
     Ok(other.build().ok_or("it has no memory")?)
+}
+
+#[cfg(test)]
+mod tests {
+    use dwerg_render::Renderer;
+
+    use super::*;
+
+    #[test]
+    fn what_a_driver_takes_as_a_texture_only_is_read_as_it_is() {
+        let mut renderer = Renderer::software().unwrap();
+        let gles = renderer.gles();
+        let size = Size::from((37, 21));
+        let whole = Rectangle::from_size(size);
+        let sent = pattern(size);
+        let source = gles.import_memory(&sent, Fourcc::Abgr8888, size, false).unwrap();
+        for is_sampled in [false, true] {
+            let from = readable(gles, &source, is_sampled).unwrap();
+            let mapping = gles.copy_texture(&from, whole, Fourcc::Abgr8888).unwrap();
+            assert!(gles.map_texture(&mapping).unwrap() == sent, "drawn first: {is_sampled}");
+        }
+    }
 }

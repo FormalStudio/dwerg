@@ -18,6 +18,7 @@ dwerg-render = { path = "crates/dwerg-render" }
 dwerg-protocol = { path = "crates/dwerg-protocol" }
 dwerg-comp = { path = "crates/dwerg-comp" }
 dwerg-bus = { path = "crates/dwerg-bus" }
+dwerg-calls = { path = "crates/dwerg-calls" }
 dwerg-tty = { path = "crates/dwerg-tty" }
 dwerg-ui = { path = "crates/dwerg-ui" }
 dwerg-shell = { path = "crates/dwerg-shell" }
@@ -37,15 +38,15 @@ dwerg-test = { path = "crates/dwerg-test" }
 smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "7238bb4092983cfe3e8969647db06ce8f431936b", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "xwayland"] }
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
-nd = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c", default-features = false }
-nd-adwaita = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
-nd-backend-gpui = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
-nd-gesture = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
-nd-gpui = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
-nd-icons = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
-nd-system = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
-nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
-nd-ui = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
+nd = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6", default-features = false }
+nd-adwaita = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }
+nd-backend-gpui = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }
+nd-gesture = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }
+nd-gpui = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }
+nd-icons = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }
+nd-system = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }
+nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }
+nd-ui = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }
 
 # The one FormalShell pin, for its service crates.
 fs-audio = { git = "https://github.com/FormalStudio/FormalShell", rev = "7fdfc1d4bd8b41e08c216265a27105aece065306", features = ["pipewire"] }
@@ -74,6 +75,8 @@ sha2 = "0.10"
 ash = { version = "=0.38.0", default-features = false, features = ["loaded", "std"] }
 bitflags = "2"
 blocking = "1"
+# Reads calendars, expands what recurs and knows the time zones of both.
+calcard = { version = "0.3.14", default-features = false }
 calloop-wayland-source = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "unstable-locales"] }
 clap = { version = "4", features = ["derive"] }
@@ -109,7 +112,7 @@ quick-xml = "0.41"
 re_mp4 = "0.6"
 # The version that Smithay has.
 reis = "0.7.1"
-rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "pipe", "process", "stdio", "system", "thread", "time"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "pipe", "process", "rand", "stdio", "system", "thread", "time"] }
 resvg = { version = "0.46", default-features = false }
 roxmltree = "0.21"
 # The lists of CachyOS are packed with Zstandard.
@@ -182,6 +185,7 @@ dwerg-tty = [
   "serde", "serde_json", "thiserror", "tracing", "zbus",
 ]
 dwerg-bus = ["dwerg-comp", "async-io", "rustix", "tracing", "zbus"]
+dwerg-calls = ["serde", "zbus"]
 dwerg = ["dwerg-bus", "dwerg-comp", "dwerg-curtain", "dwerg-settings", "dwerg-tty", "clap", "tracing-subscriber"]
 dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
 dwerg-shell = [
@@ -193,10 +197,10 @@ dwerg-shell = [
   "wayland-client", "wayland-protocols", "wayland-protocols-misc", "xkbcommon", "zbus", "zeroize",
 ]
 dwerg-services = [
-  "dwerg-settings", "dwerg-setup",
+  "dwerg-calls", "dwerg-settings", "dwerg-setup",
   "async-channel", "async-io", "blocking", "chrono", "futures-lite", "image", "openh264", "pipewire", "pure-rust-locales", "re_mp4", "rustix",
   "zbus", "tracing", "thiserror", "serde", "serde_json", "sha1_smol", "ureq", "url", "zeroize", "dwerg-store", "ipp",
-  "aes", "base64", "cbc", "getrandom", "hkdf", "num-bigint", "sha2", "shlex", "x11rb",
+  "aes", "base64", "calcard", "cbc", "getrandom", "hkdf", "num-bigint", "roxmltree", "sha2", "shlex", "x11rb",
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]
@@ -210,8 +214,8 @@ dwerg-settings-app = [
   "dwerg-store",
   "dwerg-setup", "dwerg-setup-ui", "chrono",
   "futures-lite",
-  "dwerg-plugin-api",
-  "async-channel", "async-executor", "async-io", "dwerg-services", "dwerg-settings", "dwerg-ui", "fontdb", "image",
+  "dwerg-plugin-api", "dwerg-protocol",
+  "async-channel", "async-executor", "async-io", "async-lock", "dwerg-services", "dwerg-settings", "dwerg-ui", "fontdb", "image",
   "nd", "nd-backend-gpui", "nd-ui", "qrcodegen", "roxmltree", "rustix", "serde", "toml", "tracing", "tracing-subscriber", "wayland-client",
   "wayland-protocols-wlr", "xcursor", "xkbcommon", "zbus", "zeroize",
 ]
@@ -220,18 +224,18 @@ dwerg-store = [
   "thiserror", "tracing", "ureq", "url",
 ]
 dwerg-store-app = ["async-channel", "async-io", "dwerg-store", "dwerg-theme", "image", "zbus", "nd", "nd-adwaita", "nd-backend-gpui", "nd-icons", "tracing", "tracing-subscriber"]
-dwerg-theme = ["image", "jxl-oxide", "material-colors", "serde", "serde_json", "thiserror", "toml"]
+dwerg-theme = ["image", "jxl-oxide", "material-colors", "serde", "serde_json", "tempfile", "thiserror", "toml"]
 dwerg-curtain = ["libc", "rustix", "serde", "serde_json", "tempfile", "tracing", "tracing-subscriber"]
-dwerg-session = ["dwerg-curtain", "dwerg-settings", "dwerg-setup", "dwerg-theme", "zbus", "async-io", "clap", "libc", "serde", "serde_json", "tracing", "tracing-subscriber"]
+dwerg-session = ["dwerg-curtain", "dwerg-settings", "dwerg-setup", "dwerg-theme", "zbus", "async-channel", "async-io", "clap", "futures-lite", "libc", "rustix", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = [
-  "dwerg-protocol", "dwerg-settings", "dwerg-theme", "async-channel", "async-io", "futures-lite", "gbm", "image", "pipewire", "reis",
+  "dwerg-calls", "dwerg-protocol", "dwerg-settings", "dwerg-theme", "async-channel", "async-io", "futures-lite", "gbm", "image", "pipewire", "reis",
   "rustix", "serde", "serde_json", "tracing", "tracing-subscriber", "wayland-client", "wayland-protocols", "xkbcommon", "zbus",
 ]
 dwerg-plugin-api = ["rustix", "serde", "toml"]
 dwerg-plugin-host = ["landlock", "libc", "rquickjs", "seccompiler"]
 dwerg-wlcs = ["dwerg-comp", "dwerg-layout", "dwerg-settings", "smithay", "tracing-subscriber", "wayland-sys", "wlcs"]
 dwerg-test = [
-  "dwerg-comp", "dwerg-curtain", "dwerg-render", "dwerg-protocol", "drm", "png", "rustix", "serde", "serde_json", "tempfile", "toml",
+  "dwerg-bus", "dwerg-comp", "dwerg-curtain", "dwerg-render", "dwerg-protocol", "drm", "png", "rustix", "serde", "serde_json", "tempfile", "toml",
   "tracing-subscriber", "wayland-client", "wayland-protocols", "wayland-protocols-misc", "wayland-protocols-wlr",
 ]
 
@@ -244,8 +248,8 @@ drm-ffi = { path = "vendor/drm-ffi" }
 wayland-backend = { git = "https://github.com/FormalSnake/wayland-rs", rev = "a7bbd7227fbba6ff75e2867eb1d9dd9d10e04a31" }
 wayland-sys = { git = "https://github.com/FormalSnake/wayland-rs", rev = "a7bbd7227fbba6ff75e2867eb1d9dd9d10e04a31" }
 # GPUI with NativeDesktop's patches, among them the one that lets the shell give a window its role.
-gpui-pre = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
-gpui-pre-apple = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
-gpui-pre-linux = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
-gpui-pre-wgpu = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
-gpui-pre-windows = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "c284ef44988b194d8954d62be9fffbfcf8c1272c" }
+gpui-pre = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }
+gpui-pre-apple = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }
+gpui-pre-linux = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }
+gpui-pre-wgpu = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }
+gpui-pre-windows = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }

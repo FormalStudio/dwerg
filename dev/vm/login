@@ -359,6 +359,8 @@ def two_users_go_back_and_forth(m):
         bus = f"/run/user/{m.guest.root(f'id -u {user}').strip()}"
         m.guest.root(f"runuser -u {user} -- env XDG_RUNTIME_DIR={bus} DBUS_SESSION_BUS_ADDRESS=unix:path={bus}/bus {ask}")
         now = comes("dwerg-greeter", "greeter")
+        # What is typed before that is lost.
+        m.is_drawn("the login screen beside the session")
         for one in json.loads(m.guest.root("loginctl list-sessions --json=short")):
             if one["user"] == user and one["class"] == "user":
                 hint = m.guest.root(f"loginctl show-session {one['session']} --value -p LockedHint").strip()
@@ -399,6 +401,36 @@ def two_users_go_back_and_forth(m):
         m.enter()
         m.until("it opens", "[ $(loginctl show-session $(loginctl show-seat seat0 --value -p ActiveSession) --value -p LockedHint) = no ]")
         assert len(m.sessions()) == 1, m.sessions()
+
+        # The second session ends while the first is in use. greetd has its login screen be seen, unless it is ours.
+        m.guest.root("loginctl terminate-user mia")
+        end = time.time() + 8
+        while time.time() < end:
+            now = seen()
+            assert m.stock or (now.get("Name"), now["LockedHint"]) == ("lab", "no"), now
+            time.sleep(0.1)
+        assert now["Name"] == "lab", now
+        m.picture("undisturbed")
+        if m.stock:
+            assert now["LockedHint"] == "yes", now
+            m.write(lab.PASSWORD)
+            m.enter()
+            m.until("it opens", "[ $(loginctl show-session $(loginctl show-seat seat0 --value -p ActiveSession) --value -p LockedHint) = no ]")
+        beside = switches("lab")
+        m.write("m")
+        m.enter()
+        m.rest()
+        m.write(lab.PASSWORD)
+        m.enter()
+        mia = comes("mia", "user")
+        assert mia["VTNr"] == beside["VTNr"], (mia, beside)
+        switches("mia")
+        m.write("l")
+        m.enter()
+        comes("lab", "user")
+        m.write(lab.PASSWORD)
+        m.enter()
+        m.until("it opens", "[ $(loginctl show-session $(loginctl show-seat seat0 --value -p ActiveSession) --value -p LockedHint) = no ]")
 
         # The first login screen is there after a logout, and knows who else is.
         session.a_logout(m)

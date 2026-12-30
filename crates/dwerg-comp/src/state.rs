@@ -243,6 +243,7 @@ impl State {
         self.look_changed();
         self.blur_changed();
         self.look_at_idle();
+        self.needs_changed();
         self.show_backdrops();
         self.rules_changed();
         if before.session != self.settings.session {
@@ -420,9 +421,9 @@ impl Compositor {
             strips: Strips::default(),
             private: crate::private::Private::new(&handle)?,
             protocols: Protocols::new(&dh, &access, &settings),
+            restore: Restore::new(&dh, &access),
             access,
             ready: Ready::of_this_unit(),
-            restore: Restore::new(&dh),
             a11y: crate::a11y::A11y::default(),
             backend,
             signal: event_loop.get_signal(),
@@ -517,6 +518,7 @@ impl State {
         self.tell_names();
         self.tell_lists();
         self.tell_apps();
+        self.tell_needs();
         self.tell_x11_screen();
         self.tell_x11_runs();
         self.outputs.are_told();

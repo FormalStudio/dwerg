@@ -812,3 +812,48 @@ fn the_name_and_entry_fit_above_the_keyboard_on_a_short_display() {
         });
     });
 }
+
+#[test]
+fn releasing_a_switch_key_after_failure_does_not_ask_again() {
+    for code in [57, ENTER] {
+        with_switch(2, "dark", false, &["800x720"], |desk, logind, wake| {
+            wake();
+            switch_prompt(desk);
+            tap(desk, 15);
+            logind.change("2", |one| one.class = "user");
+            key(desk, code, true);
+            let failed = switch_prompt(desk);
+            assert!(!is_black(&failed.part((0, 232, 540, 15))));
+            logind.change("2", |one| one.class = "greeter");
+            key(desk, code, false);
+            assert_eq!(failed, switch_prompt(desk));
+            assert!(logind.take().is_empty());
+        });
+    }
+}
+
+#[test]
+fn a_switch_failure_leaves_the_notes_above_the_short_keyboard() {
+    with_switch(2, "dark", true, &["640x420"], |desk, logind, wake| {
+        wake();
+        desk.until("the switch is visible", |_| !is_black(&desk.capture(1).part((250, 234, 140, 44))));
+        crate::a11y::tap(desk, 320., 200.);
+        desk.until("the keyboard opens", |_| !is_black(&desk.capture(1).part((0, 350, 640, 70))));
+        tap(desk, 58);
+        tap(desk, 15);
+        logind.change("2", |one| one.class = "user");
+        tap(desk, 57);
+        desk.until("the failure is visible", |_| !is_black(&desk.capture(1).part((180, 115, 280, 14))));
+        let mut frame = desk.capture(1);
+        desk.until("the notes have settled", |_| {
+            std::thread::sleep(ms(250));
+            let next = desk.capture(1);
+            let same = frame == next;
+            frame = next;
+            same
+        });
+        assert!(is_black(&frame.part((100, 206, 440, 10))));
+        let path = format!("artifacts/golden/shell/{}/lock-switch-short.png", std::env::consts::ARCH);
+        dwerg_test::golden::write(&dwerg_test::root().join(path), &frame).unwrap();
+    });
+}

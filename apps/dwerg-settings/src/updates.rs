@@ -1,4 +1,6 @@
 //! Software belongs to the store, firmware to fwupd. An installation belongs to the app across windows.
+use std::collections::HashMap;
+
 use async_channel::{Receiver, Sender};
 use dwerg_services::{
     machine::off::Off,
@@ -17,7 +19,7 @@ pub enum UpdateStatus {
     Installing(String, Option<f32>),
     Failed(String),
     Restarting,
-    RestartFailed(String),
+    RestartFailed,
 }
 
 #[derive(Default)]
@@ -137,7 +139,7 @@ impl Model {
             let _ = model.update(cx, |model, cx| {
                 model.software.status = match answer {
                     Ok(()) => UpdateStatus::Idle,
-                    Err(error) => UpdateStatus::RestartFailed(format!("Couldn’t restart: {error}")),
+                    Err(_) => UpdateStatus::RestartFailed,
                 };
                 cx.notify();
             });
@@ -220,7 +222,7 @@ async fn install(
                     return Err("Review the package build scripts in Store before updating.".into());
                 }
                 Event::Ended(result) => {
-                    result.map_err(|error| format!("Couldn’t update {item}: {error}"))?;
+                    result.map_err(|error| format!("Couldn’t update {item}. {}", software_error(&error)))?;
                     break;
                 }
             }
@@ -240,15 +242,53 @@ async fn install(
                 tell(phase, &update.name, step.done);
             })
             .await;
-        *restart |= result.map_err(|error| format!("Couldn’t update {}: {error}", update.name))?;
+        *restart |= result.map_err(|error| format!("Couldn’t update {}: {}.", update.name, firmware_error(error)))?;
     }
     Ok(())
+}
+
+fn software_error(error: &dwerg_store::Error) -> &'static str {
+    use dwerg_store::Error;
+    match error {
+        Error::Offline(_) => "There’s no connection to the update server.",
+        Error::Denied => "Permission was denied.",
+        Error::NoSpace => "There’s not enough disk space.",
+        Error::Busy => "Another app is changing system software.",
+        Error::Stale => "Check for new updates first.",
+        Error::Cancelled => "The update was cancelled.",
+        Error::OldFormalSpec => "Update FormalSpec first.",
+        Error::Spec(_) => "FormalSpec didn’t approve this change.",
+        Error::Unapproved(_) => "Review the build scripts in Store first.",
+        Error::Missing(_) => "The required software isn’t installed.",
+        Error::NotFound(_) => "The package is no longer available.",
+        Error::Conflict(_) => "The update conflicts with another package.",
+        Error::TimedOut(_) => "The service didn’t respond in time.",
+        Error::Unsupported(_) => "This update isn’t supported on this device.",
+        Error::Build { .. } => "The package didn’t build.",
+        Error::Failed { program, .. } if program == "fspec" => "FormalSpec couldn’t verify the change.",
+        Error::Failed { program, .. } if program == "fwupd" => "The firmware service couldn’t check for updates.",
+        Error::Partly { error, .. } => software_error(error),
+        _ => "The update service couldn’t complete the request.",
+    }
+}
+
+fn firmware_error(error: dwerg_services::updates::Error) -> &'static str {
+    use dwerg_services::updates::Error;
+    match error {
+        Error::Power => "connect the power supply first",
+        Error::Refused => "permission denied",
+        Error::Missing => "firmware updates aren’t set up on this device",
+        Error::Invalid => "the firmware file didn’t pass verification",
+        Error::Offline(_) => "the firmware couldn’t be downloaded",
+        Error::Storage(_) => "the firmware couldn’t be saved",
+        Error::Failed(_) => "try again later",
+    }
 }
 
 fn versions(from: &str, to: &str) -> String {
     match (from, to) {
         ("", "") => "Update available".into(),
-        ("", to) => format!("Version {to}"),
+        (from, to) if from.is_empty() || from == to => format!("Version {to}"),
         (from, "") => format!("Installed version {from}"),
         _ => format!("{from} → {to}"),
     }
@@ -267,6 +307,7 @@ pub(crate) fn group(
     heading: &'static str,
     model: &Entity<Model>,
     schedule: AnyElement,
+    expanded: bool,
     narrow: bool,
     cx: &Context<View>,
 ) -> Option<prefs::Group> {
@@ -274,43 +315,72 @@ pub(crate) fn group(
     let software = &state.software;
     let found = software.found.as_ref().filter(|found| available(found))?;
     // The store counts a system transaction once. Here each package has its own row and version.
-    let count = found.software.as_ref().map_or(0, Vec::len).saturating_sub(found.refused.len())
-        + found.firmware.as_ref().map_or(0, Vec::len);
+    let offers = found.software.as_deref().unwrap_or_default();
+    let reasons: HashMap<_, _> = found.refused.iter().map(|(id, error)| (id, software_error(error))).collect();
+    let firmware = found.firmware.as_deref().unwrap_or_default();
+    let refused = offers.iter().filter(|update| reasons.contains_key(&update.offer)).count();
+    let count = offers.len() - refused + firmware.len();
     let busy = software.busy();
-    let checking = matches!(software.status, UpdateStatus::Checking);
     let failed = !found.failed.is_empty() || found.offline;
+    let blocked = if refused == 1 {
+        "1 update can’t be installed".to_owned()
+    } else {
+        format!("{refused} updates can’t be installed")
+    };
+    let mut issues = Vec::new();
+    if refused > 0 {
+        if count > 0 || found.restart || matches!(software.status, UpdateStatus::Failed(_)) {
+            issues.push(blocked.clone());
+        }
+        if let Some(reason) = reasons.values().next()
+            && reasons.values().all(|other| other == reason)
+        {
+            issues.push((*reason).to_owned());
+        }
+    }
+    let sources = found.failed.iter().map(|(name, error)| {
+        let source = if name == "fwupd" { "Firmware" } else { name };
+        format!("Couldn’t check {source}. {}", software_error(error))
+    });
+    issues.extend(sources);
+    if found.offline && found.failed.is_empty() && (count > 0 || refused > 0 || found.restart) {
+        issues.push("No network connection.".to_owned());
+    }
+    let last = found
+        .checked
+        .map(|at| format!("Last checked {}", local(at, "%b %d, %Y at %H:%M")))
+        .unwrap_or_else(|| "Not checked yet".into());
     let title = match count {
-        _ if checking => "Checking for updates…".to_owned(),
-        _ if failed => "Couldn’t check for updates".into(),
-        0 if !found.refused.is_empty() => "Some updates are unavailable".into(),
-        0 if found.restart => "Updates installed".into(),
+        _ if matches!(software.status, UpdateStatus::Checking) => "Checking for updates…".to_owned(),
+        0 if refused > 0 => blocked,
+        0 if found.offline => "No network connection".into(),
+        0 if failed => "Couldn’t check for updates".into(),
         0 if found.checked.is_none() => "Ready to check for updates".into(),
         0 => "Software is up to date".into(),
         1 => "1 update available".into(),
         n => format!("{n} updates available"),
     };
-    let detail = found
-        .checked
-        .map(|at| format!("Last checked {}", local(at, "%b %d, %Y at %H:%M")))
-        .unwrap_or_else(|| "Not checked yet".into());
-    let mut row = prefs::row("updates-status".into(), title).help([detail]);
-    if !checking && failed {
-        row = row.help(found.failed.iter().map(|(who, why)| format!("{who}: {why}")));
-        if found.failed.is_empty() {
-            row = row.help(["No network connection.".into()]);
-        }
-    }
     let check = model.clone();
     let label = if failed { "Try Again" } else { "Check for Updates" };
     let check = button("check-updates", label)
         .tab_stop(!busy)
         .disabled(busy)
         .on_click(move |_: &ClickEvent, _, cx| check.update(cx, Model::check));
-    let mut rows = vec![action(row, check, narrow, cx)];
-    if found.restart {
+    let mut rows = Vec::new();
+    if let UpdateStatus::Installing(label, done) = &software.status {
+        let reduced = cx.reduce_motion() || state.now("motion.reduced").and_then(toml::Value::as_bool) == Some(true);
+        let mut row = prefs::row("update-activity".into(), label.clone()).help([last.clone()]);
+        if done.is_some() || !reduced {
+            row = row.below(progress(*done).id("update-progress").label(label.clone()).w_full().into_any_element());
+        }
+        if let Some(done) = done {
+            row = row.control(text(format!("{:.0}%", done * 100.)).tabular_nums());
+        }
+        rows.push(row.build(cx));
+    } else if found.restart && !matches!(software.status, UpdateStatus::Checking) {
         let restart = model.clone();
-        let (title, label) = match &software.status {
-            UpdateStatus::RestartFailed(message) => (message.as_str(), "Try Again"),
+        let (title, label) = match software.status {
+            UpdateStatus::RestartFailed => ("Couldn’t restart this device", "Try Again"),
             UpdateStatus::Restarting => ("Restarting…", "Restart to Finish"),
             _ => ("Restart required", "Restart to Finish"),
         };
@@ -330,36 +400,55 @@ pub(crate) fn group(
                 );
             },
         );
-        rows.push(action(prefs::row("restart-row".into(), title.to_owned()), button, narrow, cx));
+        let row = prefs::row("restart-row".into(), title).help([last.clone()]);
+        rows.push(action(row, button, narrow, cx));
     }
-    if let UpdateStatus::Installing(label, done) = &software.status {
-        let reduced = cx.reduce_motion() || state.now("motion.reduced").and_then(toml::Value::as_bool) == Some(true);
-        let mut row = prefs::row("update-activity".into(), label.clone());
-        if done.is_some() || !reduced {
-            row = row.below(progress(*done).id("update-progress").label(label.clone()).w_full().into_any_element());
-        }
-        if let Some(done) = done {
-            row = row.control(text(format!("{:.0}%", done * 100.)).tabular_nums());
-        }
-        rows.push(row.build(cx));
-    } else if count > 0 || matches!(software.status, UpdateStatus::Failed(_)) {
-        let (title, label) = if let UpdateStatus::Failed(message) = &software.status {
-            (message.as_str(), "Try Again")
-        } else if found.firmware.as_ref().is_some_and(|items| !items.is_empty()) {
-            ("Keep this device plugged in during firmware updates.", "Update All")
-        } else {
-            ("Install available updates", "Update All")
+    if !busy && (count > 0 || matches!(software.status, UpdateStatus::Failed(_))) {
+        let (message, label) = match &software.status {
+            UpdateStatus::Failed(message) => (message.as_str(), "Try Again"),
+            _ => (title.as_str(), "Update All"),
         };
         let install = model.clone();
-        let update = button("update-all", label).accent().tab_stop(!busy).disabled(busy).on_click(
-            move |_: &ClickEvent, _, cx| {
-                install.update(cx, Model::install);
-            },
-        );
-        rows.push(action(prefs::row("install-row".into(), title.to_owned()), update, narrow, cx));
+        let update = button("update-all", label).accent().focusable().on_click(move |_: &ClickEvent, _, cx| {
+            install.update(cx, Model::install);
+        });
+        let mut row = prefs::row("install-row".into(), message.to_owned());
+        if rows.is_empty() {
+            row = row.help([last.clone()]);
+        }
+        if matches!(software.status, UpdateStatus::Failed(_)) && count > 0 {
+            row = row.help([title.clone()]);
+        } else if !firmware.is_empty() {
+            row = row.help(["Keep this device plugged in during firmware updates.".into()]);
+        }
+        rows.push(action(row.help(std::mem::take(&mut issues)), update, narrow, cx));
     }
-    rows.push(schedule);
-    for fw in found.firmware.iter().flatten() {
+    if rows.is_empty() {
+        let row = prefs::row("updates-status".into(), title).help(issues).help([last]);
+        rows.push(action(row, check, narrow, cx));
+    } else if !busy && (expanded || !issues.is_empty()) {
+        let row = prefs::row("updates-status".into(), "Check for new updates").help(issues);
+        rows.push(action(row, check, narrow, cx));
+    }
+    let group = prefs::group(Some(heading.into())).rows(rows).rows([schedule]);
+    if offers.is_empty() && firmware.is_empty() && !found.restart && !matches!(software.status, UpdateStatus::Failed(_))
+    {
+        return Some(group);
+    }
+    let (icon, name) =
+        if expanded { (Icon::ChevronDown, "Hide Update Details") } else { (Icon::ChevronRight, "Show Update Details") };
+    let details = icon_button("update-details", icon).tooltip(name).focusable().on_click(cx.listener(
+        |view, _: &ClickEvent, _, cx| {
+            view.update_details = !view.update_details;
+            cx.notify();
+        },
+    ));
+    let group = group.beside(Some(details.into_any_element()));
+    if !expanded {
+        return Some(group);
+    }
+    let mut rows = Vec::new();
+    for fw in firmware {
         let open = {
             let view = cx.weak_entity();
             let device = fw.device.clone();
@@ -381,9 +470,8 @@ pub(crate) fn group(
                 .build(cx),
         );
     }
-    for (index, update) in found.software.iter().flatten().enumerate() {
+    for (index, update) in offers.iter().enumerate() {
         let version = versions(update.from.as_deref().unwrap_or_default(), update.to.as_deref().unwrap_or_default());
-        let refusal = found.refused.iter().find(|(offer, _)| offer == &update.offer).map(|(_, why)| why.to_string());
         let kind = if update.together { "System" } else { "App" };
         rows.push(
             prefs::row(format!("software-{index}"), update.name.clone())
@@ -392,11 +480,11 @@ pub(crate) fn group(
                     Icon::Settings,
                 ))
                 .help([format!("{kind} · {version}")])
-                .help(refusal)
+                .help(reasons.get(&update.offer).map(|reason| format!("Can’t install this update. {reason}")))
                 .build(cx),
         );
     }
-    Some(prefs::group(Some(heading.into())).rows(rows))
+    Some(group.rows(rows))
 }
 
 fn paragraphs(markup: &str) -> Vec<String> {

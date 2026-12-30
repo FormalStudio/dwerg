@@ -101,9 +101,10 @@ pub struct Ends {
     left: u64,
     ticks: Task<()>,
     /// Looks for who would lose something, and whether the session ends when that is nobody.
-    looks: Task<()>,
+    looks: Option<Task<()>>,
     goes: bool,
     from_app: bool,
+    declined: Option<(Instant, Duration)>,
 }
 
 /// Makes the dialog, closed.
@@ -132,9 +133,10 @@ pub(crate) fn open(
             over: None,
             left: 0,
             ticks: Task::ready(()),
-            looks: Task::ready(()),
+            looks: None,
             goes: false,
             from_app: false,
+            declined: None,
         }
     });
     let options =
@@ -174,6 +176,16 @@ fn until_the_next(left: Duration) -> Duration {
     left.saturating_sub(Duration::from_secs(said.saturating_sub(if said > 10 { 10 } else { 1 })))
 }
 
+fn pause_after_cancel(previous: Option<(Instant, Duration)>, now: Instant) -> (Instant, Duration) {
+    let delay = match previous {
+        Some((until, delay)) if now.saturating_duration_since(until) < Duration::from_secs(300) => {
+            (delay * 2).min(Duration::from_secs(120))
+        }
+        _ => Duration::from_secs(15),
+    };
+    (now + delay, delay)
+}
+
 impl Ends {
     fn hear(&mut self, event: SurfaceEvent, cx: &mut Context<Self>) {
         match event {
@@ -185,7 +197,7 @@ impl Ends {
             // Whatever closed it, that was no yes.
             SurfaceEvent::Closed(_) => {
                 if !self.is_closing && !self.is_opening {
-                    self.machine.read(cx).stays(cx);
+                    self.decline(cx);
                 }
                 self.is_open = false;
                 self.count(cx);
@@ -229,7 +241,13 @@ impl Ends {
 
     /// Anybody on the bus can ask, so only an explicit confirmation can end the session.
     pub(crate) fn ask_from_app(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.desktop.read(cx).locked || self.is_open || self.is_opening || self.waits.is_some() {
+        if self.desktop.read(cx).locked
+            || self.looks.is_some()
+            || self.is_open
+            || self.is_opening
+            || self.waits.is_some()
+            || self.declined.is_some_and(|(until, _)| Instant::now() < until)
+        {
             return false;
         }
         self.from_app = true;
@@ -242,9 +260,10 @@ impl Ends {
     fn look(&mut self, end: End, goes: bool, cx: &mut Context<Self>) {
         self.goes = goes;
         let blockers = self.machine.read(cx).blockers(end, cx);
-        self.looks = cx.spawn(async move |ends, cx| {
+        self.looks = Some(cx.spawn(async move |ends, cx| {
             let blockers = blockers.await;
             let looked = |ends: &mut Self, cx: &mut Context<Self>| {
+                ends.looks = None;
                 let seen = ends.shows.as_ref().filter(|_| goes).map(|shows| &shows.blockers);
                 if seen.is_some_and(|seen| blockers.iter().all(|blocker| seen.contains(blocker))) {
                     ends.waits = None;
@@ -255,7 +274,7 @@ impl Ends {
                 }
             };
             ends.update(cx, looked).ok();
-        });
+        }));
     }
 
     fn show(&mut self, end: End, blockers: Vec<Blocker>, cx: &mut Context<Self>) {
@@ -305,11 +324,18 @@ impl Ends {
     fn close(&mut self, cx: &App) {
         self.waits = None;
         self.go_away();
+        self.decline(cx);
+    }
+
+    fn decline(&mut self, cx: &App) {
+        if self.from_app {
+            self.declined = Some(pause_after_cancel(self.declined, Instant::now()));
+        }
         self.machine.read(cx).stays(cx);
     }
 
     fn go_away(&mut self) {
-        (self.looks, self.ticks) = (Task::ready(()), Task::ready(()));
+        (self.looks, self.ticks) = (None, Task::ready(()));
         (self.is_opening, self.is_closing) = (false, true);
         self.surface.iter().for_each(Surface::close);
     }
@@ -319,7 +345,7 @@ impl Ends {
     fn count(&mut self, cx: &mut Context<Self>) {
         let can_say_no = self.is_open && self.is_seen;
         if self.goes && !can_say_no {
-            (self.looks, self.goes) = (Task::ready(()), false);
+            (self.looks, self.goes) = (None, false);
         }
         let runs = !self.from_app && can_say_no && self.shows.as_ref().is_some_and(|shows| shows.blockers.is_empty());
         let stays = KEPT.get().copied().unwrap_or(Some(STAYS));
@@ -477,6 +503,20 @@ impl Render for Ends {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_cancellations_delay_app_requests_until_they_stop() {
+        let start = Instant::now();
+        let mut pause = pause_after_cancel(None, start);
+        assert_eq!(pause.0, start + Duration::from_secs(15));
+        for seconds in [30, 60, 120, 120] {
+            let at = pause.0;
+            pause = pause_after_cancel(Some(pause), at);
+            assert_eq!(pause.0, at + Duration::from_secs(seconds));
+        }
+        let later = pause.0 + Duration::from_secs(300);
+        assert_eq!(pause_after_cancel(Some(pause), later), pause_after_cancel(None, later));
+    }
 
     #[test]
     fn the_time_is_told_in_tens_until_the_last_ten_seconds() {

@@ -1,5 +1,9 @@
 //! The page of Bluetooth: its switch, the devices that are paired, and those near that are not.
 
+mod details;
+use crate::network::ask_before_disconnect;
+pub(crate) use details::{Panel, auto_connect};
+
 use std::{
     rc::Rc,
     time::{Duration, Instant},
@@ -15,8 +19,9 @@ use nd::{components::spinner, prelude::*};
 use crate::{Model, machine::Machine, network::toggled, prefs};
 
 /// What the user says while a device is paired.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wish {
+    Open(String),
     /// It is the right number, or the device may.
     Yes,
     /// The code is the one that is typed.
@@ -87,7 +92,7 @@ pub fn groups(code: &Entity<TextFieldState>, does: &Does, model: &Entity<Model>,
     if !bluetooth.is_on {
         return vec![first];
     }
-    let mut rows: Vec<_> = bluetooth.devices.iter().map(|one| device(one, machine, model, cx)).collect();
+    let mut rows: Vec<_> = bluetooth.devices.iter().map(|one| device(one, machine, model, does, cx)).collect();
     if rows.is_empty() {
         rows.push(prefs::row("no-devices-row".into(), "No Paired Devices").build(cx));
     }
@@ -106,7 +111,7 @@ pub fn groups(code: &Entity<TextFieldState>, does: &Does, model: &Entity<Model>,
     if others.is_empty() && machine.refused(|ask| matches!(ask, Ask::Discover(true))).is_some() {
         let row = prefs::row("looks-row".into(), "Devices couldn’t be looked for.");
         let model = model.clone();
-        let again = button("looks-again", "Try Again").on_click(move |_: &ClickEvent, _, cx| {
+        let again = button("looks-again", "Try Again").focusable().on_click(move |_: &ClickEvent, _, cx| {
             model.update(cx, |model, cx| model.ask(Ask::Discover(true), cx));
         });
         others.push(row.control(again).build(cx));
@@ -140,17 +145,18 @@ fn near_by(
             _ => Some("It couldn’t be paired. Check that it is on and in reach.".to_owned()),
         });
         let (model, to) = (model.clone(), device.clone());
-        let act = button(id, "Pair")
-            .tooltip(format!("Pair: {}", device.label()))
-            // There is one pairing at a time.
-            .disabled(pairing.is_some() || machine.is_asked(|ask| matches!(ask, Ask::Pair(_))))
-            .on_click(move |_: &ClickEvent, _, cx| model.update(cx, |model, cx| model.ask(Ask::Pair(to.clone()), cx)));
+        // There is one pairing at a time.
+        let busy = pairing.is_some() || machine.is_asked(|ask| matches!(ask, Ask::Pair(_)));
+        let act =
+            button(id, "Pair").tooltip(format!("Pair: {}", device.label())).tab_stop(!busy).disabled(busy).on_click(
+                move |_: &ClickEvent, _, cx| model.update(cx, |model, cx| model.ask(Ask::Pair(to.clone()), cx)),
+            );
         return row.help(help).control(act).build(cx);
     }
     let says = |wish: Wish, name: &'static str| {
         let does = does.clone();
         let button = button(format!("{id}-{wish:?}").to_lowercase(), name);
-        button.on_click(move |_: &ClickEvent, window, cx| does(wish, window, cx))
+        button.focusable().on_click(move |_: &ClickEvent, window, cx| does(wish.clone(), window, cx))
     };
     let cancel = says(Wish::No, "Cancel");
     let (said, control) = match wants.unwrap_or(&Wants::Nothing) {
@@ -184,7 +190,7 @@ fn near_by(
                     submit(Wish::Send, window, cx);
                 }
             });
-            let send = says(Wish::Send, "Pair").variant(ButtonVariant::Accent).disabled(!is_right);
+            let send = says(Wish::Send, "Pair").variant(ButtonVariant::Accent).tab_stop(is_right).disabled(!is_right);
             let field = div().flex_1().min_w(px(140.)).child(field);
             (said.to_owned(), h_flex().child(field).child(cancel).child(send))
         }
@@ -193,7 +199,29 @@ fn near_by(
     row.help([said]).below(control.into_any_element()).build(cx)
 }
 
-fn device(device: &Device, machine: &Machine, model: &Entity<Model>, cx: &App) -> AnyElement {
+fn confirm(device: &Device, model: &Entity<Model>, window: &mut Window, cx: &mut App) {
+    let (model, device) = (model.clone(), device.clone());
+    window.confirm(
+        cx,
+        format!("Forget “{}”?", device.label()),
+        Some(
+            if device.connected {
+                "This disconnects the device. You’ll need to pair it again to use it."
+            } else {
+                "You’ll need to pair this device again to use it."
+            }
+            .into(),
+        ),
+        "Forget",
+        move |yes, cx| {
+            if yes {
+                model.update(cx, |model, cx| model.ask(Ask::Remove(device), cx));
+            }
+        },
+    );
+}
+
+fn device(device: &Device, machine: &Machine, model: &Entity<Model>, does: &Does, cx: &App) -> AnyElement {
     let id = format!("device-{}", device.path);
     let is_it = |ask: &Ask| matches!(ask, Ask::Device(of, _) if of.path == device.path);
     let battery = device.battery.filter(|_| device.connected);
@@ -213,6 +241,14 @@ fn device(device: &Device, machine: &Machine, model: &Entity<Model>, cx: &App) -
     let row = prefs::row(format!("{id}-row"), device.label().to_owned())
         .icon(Icon::symbolic(symbol(&device.icon), Icon::Circle))
         .help(help);
+    let (open, path) = (does.clone(), device.path.clone());
+    let row = row.on_press(move |w, cx| open(Wish::Open(path.clone()), w, cx));
+    let (open, path) = (does.clone(), device.path.clone());
+    let details =
+        icon_button(format!("device-details-{path}"), Icon::symbolic("emblem-system-symbolic", Icon::Settings))
+            .tooltip(format!("Details for {}", device.label()))
+            .focusable()
+            .on_click(move |_: &ClickEvent, w, cx| open(Wish::Open(path.clone()), w, cx));
     let on_its_way = match device.state {
         DeviceState::Disconnecting => Some("Disconnecting…"),
         DeviceState::Connecting => Some("Connecting…"),
@@ -221,29 +257,35 @@ fn device(device: &Device, machine: &Machine, model: &Entity<Model>, cx: &App) -
     };
     if let Some(said) = on_its_way {
         let wheel = spinner().id(format!("{id}-busy")).circular().label(said);
-        return row.note(Some(said)).control(div().size(px(16.)).child(wheel)).build(cx);
+        return row
+            .note(Some(said))
+            .control(h_flex().gap(px(8.)).items_center().child(div().size(px(16.)).child(wheel)).child(details))
+            .build(cx);
     }
-    let label = if device.connected { "Disconnect" } else { "Connect" };
-    let title = format!("Remove “{}”?", device.label());
     let (of, gone) = (model.clone(), device.clone());
+    let disabled = machine.is_asked(is_removed);
     let remove = icon_button(format!("remove-{}", device.path), Icon::Trash)
         .tooltip(format!("Remove {}", device.label()))
-        .disabled(machine.is_asked(is_removed))
+        .tab_stop(!disabled)
+        .disabled(disabled)
         .on_click(move |_: &ClickEvent, window, cx| {
-            let (of, gone) = (of.clone(), gone.clone());
-            let body = "To use it with this computer again, pair it again.";
-            window.confirm(cx, title.clone(), Some(body.into()), "Remove", move |yes, cx| {
-                if yes {
-                    of.update(cx, |model, cx| model.ask(Ask::Remove(gone), cx));
-                }
-            });
+            confirm(&gone, &of, window, cx);
         });
+    let act = connection_button(id, device, model, disabled);
+    row.control(h_flex().gap(px(8.)).items_center().child(act).child(details).child(remove)).build(cx)
+}
+
+fn connection_button(id: String, device: &Device, model: &Entity<Model>, disabled: bool) -> AnyElement {
     let (model, to, on) = (model.clone(), device.clone(), !device.connected);
-    let act =
-        button(id, label).tooltip(format!("{label}: {}", device.label())).on_click(move |_: &ClickEvent, _, cx| {
-            model.update(cx, |model, cx| model.ask(Ask::Device(to.clone(), on), cx));
-        });
-    row.control(h_flex().gap(px(8.)).items_center().child(act).child(remove)).build(cx)
+    let label = if on { "Connect" } else { "Disconnect" };
+    button(id, label)
+        .tooltip(format!("{label}: {}", device.label()))
+        .focusable()
+        .disabled(disabled)
+        .on_click(move |_: &ClickEvent, window, cx| {
+            ask_before_disconnect(Ask::Device(to.clone(), on), &model, window, cx);
+        })
+        .into_any_element()
 }
 
 /// The icon theme's name for what BlueZ says a device is. A name of its own is nothing that every theme has.

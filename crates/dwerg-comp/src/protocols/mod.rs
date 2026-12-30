@@ -3,10 +3,13 @@
 
 mod activation;
 mod apps;
+mod barriers;
 mod blur;
 mod capture;
+mod control;
 mod displays;
 mod feedback;
+mod input_method;
 pub(crate) mod selection;
 mod share;
 mod windows;
@@ -32,7 +35,10 @@ pub struct Protocols {
     effects: blur::Effects,
     displays: displays::Displays,
     shares: share::Shares,
+    controls: control::Controls,
+    barriers: barriers::Captures,
     apps: apps::Apps,
+    methods: input_method::Methods,
     /// Windows that an app names for another one, as for the portal, whose dialog then belongs to it.
     foreign: XdgForeignState,
 }
@@ -48,7 +54,10 @@ impl Protocols {
             effects: blur::Effects::new(display, &settings.appearance),
             displays: displays::Displays::new(display, access),
             shares: share::Shares::new(display, access),
+            controls: control::Controls::default(),
+            barriers: barriers::Captures::default(),
             apps: apps::Apps::default(),
+            methods: input_method::Methods::default(),
             foreign: XdgForeignState::new::<State>(display),
         }
     }

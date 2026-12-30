@@ -12,7 +12,7 @@ use dwerg_render::{DeviceId, Error, Picture};
 use dwerg_scene::{ContentId, Frame, Paint};
 use smithay::{
     backend::{
-        allocator::{Fourcc, format::has_alpha},
+        allocator::{Buffer as _, Fourcc, format::has_alpha},
         renderer::{ExportMem as _, ImportMem as _, Renderer as _, Texture as _, utils::with_renderer_surface_state},
     },
     reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
@@ -20,7 +20,7 @@ use smithay::{
     wayland::dmabuf::get_dmabuf,
 };
 
-use super::{across, shown, upload::Order};
+use super::{across, shown, upload::Order, ways::readable};
 use crate::State;
 
 /// How long a picture stays on a GPU that shows it no more. A window that is carried over a border comes back in less.
@@ -217,8 +217,8 @@ impl State {
         own.filter(|own| devices.contains(own)).or_else(|| if node.is_none() { devices.first().copied() } else { None })
     }
 
-    /// What a surface shows, on a GPU. A buffer of another one is never drawn from as it is, for it may be read wrongly without
-    /// an error.
+    /// What a surface shows, on a GPU. A buffer that another one can read is never drawn from as it is, for it may be read
+    /// wrongly without an error.
     pub(super) fn picture_on(&mut self, device: DeviceId, surface: &WlSurface) -> Option<Picture> {
         if let Some(texture) = self.taken_over(surface, device) {
             let context = self.backend.renderer(device)?.context();
@@ -228,17 +228,19 @@ impl State {
         let buffer =
             with_renderer_surface_state(surface, |state| state.buffer().map(|it| WlBuffer::clone(it))).flatten();
         let maker = buffer.and_then(|buffer| self.maker(&buffer)).filter(|maker| *maker != device);
-        let own = if maker.is_none() { self.read_on(device, surface) } else { None };
-        own.or_else(|| {
-            let mut others = self.others_to_read(device);
-            others.sort_by_key(|other| Some(*other) != maker);
-            let (other, picture) = others.into_iter().find_map(|other| Some((other, self.read_on(other, surface)?)))?;
-            let buffer = picture.buffer.clone();
-            let copy = self.copy_across(other, device, picture)?;
-            buffer.into_iter().for_each(|buffer| across::note(surface, device, &buffer));
-            Some(copy)
-        })
-        .or_else(|| maker.and_then(|_| self.read_on(device, surface)))
+        if maker.is_none()
+            && let Some(own) = self.read_on(device, surface)
+        {
+            return Some(own);
+        }
+        let mut others = self.others_to_read(device);
+        others.sort_by_key(|other| Some(*other) != maker);
+        let read = others.into_iter().find_map(|other| Some((other, self.read_on(other, surface)?)));
+        let Some((other, picture)) = read else { return maker.and_then(|_| self.read_on(device, surface)) };
+        let buffer = picture.buffer.clone();
+        let copy = self.copy_across(other, device, picture)?;
+        buffer.into_iter().for_each(|buffer| across::note(surface, device, &buffer));
+        Some(copy)
     }
 
     /// The GPUs from which this one can have a picture. None hangs, for it would be waited for.
@@ -262,18 +264,25 @@ impl State {
     /// Takes a picture from one GPU to another through ordinary memory. The first one is waited for.
     fn copy_across(&mut self, from: DeviceId, to: DeviceId, picture: Picture) -> Option<Picture> {
         let size = picture.texture.size();
+        let faults = self.surfaces.faults;
         let gles = self.backend.renderer(from)?.gles();
-        let read = gles.copy_texture(&picture.texture, Rectangle::from_size(size), Fourcc::Abgr8888);
-        let read = read.and_then(|mapping| gles.map_texture(&mapping).map(<[u8]>::to_vec));
-        let there = read.map_err(Error::from).and_then(|pixels| {
+        let dmabuf = picture.buffer.as_ref().and_then(|buffer| get_dmabuf(buffer).ok().cloned());
+        let is_sampled = dmabuf.as_ref().is_some_and(|dmabuf| faults.is_sampled(gles, from, dmabuf));
+        let source = readable(gles, &picture.texture, is_sampled).map_err(|error| Error::Device(error.to_string()));
+        let read = source.and_then(|source| {
+            let mapping = gles.copy_texture(&source, Rectangle::from_size(size), Fourcc::Abgr8888)?;
+            Ok((gles.map_texture(&mapping)?.to_vec(), source.is_y_inverted()))
+        });
+        let there = read.and_then(|(pixels, is_turned)| {
             let gles = self.backend.renderer(to).ok_or_else(|| Error::Device("it is gone".into()))?.gles();
             // What a client leaves in the fourth byte of such a buffer is not to be seen through.
             let is_opaque = picture.texture.format().is_some_and(|format| !has_alpha(format));
             let format = if is_opaque { Fourcc::Xbgr8888 } else { Fourcc::Abgr8888 };
-            let texture = gles.import_memory(&pixels, format, size, picture.texture.is_y_inverted())?;
+            let texture = gles.import_memory(&pixels, format, size, is_turned)?;
             // Nothing here reads the client's buffer.
             Ok(Picture { texture, context: gles.context_id(), buffer: None, ..picture })
         });
-        there.inspect_err(|error| tracing::warn!(%error, ?from, ?to, "a picture could not be taken over")).ok()
+        let format = dmabuf.map(|dmabuf| dmabuf.format());
+        there.inspect_err(|error| tracing::warn!(%error, ?from, ?to, ?format, "a picture could not be taken over")).ok()
     }
 }

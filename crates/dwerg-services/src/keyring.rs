@@ -16,16 +16,16 @@ const SERVICE: &str = "/org/freedesktop/secrets";
 const DEFAULT: &str = "/org/freedesktop/secrets/aliases/default";
 
 /// A secret of an app, by what `libsecret` finds it.
-pub(crate) struct Entry {
-    pub schema: &'static str,
-    pub attribute: (&'static str, &'static str),
+pub(crate) struct Entry<'a> {
+    pub schema: &'a str,
+    pub attributes: &'a [(&'a str, &'a str)],
     /// What it is called in the program for passwords.
-    pub label: &'static str,
+    pub label: &'a str,
 }
 
-impl Entry {
+impl Entry<'_> {
     fn attributes(&self) -> HashMap<&str, &str> {
-        HashMap::from([("xdg:schema", self.schema), self.attribute])
+        self.attributes.iter().copied().chain([("xdg:schema", self.schema)]).collect()
     }
 }
 
@@ -33,18 +33,41 @@ impl Entry {
 type Secret = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
 
 /// What the keyring has, as long as that is not locked: this never asks the user for a password.
-pub(crate) async fn load(bus: &Connection, entry: &Entry) -> zbus::Result<Option<String>> {
-    let (open, _) = search(bus, entry).await?;
-    let Some(item) = open.into_iter().next() else { return Ok(None) };
+pub(crate) async fn load(bus: &Connection, entry: &Entry<'_>) -> zbus::Result<Option<String>> {
+    Ok(lookup(bus, entry).await?.0)
+}
+
+/// Whether a missing value is in a locked collection and should be read again on unlock.
+pub(crate) async fn lookup(bus: &Connection, entry: &Entry<'_>) -> zbus::Result<(Option<String>, bool)> {
+    let (open, locked) = search(bus, entry).await?;
+    let Some(item) = open.into_iter().next() else { return Ok((None, !locked.is_empty())) };
     let session = session(bus).await?;
     let secret = call::<_, (Secret,)>(bus, &item, "Item", "GetSecret", &(&session,)).await;
     close(bus, &session).await;
     let ((_, _, secret, _),) = secret?;
-    Ok(String::from_utf8(secret).ok())
+    Ok((String::from_utf8(secret).ok(), false))
+}
+
+pub(crate) async fn unlocks(bus: &Connection) -> zbus::Result<impl futures_lite::Stream<Item = ()> + Unpin> {
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender(NAME)?
+        .interface("org.freedesktop.DBus.Properties")?
+        .member("PropertiesChanged")?
+        .arg(0, "org.freedesktop.Secret.Collection")?
+        .build();
+    let is_open = |message: &zbus::Message| {
+        let read = message.body().deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>();
+        read.is_ok_and(|(_, values, invalid)| {
+            let unlocked = values.get("Locked").and_then(|v| bool::try_from(v).ok()) == Some(false);
+            unlocked || invalid.iter().any(|name| name == "Locked")
+        })
+    };
+    crate::bus::hear(bus, [rule], crate::bus::Again::when(is_open)).await
 }
 
 /// Has the user open the keyring when the secret is locked in it. Whether the user did not refuse.
-pub(crate) async fn open(bus: &Connection, entry: &Entry) -> zbus::Result<bool> {
+pub(crate) async fn open(bus: &Connection, entry: &Entry<'_>) -> zbus::Result<bool> {
     let (open, locked) = search(bus, entry).await?;
     match locked.first() {
         Some(item) if open.is_empty() => unlock(bus, item).await,
@@ -53,11 +76,25 @@ pub(crate) async fn open(bus: &Connection, entry: &Entry) -> zbus::Result<bool> 
 }
 
 /// Keeps a secret, in place of the one before. A keyring that is locked asks the user for its password.
-pub(crate) async fn save(bus: &Connection, entry: &Entry, secret: &str) -> zbus::Result<()> {
+pub(crate) async fn save(bus: &Connection, entry: &Entry<'_>, secret: &str) -> zbus::Result<()> {
     let keyring = ObjectPath::from_static_str_unchecked(DEFAULT);
     if !unlock(bus, &keyring).await? {
         return Err(zbus::Error::Failure("it stays locked".into()));
     }
+    let prompt = create(bus, entry, secret).await?;
+    if ask(bus, &prompt).await? { Ok(()) } else { Err(zbus::Error::Failure("the user does not allow it".into())) }
+}
+
+/// Background Bluetooth reports must never open an unlock dialog.
+pub(crate) async fn save_quietly(bus: &Connection, entry: &Entry<'_>, secret: &str) -> zbus::Result<()> {
+    if create(bus, entry, secret).await?.as_str() == "/" {
+        Ok(())
+    } else {
+        Err(zbus::Error::Failure("the keyring is locked".into()))
+    }
+}
+
+async fn create(bus: &Connection, entry: &Entry<'_>, secret: &str) -> zbus::Result<OwnedObjectPath> {
     let session = session(bus).await?;
     let about = HashMap::from([
         ("org.freedesktop.Secret.Item.Label", Value::from(entry.label)),
@@ -67,11 +104,21 @@ pub(crate) async fn save(bus: &Connection, entry: &Entry, secret: &str) -> zbus:
     let made = call(bus, DEFAULT, "Collection", "CreateItem", &(about, secret, true)).await;
     close(bus, &session).await;
     let (_, prompt): (OwnedObjectPath, OwnedObjectPath) = made?;
-    if ask(bus, &prompt).await? { Ok(()) } else { Err(zbus::Error::Failure("the user does not allow it".into())) }
+    Ok(prompt)
+}
+
+/// Removes all that has these attributes.
+pub(crate) async fn forget(bus: &Connection, entry: &Entry<'_>) -> zbus::Result<()> {
+    let (open, locked) = search(bus, entry).await?;
+    for item in open.iter().chain(&locked) {
+        let prompt: OwnedObjectPath = call(bus, item, "Item", "Delete", &()).await?;
+        ask(bus, &prompt).await?;
+    }
+    Ok(())
 }
 
 /// Where the secret is, and where it is locked.
-async fn search(bus: &Connection, entry: &Entry) -> zbus::Result<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)> {
+async fn search(bus: &Connection, entry: &Entry<'_>) -> zbus::Result<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)> {
     call(bus, SERVICE, "Service", "SearchItems", &(entry.attributes(),)).await
 }
 
@@ -122,4 +169,22 @@ where
     let interface = format!("org.freedesktop.Secret.{interface}");
     let answer = bus.call_method(Some(NAME), at, Some(&*interface), method, body).await?;
     answer.body().deserialize()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
+mod tests {
+    use super::*;
+    use crate::bus::tests::{ask, flooded, nothing};
+
+    #[test]
+    fn many_unlocks_hold_up_no_answer() {
+        let unlocked = HashMap::from([("Locked", Value::from(false))]);
+        let body = ("org.freedesktop.Secret.Collection", unlocked, Vec::<&str>::new());
+        flooded(NAME, [DEFAULT, "org.freedesktop.DBus.Properties", "PropertiesChanged"], &body, nothing, async |bus| {
+            let mut unlocks = unlocks(bus).await.unwrap();
+            ask(bus, NAME).await;
+            assert_eq!(unlocks.next().await, Some(()));
+        });
+    }
 }

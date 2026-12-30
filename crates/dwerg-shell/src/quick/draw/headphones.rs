@@ -111,11 +111,25 @@ fn centre(place: Div) -> Div {
     place.flex().items_center().justify_center()
 }
 
-impl Draw<'_, '_> {
-    fn fallback(&self, side: f32) -> AnyElement {
-        self.glyph(Glyph::symbolic(Icon::Volume2, "audio-headphones-symbolic"), side, self.style.shell.text_second)
-    }
+fn fallback(side: Pixels, ink: Hsla) -> AnyElement {
+    glyph(Glyph::symbolic(Icon::Volume2, "audio-headphones-symbolic"), side, ink, STROKE)
+}
 
+impl Art {
+    pub(in crate::quick) fn thumbnail(art: Option<&Self>, style: &Style, ink: Hsla) -> Div {
+        let image = match art.and_then(|art| art.row.as_ref()) {
+            Some(image) => {
+                let (w, h) = dimensions(image);
+                let scale = (44. / w).min(38. / h);
+                img(image.clone()).w(style.em(w * scale)).h(style.em(h * scale)).into_any_element()
+            }
+            None => fallback(style.em(28.), ink),
+        };
+        centre(div()).w(style.em(44.)).flex_none().child(image)
+    }
+}
+
+impl Draw<'_, '_> {
     pub(super) fn headset_row(
         &self,
         row: &Row,
@@ -130,15 +144,7 @@ impl Draw<'_, '_> {
         let button = self.button(key, order, label, room, place, self.em(ROW_RADIUS), |held| self.paint.row(held));
         let shell = self.style.shell;
         let art = self.quick.headphones.art.get(&set.model);
-        let image = match art.and_then(|art| art.row.as_ref()) {
-            Some(image) => {
-                let (w, h) = dimensions(image);
-                let scale = (44. / w).min(38. / h);
-                img(image.clone()).w(self.em(w * scale)).h(self.em(h * scale)).into_any_element()
-            }
-            None => self.fallback(28.),
-        };
-        let picture = centre(div()).w(self.em(44.)).flex_none().child(image);
+        let picture = Art::thumbnail(art.map(Arc::as_ref), self.style, shell.text_second);
         let mut lines = div().min_w_0().flex_1();
         if self.style.is_rtl() {
             lines = lines.text_right();
@@ -293,7 +299,7 @@ impl Draw<'_, '_> {
         let mut stage = self
             .place(room, Bounds { origin: point(self.em(AROUND), top), size: size(self.em(INSIDE), self.em(124.)) });
         let Some(art) = whole.filter(|art| art.parts.iter().any(Option::is_some)) else {
-            return centre(stage).child(self.fallback(96.));
+            return centre(stage).child(fallback(self.em(96.), self.style.shell.text_second));
         };
         let single = art.parts.len() == 1;
         let mut scale = if single { 1_f32 } else { 0.5 };
@@ -414,7 +420,7 @@ impl Draw<'_, '_> {
             self.noise(set, room, track, 2, false, &mut all);
             next = track.bottom() + self.em(8. + 15.);
         }
-        if let Some(why) = headphones::status(set) {
+        if let Some(why) = self.quick.headset_line(device, set) {
             let label = Bounds {
                 origin: point(self.em(AROUND), next + self.em(14.)),
                 size: size(self.em(INSIDE), self.em(15.)),
@@ -431,7 +437,8 @@ impl Draw<'_, '_> {
         }
         let rect =
             Bounds { origin: point(self.em(AROUND), next + self.em(18.)), size: size(self.em(INSIDE), self.em(ROUND)) };
-        let end = self.button(Key::Disconnect, 8, "Disconnect".into(), room, rect, self.em(ROUND / 2.), |held| {
+        let action = if device.connected { "Disconnect" } else { "Connect" };
+        let end = self.button(Key::Disconnect, 8, action.into(), room, rect, self.em(ROUND / 2.), |held| {
             self.paint.tile(false, held)
         });
         all.push(
@@ -441,7 +448,7 @@ impl Draw<'_, '_> {
                 .items_center()
                 .justify_center()
                 .text_color(shell.text)
-                .child("Disconnect")
+                .child(action)
                 .into_any_element(),
         );
         all

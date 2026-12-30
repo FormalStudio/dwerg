@@ -2,11 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use futures_lite::StreamExt;
-use zbus::{Connection, MatchRule, MessageStream, message::Type};
+use zbus::{Connection, MatchRule, Message, message::Type};
 
 use super::{Error, ipp_socket::escape};
-use crate::bus;
+use crate::bus::{self, Inbox};
 
 const AVAHI: &str = "org.freedesktop.Avahi";
 const SERVER: &str = "org.freedesktop.Avahi.Server";
@@ -124,12 +123,95 @@ impl Heard {
     }
 }
 
+/// Where a service is heard: a card and a version of the addresses.
+type Place = (Service, (i32, i32));
+
+/// Places and services that wait. Anybody on the network can say that there are more.
+const MAX_WAITING: usize = 1024;
+/// A name has 63 bytes on the network, and Avahi writes four for one that is no letter.
+const LONGEST: usize = 255;
+
+/// What Avahi says, each place and each service with the last of it.
+#[derive(Default)]
+struct Waiting {
+    /// With the domain while it is there.
+    places: BTreeMap<Place, Option<String>>,
+    found: BTreeMap<Service, Found>,
+    /// What was there from before has been told.
+    is_all: bool,
+    is_missed: bool,
+}
+
+enum News {
+    Place(Place, Option<String>),
+    Found(Service, Found),
+    All,
+    /// There was no room for something.
+    Missed,
+}
+
+impl Inbox for Waiting {
+    fn put(&mut self, message: &Message) {
+        let (header, body) = (message.header(), message.body());
+        let names = |name: &str, kind: &str, domain: &str| {
+            name.len() <= LONGEST && domain.len() <= LONGEST && KINDS.contains(&kind)
+        };
+        let member = header.member().map(|member| member.as_str()).unwrap_or_default();
+        match (header.interface().map(|interface| interface.as_str()), member) {
+            (Some("org.freedesktop.Avahi.ServiceBrowser"), "ItemNew" | "ItemRemove") => {
+                let read = body.deserialize::<(i32, i32, String, String, String, u32)>();
+                let Ok((card, version, name, kind, domain, _)) = read else { return };
+                if !names(&name, &kind, &domain) {
+                    return;
+                }
+                let place = ((name, kind), (card, version));
+                if self.places.len() == MAX_WAITING && !self.places.contains_key(&place) {
+                    self.is_missed = true;
+                    return;
+                }
+                self.places.insert(place, (member == "ItemNew").then_some(domain));
+            }
+            (Some("org.freedesktop.Avahi.ServiceResolver"), "Found") => {
+                #[allow(clippy::type_complexity, reason = "it is what Avahi says")]
+                let read = body
+                    .deserialize::<(i32, i32, String, String, String, String, i32, String, u16, Vec<Vec<u8>>, u32)>();
+                let Ok((_, _, name, kind, domain, _, _, _, _, text, flags)) = read else { return };
+                // An entry of the text has a byte for its length.
+                if !names(&name, &kind, &domain) || text.iter().any(|entry| entry.len() > LONGEST) {
+                    return;
+                }
+                let Some(found) = Found::read(&name, &kind, &domain, &text, flags) else { return };
+                let service = (name, kind);
+                if self.found.len() == MAX_WAITING && !self.found.contains_key(&service) {
+                    self.is_missed = true;
+                    return;
+                }
+                self.found.insert(service, found);
+            }
+            (Some("org.freedesktop.Avahi.ServiceBrowser"), "AllForNow") => self.is_all = true,
+            _ => {}
+        }
+    }
+}
+
+impl Waiting {
+    /// Places come first: a service is only found once somebody has asked for it, and one that is gone is not.
+    fn take(&mut self) -> Option<News> {
+        if self.is_missed {
+            return Some(News::Missed);
+        }
+        let place = self.places.pop_first().map(|(place, domain)| News::Place(place, domain));
+        let found = || self.found.pop_first().map(|(service, found)| News::Found(service, found));
+        place.or_else(found).or_else(|| std::mem::take(&mut self.is_all).then_some(News::All))
+    }
+}
+
 /// Tells of the printers in reach now and each time that they are others, until it is dropped.
 pub(super) async fn follow(system: &Connection, mut hear: impl FnMut(Vec<Found>)) -> Result<(), Error> {
     bus::start(system, AVAHI).await;
     // Avahi begins to tell before it has answered.
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(AVAHI)?.build();
-    let mut signals = MessageStream::for_match_rule(rule, system, None).await?;
+    let mut signals = bus::hear(system, [rule], Waiting::default()).await?;
     for kind in KINDS {
         let what = &(ANY, ANY, kind, "", 0_u32);
         let made = system.call_method(Some(AVAHI), "/", Some(SERVER), "ServiceBrowserNew", what).await;
@@ -139,21 +221,16 @@ pub(super) async fn follow(system: &Connection, mut hear: impl FnMut(Vec<Found>)
         })?;
     }
     let (mut heard, mut told) = (Heard::default(), None);
-    while let Some(signal) = signals.next().await {
-        let signal = signal?;
-        let (header, body) = (signal.header(), signal.body());
-        let member = header.member().map(|member| member.as_str().to_owned()).unwrap_or_default();
-        match (header.interface().map(|interface| interface.as_str()), &*member) {
-            (Some("org.freedesktop.Avahi.ServiceBrowser"), "ItemNew") => {
-                let (card, version, name, kind, domain, _flags): (i32, i32, String, String, String, u32) =
-                    body.deserialize()?;
+    while let Some(news) = signals.next_of(Waiting::take).await {
+        match news {
+            News::Place((service, place), Some(domain)) => {
                 let is_first = {
-                    let places = heard.where_heard.entry((name.clone(), kind.clone())).or_default();
-                    places.insert((card, version)) && places.len() == 1
+                    let places = heard.where_heard.entry(service.clone()).or_default();
+                    places.insert(place) && places.len() == 1
                 };
                 if is_first {
                     // It tells again when the printer changes what it says.
-                    let what = &(card, version, name, kind, domain, ANY, 0_u32);
+                    let what = &(place.0, place.1, service.0, service.1, domain, ANY, 0_u32);
                     let resolver = system.call_method(Some(AVAHI), "/", Some(SERVER), "ServiceResolverNew", what);
                     if let Err(error) = resolver.await {
                         tracing::debug!("nobody says what a printer is: {}", bus::name_of(&error));
@@ -161,11 +238,9 @@ pub(super) async fn follow(system: &Connection, mut hear: impl FnMut(Vec<Found>)
                 }
                 continue;
             }
-            (Some("org.freedesktop.Avahi.ServiceBrowser"), "ItemRemove") => {
-                let (card, version, name, kind, _, _): (i32, i32, String, String, String, u32) = body.deserialize()?;
-                let service = (name, kind);
+            News::Place((service, place), None) => {
                 let is_gone = heard.where_heard.get_mut(&service).is_none_or(|places| {
-                    places.remove(&(card, version));
+                    places.remove(&place);
                     places.is_empty()
                 });
                 if is_gone {
@@ -173,31 +248,18 @@ pub(super) async fn follow(system: &Connection, mut hear: impl FnMut(Vec<Found>)
                     heard.printers.remove(&service);
                 }
             }
-            (Some("org.freedesktop.Avahi.ServiceResolver"), "Found") => {
-                #[allow(clippy::type_complexity, reason = "it is what Avahi says")]
-                let (_, _, name, kind, domain, _, _, _, _, text, flags): (
-                    i32,
-                    i32,
-                    String,
-                    String,
-                    String,
-                    String,
-                    i32,
-                    String,
-                    u16,
-                    Vec<Vec<u8>>,
-                    u32,
-                ) = body.deserialize()?;
-                match Found::read(&name, &kind, &domain, &text, flags) {
-                    Some(found) if heard.where_heard.contains_key(&(name.clone(), kind.clone())) => {
-                        heard.printers.insert((name, kind), found);
-                    }
-                    _ => continue,
+            News::Found(service, found) => {
+                if !heard.where_heard.contains_key(&service) {
+                    continue;
                 }
+                heard.printers.insert(service, found);
             }
-            // What was there from before has been told.
-            (_, "AllForNow") if told.is_none() => {}
-            _ => continue,
+            News::All if told.is_none() => {}
+            News::All => continue,
+            News::Missed => {
+                tracing::warn!("printers are not looked for any more: the network says that there are too many");
+                return Err(Error::Failed("the network says that there are too many printers".into()));
+            }
         }
         let all = heard.all();
         if told.as_ref() != Some(&all) {
@@ -214,6 +276,47 @@ mod tests {
 
     fn text(of: &[&str]) -> Vec<Vec<u8>> {
         of.iter().map(|it| it.as_bytes().to_vec()).collect()
+    }
+
+    #[test]
+    fn a_network_with_many_services_holds_up_no_answer() {
+        let body = (2, 0, "Hall", "_ipp._tcp", "local", 0_u32);
+        let signal = ["/", "org.freedesktop.Avahi.ServiceBrowser", "ItemRemove"];
+        let answers = |call: &Message| {
+            crate::bus::tests::answer(call, &zbus::zvariant::ObjectPath::from_static_str_unchecked("/browser"))
+        };
+        crate::bus::tests::flooded(AVAHI, signal, &body, answers, async |bus| {
+            let (tells, told) = async_channel::unbounded();
+            let follows = follow(bus, |all| _ = tells.try_send(all.len()));
+            let ends = async { follows.await.ok().and(None) };
+            assert_eq!(futures_lite::future::or(ends, async { told.recv().await.ok() }).await, Some(0));
+        });
+    }
+
+    #[test]
+    fn a_service_that_comes_and_goes_waits_once_and_too_many_are_an_error() {
+        let mut all = Waiting::default();
+        let mut put = |member: &str, name: &str, kind: &str| {
+            let of = ["/", "org.freedesktop.Avahi.ServiceBrowser", member];
+            all.put(&crate::bus::tests::signal(":1.1", of, &(2, 0, name, kind, "local", 0_u32)));
+        };
+        for _ in 0..5000 {
+            put("ItemNew", "Hall", KINDS[0]);
+            put("ItemRemove", "Hall", KINDS[0]);
+        }
+        put("ItemNew", "Music", "_raop._tcp");
+        put("ItemNew", &"x".repeat(LONGEST + 1), KINDS[0]);
+        assert!(matches!(all.take(), Some(News::Place(((name, _), (2, 0)), None)) if name == "Hall"));
+        assert!(all.take().is_none());
+        let mut put = |name: &str| {
+            let of = ["/", "org.freedesktop.Avahi.ServiceBrowser", "ItemNew"];
+            all.put(&crate::bus::tests::signal(":1.1", of, &(2, 0, name, KINDS[0], "local", 0_u32)));
+        };
+        for n in 0..5000 {
+            put(&n.to_string());
+        }
+        assert_eq!(all.places.len(), MAX_WAITING);
+        assert!(matches!(all.take(), Some(News::Missed)));
     }
 
     #[test]

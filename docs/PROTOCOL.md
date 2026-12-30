@@ -47,13 +47,13 @@ light the right button and follow pointer motion on that display, including when
 
 ## Screenshots
 
-Version 5 adds `capture_targets(output)` on the desktop. It returns listed, visible windows in front-to-back order as `capture_target` with output-local logical bounds, then `capture_ready(output)`. The locked desktop sends only the terminator. This request gives no access to pixels. The shell uses its existing image-copy access for one frame after Quick Settings closes. The separate `capture_window(window)` request gives the shell an image source for a listed, visible window while unlocked. A frozen window preview and the saved window use that source, leaving out windows above it. Missing images block clicks through to windows underneath. Screen and area captures use the frozen display. App requests keep using the portal.
+Version 5 adds `capture_targets(output)` on the desktop. It returns listed, visible windows in front-to-back order as `capture_target` with output-local logical bounds, then `capture_ready(output)`. In the overview the bounds are those of the previews, and right after `frozen` they are the ones in the frozen picture. The locked desktop sends only the terminator. This request gives no access to pixels. The shell uses its existing image-copy access for one frame after Quick Settings closes. The separate `capture_window(window)` request gives the shell an image source for a listed, visible window while unlocked. A frozen window preview and the saved window use that source, leaving out windows above it. Missing images block clicks through to windows underneath. Screen and area captures use the frozen display. App requests keep using the portal.
 
 Version 9 adds `recording_source(output, window)`. Zero selects the output, otherwise only the named window can supply pixels.
 The shell requests each video frame through this source with cursor painting. The compositor applies the same privacy
 covers as a remote share. If the compositor predates version 9, the shell refuses to record.
 
-Version 6 adds `frozen(name, output, serial)` for a screenshot shortcut. The compositor draws the display at the key press, including a gesture in progress. The shell asks for that frame with `capture_frozen(serial)` and copies it through the same image-copy protocol. One display image can wait for up to three seconds. Locking or removing the output discards it. A local image cannot be collected during sharing. Quick Settings still closes before its own capture.
+Version 6 adds `frozen(name, output, serial)` for a screenshot shortcut. The compositor draws the display at the key press, including a gesture in progress. The shell asks for that frame with `capture_frozen(serial)` and copies it through the same image-copy protocol. One display image can wait for up to three seconds. Another press on the same display replaces an image that the shell has not asked for, and the new one answers to both serials. Locking or removing the output discards it. A local image cannot be collected during sharing. Quick Settings still closes before its own capture.
 
 ## Optional Dwindle provider
 

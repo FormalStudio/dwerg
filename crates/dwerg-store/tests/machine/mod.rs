@@ -224,11 +224,16 @@ shift 2
 file=apps.star
 if [ "$1" = --file ]; then file=$2; fi
 if [ "$1" = --help ]; then
+  if [ -e "$M/help-hangs" ]; then sleep 60; fi
+  if [ -e "$M/help-is-slow" ]; then sleep 1; fi
+  if [ -e "$M/help-fails" ]; then echo 'Error: no memory' >&2; exit 1; fi
+  if [ -e "$M/help-beside" ]; then exec >&2; fi
   echo '      --detach'
   if [ ! -e "$M/old" ]; then echo '      --approve-built <NAME>'; fi
   exit
 fi
 if [ -e "$M/stuck" ]; then sleep 60; fi
+if [ -e "$M/breaks-$verb" ]; then cat "$M/breaks-$verb" >&2; exit 2; fi
 if [ -e "$M/old" ]; then
   case $verb in where|managed|review|result|update|upgrade)
     printf "error: unrecognized subcommand '%s'\n\nUsage: fspec app [OPTIONS] <COMMAND>\n\nFor more information, try '--help'.\n" $verb >&2

@@ -63,6 +63,7 @@ pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<Str
             "On OLED displays, games can keep the screen awake for 10 minutes after you stop playing."
         }
         "windows.focus" if !is(Some("mouse")) => "",
+        "updates.check" => "",
         "windows.modifier" | "windows.modifier-resizes" if !has_modifier() => "",
         key if gestures::is_gesture(key) => gestures::help(record, model),
         key if !workspaces::needs(key, model).is_empty() => workspaces::needs(key, model),

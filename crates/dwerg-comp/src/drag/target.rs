@@ -25,6 +25,8 @@ pub(super) struct Target {
     pub offer: Option<Offer>,
     /// Whether its app is told.
     pub hears: bool,
+    /// Xwayland is to answer before its app is told.
+    pub waits: bool,
 }
 
 pub(super) enum Offer {
@@ -36,14 +38,20 @@ impl Target {
     /// Tells an app that something is over it, if it is to hear that.
     pub fn enter(state: &mut State, source: Arc<Dragged>, surface: WlSurface, at: Point, hears: bool) -> Self {
         let x11 = state.x11_number(&surface);
-        let mut target = Self { surface, x11, at, offer: None, hears };
+        let mut target = Self { surface, x11, at, offer: None, hears, waits: false };
         if !hears {
             return target;
         }
         if let Some(number) = x11 {
-            let own = state.is_of_x11(&*source);
-            target.offer = state.x11_drag_enters(number, source, at).map(Offer::X11);
-            target.hears = own || target.offer.is_some();
+            if state.is_of_x11(&*source) {
+                state.x11_drag_enters(number, source, at);
+            } else {
+                // The window manager asks for what the window takes and waits for that, so not before it is known that
+                // Xwayland answers.
+                (target.hears, target.waits) = (false, true);
+                let surface = target.surface.clone();
+                state.after_x11(move |state| state.x11_target_hears(&source, &surface));
+            }
         } else {
             let (display, seat, serial) =
                 (state.display.clone(), state.seats.seat().clone(), SERIAL_COUNTER.next_serial());
@@ -51,6 +59,13 @@ impl Target {
             target.offer = offer.map(Offer::Wayland);
         }
         target
+    }
+
+    /// Tells an X11 app that waits for it what is over it.
+    pub fn enter_x11(&mut self, state: &mut State, source: Arc<Dragged>) {
+        let Some(number) = self.x11.filter(|_| std::mem::take(&mut self.waits)) else { return };
+        self.offer = state.x11_drag_enters(number, source, self.at).map(Offer::X11);
+        self.hears = self.offer.is_some();
     }
 
     pub fn moved(&mut self, state: &mut State, at: Point) {

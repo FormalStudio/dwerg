@@ -410,7 +410,7 @@ fn what_the_gate_asks_about_is_shown_and_the_yes_names_all_of_it() {
     assert_eq!(names, [("paint-bin", "9-1", "sha256-bb"), ("other", "9-1", "sha256-bb")]);
     let item = &built[0].items[0];
     assert_eq!(item.path, "/usr/share/libalpm/hooks/a\\u{a}b.hook", "nothing of it is hidden");
-    assert_eq!(item.text.as_deref(), Some("Exec = <b>\n\ta\\u{202e}"));
+    assert_eq!((item.text.as_deref(), item.shown), (Some("Exec = <b>\n\ta\\u{202e}"), true));
     let ids = all.each_ref().map(|it| it.id().unwrap()).join(" ");
     let heard = fs::read_to_string(machine.path("heard")).unwrap();
     assert_eq!(heard, format!("cancel\nyes-to {ids}\n"), "it is one to what the gate said, not to how it is spelled");
@@ -1383,7 +1383,7 @@ fn files_that_moved_after_the_yes_are_shown_again_before_anything_is_built() {
 /// [`REVIEW`] once paint-bin was built, with a hook, a program and a folder of many files in it. `mark` tells one build from another.
 fn review_with_hook(mark: &str) -> Vec<u8> {
     let hook = format!(
-        r#"{{"path":"/usr/share/libalpm/hooks/paint.hook","why":"pacman runs it","mode":"0644","owner":"root:root (0:0)","size":9,"sha256":"aa","link":null,"text":"Exec = <b>{mark}</b>\n\ta\u202e\u001b[2K"}}"#
+        r#"{{"path":"/usr/share/libalpm/hooks/paint.hook","why":"pacman runs it","mode":"0644","owner":"root:root (0:0)","size":9,"sha256":"aa","link":null,"text":"Exec = <b>{mark}</b>\n\ta\u202e\u001b[2K","shown":true}}"#
     );
     let tool = r#"{"path":"/usr/bin/pa\nint","why":"runs as root","mode":"4755","owner":"root:root (0:0)","size":40120,"sha256":"c2","link":null,"text":null}"#;
     let folder = r#"{"path":"/etc/paint.d/","why":"root reads it","mode":"0755","owner":"root:root (0:0)","size":900,"sha256":"d3","link":null,"text":"a\nb\nand 40 more\n","files":42}"#;
@@ -1445,6 +1445,7 @@ fn what_a_build_gives_the_rights_of_root_is_installed_after_a_yes_to_exactly_tha
     assert_eq!((&*tool.path, &*tool.mode, tool.size), ("/usr/bin/pa\\u{a}int", "4755", 40120));
     assert_eq!((&tool.text, &tool.link, &*tool.sha256, &*tool.why), (&None, &None, "c2", "runs as root"));
     assert_eq!((hook.files, tool.files), (None, None), "each is one file");
+    assert_eq!((hook.shown, tool.shown), (true, false));
     assert_eq!(
         (&*folder.path, folder.files, folder.text.as_deref()),
         ("/etc/paint.d/", Some(42), Some("a\nb\nand 40 more\n"))
@@ -1621,10 +1622,6 @@ fn an_fspec_that_is_too_old_is_told_as_that_and_changes_nothing() {
     machine.write("flatpak-apps", older("flathub", "system").as_bytes());
     let store = machine.store_with_spec();
     let old = Error::OldFormalSpec;
-    let of_spec = |catalog: &Catalog| {
-        let failed = catalog.failed.iter().filter(|(name, _)| name == "FormalSpec");
-        failed.map(|(_, error)| error.clone()).collect::<Vec<_>>()
-    };
     assert_eq!(
         of_spec(&block_on(store.load())),
         std::slice::from_ref(&old),
@@ -1636,7 +1633,13 @@ fn an_fspec_that_is_too_old_is_told_as_that_and_changes_nothing() {
     assert_eq!(store.refusal(&btop.id), Some(old.clone()));
     assert_eq!(store.scope(&btop.id), Err(old.clone()));
     assert_eq!(store.removal(&paint), Err(old.clone()));
-    assert_eq!(store.update_refusals(std::slice::from_ref(&paint.id)), [(paint.id.clone(), old.clone())]);
+    let notes = distro("notes");
+    let pending = store.updates();
+    assert!(pending.iter().any(|it| it.offer == notes && it.together), "{pending:?}");
+    for batch in [vec![paint.id.clone()], vec![notes.clone()], vec![notes, paint.id.clone()]] {
+        let refused: Vec<_> = batch.iter().map(|id| (id.clone(), old.clone())).collect();
+        assert_eq!(store.update_refusals(&batch), refused, "an update of the system is no way around it");
+    }
     assert_eq!(store.spec_list(), Err(old.clone()));
     assert_eq!(store.spec_file_exists("apps.star"), Err(old.clone()));
     assert_eq!(store.init_spec_file("more.star"), Err(old.clone()));
@@ -1644,18 +1647,148 @@ fn an_fspec_that_is_too_old_is_told_as_that_and_changes_nothing() {
     assert_eq!(finish(&store.install(&btop), true).result, Err(old.clone()));
     assert_eq!(finish(&store.remove(&paint), true).result, Err(old.clone()));
     assert_eq!(finish(&store.update(std::slice::from_ref(&paint.id)), true).result, Err(old));
-    let log = fs::read_to_string(machine.path("log")).unwrap();
-    let asked: Vec<_> = log.lines().filter(|line| line.starts_with("fspec ")).collect();
-    assert!(matches!(asked[..], [one] if one.ends_with(" app install --help")), "it is asked once: {asked:?}");
-    machine.changes();
+    assert_eq!(asked_of_fspec(&machine), ["app install --help"], "it is asked once");
+}
 
-    // Another program is there now, and nobody has to start the store again for it.
-    fs::remove_file(machine.path("old")).unwrap();
-    let later = std::time::SystemTime::now() + Duration::from_secs(5);
-    fs::File::open(machine.path("bin/fspec")).unwrap().set_modified(later).unwrap();
+/// What the catalog has of FormalSpec itself.
+fn of_spec(catalog: &Catalog) -> Vec<Error> {
+    let failed = catalog.failed.iter().filter(|(name, _)| name == "FormalSpec");
+    failed.map(|(_, error)| error.clone()).collect()
+}
+
+/// All that fspec was asked since the last time.
+fn asked_of_fspec(machine: &Machine) -> Vec<String> {
+    let log = fs::read_to_string(machine.path("log")).unwrap();
+    machine.changes();
+    let asked = log.lines().filter_map(|line| line.strip_prefix("fspec --spec ")?.split_once(' '));
+    asked.map(|(_, asked)| asked.to_owned()).collect()
+}
+
+#[test]
+fn another_fspec_in_its_place_is_noticed_whatever_it_keeps_of_the_first() {
+    let machine = Machine::new();
+    let store = machine.store_with_spec();
+    let program = machine.path("bin/fspec");
+    // Written by another process, for what `make_programs` says.
+    let sh = |script: &str| {
+        let status = Command::new("sh").args(["-euc", script]).current_dir(machine.path("bin")).status().unwrap();
+        assert!(status.success(), "{script}");
+    };
+    sh("sed s/--approve-built/--approve-other/ fspec > old; cp fspec new; chmod 755 old new; touch -r fspec old new");
+    let about = || {
+        let about = fs::metadata(&program).unwrap();
+        (about.len(), about.modified().unwrap())
+    };
+    let first = about();
     assert_eq!(of_spec(&block_on(store.load())), []);
-    assert_eq!(store.refusal(&btop.id), None);
+    let steps = [
+        ("ln -f old other; mv other fspec", true),
+        ("ln -f new other; mv other fspec", false),
+        ("cp fspec own; touch -r fspec own; mv own fspec", false),
+        ("cat old > fspec; touch -r old fspec", true),
+        ("cat new > fspec; touch -r new fspec", false),
+    ];
+    for (step, is_old) in steps {
+        sh(step);
+        assert_eq!(about(), first, "{step}: it looks the same");
+        let expected = if is_old { vec![Error::OldFormalSpec] } else { Vec::new() };
+        assert_eq!(of_spec(&block_on(store.load())), expected, "{step}");
+        assert_eq!(store.refusal(&distro("btop")), expected.first().cloned(), "{step}");
+    }
+}
+
+#[test]
+fn an_fspec_that_can_not_say_how_old_it_is_is_asked_again_only_for_a_new_catalog() {
+    for (flag, error) in
+        [("help-hangs", Error::TimedOut("fspec".into())), ("help-fails", Error::Spec("no memory".into()))]
+    {
+        let machine = Machine::new();
+        machine.write(flag, b"");
+        let store = machine.store_with_spec();
+        let began = Instant::now();
+        assert_eq!(of_spec(&block_on(store.load())), std::slice::from_ref(&error));
+        assert!(began.elapsed() < Duration::from_secs(20), "its help is not waited for as long as an answer");
+        for _ in 0..3 {
+            assert_eq!(block_on(store.search("draft")).1, [("FormalSpec".to_owned(), error.clone())]);
+        }
+        assert_eq!(store.refusal(&distro("btop")), Some(error.clone()));
+        assert_eq!(store.update_refusals(&[distro("notes")]), [(distro("notes"), error)]);
+        assert_eq!(asked_of_fspec(&machine), ["app install --help"], "{flag}");
+        fs::remove_file(machine.path(flag)).unwrap();
+        assert_eq!(of_spec(&block_on(store.load())), [], "{flag}");
+        assert_eq!(store.refusal(&distro("btop")), None);
+    }
+}
+
+#[test]
+fn an_fspec_that_helps_on_the_other_stream_is_not_old() {
+    let machine = Machine::new();
+    machine.write("help-beside", b"");
+    let store = machine.store_with_spec();
+    assert_eq!(of_spec(&block_on(store.load())), []);
     assert_eq!(store.spec_list(), Ok(StoreList::User));
+}
+
+#[test]
+fn all_who_come_at_once_wait_for_one_answer_of_fspec() {
+    let machine = Machine::new();
+    machine.write("help-is-slow", b"");
+    let store = machine.store_with_spec();
+    std::thread::scope(|scope| {
+        scope.spawn(|| block_on(store.load()));
+        for _ in 0..3 {
+            scope.spawn(|| block_on(store.search("draft")));
+        }
+    });
+    let asked = asked_of_fspec(&machine);
+    assert_eq!(asked.iter().filter(|it| *it == "app install --help").count(), 1, "{asked:?}");
+}
+
+#[test]
+fn what_a_program_of_fspec_says_of_its_arguments_does_not_make_fspec_old() {
+    let own = |said: &str| format!("error: {said}\n\nUsage: fspec app [OPTIONS] <COMMAND>\n");
+    for said in ["unrecognized subcommand 'managed'", "unexpected argument '--approve-built' found"] {
+        let machine = Machine::new();
+        machine.write("review", REVIEW.as_bytes());
+        let store = machine.store_with_spec();
+        block_on(store.load());
+        let (btop, _) = (offer(&store, &distro("btop")), machine.changes());
+        let paint = found(&store, "paint", &aur("paint-bin"));
+        // The one of the build comes last, first, and with how to use that program.
+        let of_others = [
+            format!("Error: paint did not build\nerror: {said}\n"),
+            format!("error: {said}\nError: paint did not build\n"),
+            format!("error: {said}\n\nUsage: paint [OPTIONS]\n"),
+            format!("Error: paint did not build\n{}", own(said)),
+        ];
+        // What only asks, what fetches scripts, and what begins an operation.
+        let of = |verb: &str, text: &str| {
+            let file = format!("breaks-{verb}");
+            machine.write(&file, text.as_bytes());
+            let result = match verb {
+                "where" => store.scope(&btop.id).map(drop),
+                "review" => finish(&store.install(&paint), true).result,
+                _ => finish(&store.install(&btop), true).result,
+            };
+            fs::remove_file(machine.path(&file)).unwrap();
+            result
+        };
+        for verb in ["where", "review", "install"] {
+            for text in &of_others {
+                let result = of(verb, text);
+                assert!(matches!(result, Err(Error::Spec(_))), "{verb}, {text}: {result:?}");
+            }
+            assert_eq!(of(verb, &own(said)), Err(Error::OldFormalSpec), "{verb}, {said}");
+        }
+
+        // An operation that was let go says it in what became of it.
+        let error = format!(r#","error":"Error: paint did not build\nerror: {said}""#);
+        let outcome = r#","outcome":{"state":"failed","commit":null,"pushed":false,"code":null}"#;
+        let fspec = machine.stream(vec![operation(1, "failed", "resolving", &(error + outcome))]);
+        let install = finish(&store.install(&btop), true).result;
+        assert!(matches!(install, Err(Error::Spec(_))), "{install:?}");
+        fspec.join().unwrap();
+    }
 }
 
 #[test]

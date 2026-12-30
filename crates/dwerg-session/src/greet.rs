@@ -28,6 +28,9 @@ pub fn greet() -> Result<(), Failure> {
     let sessions = logind.map(|bus| Sessions::new(&bus));
     let sessions = sessions.inspect_err(|error| tracing::warn!("nobody says who is logged in: {error}")).ok();
     let is_beside = dwerg_curtain::is_beside();
+    if let (true, Some(sessions)) = (is_beside, &sessions) {
+        gives_back(sessions);
+    }
     if is_beside && sessions.as_ref().is_some_and(gives_way) {
         return Ok(());
     }
@@ -44,6 +47,14 @@ pub fn greet() -> Result<(), Failure> {
         goes_back(sessions);
     }
     ended
+}
+
+/// greetd without `packaging/greetd/unseen-session.patch` has its terminal be seen for each login screen, also after a session
+/// that ended while somebody else was at work.
+fn gives_back(sessions: &Sessions) {
+    if let Err(error) = block_on(sessions.give_back()) {
+        tracing::warn!("the desktop that was seen before does not come back: {error}");
+    }
 }
 
 /// After the session of a second user the login screen that the machine started with can be there, and one is enough.

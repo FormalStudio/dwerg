@@ -1,9 +1,11 @@
 //! How the windows of a workspace share it, as small trees that know no pixel, and how such a tree is changed.
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Rect, Size, Tile, WindowId};
 
 /// How the windows of a workspace share it. Never says a pixel: [`Field::resolve`](crate::Field::resolve) does.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Arrangement {
     /// Windows lie where the user put them. What is snapped together is a group, a tree over the whole work area with
     /// room left open in it. Which of them is in front follows from the windows and not from their order here.
@@ -18,7 +20,7 @@ pub enum Arrangement {
 }
 
 /// One of the columns of a strip.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Column {
     /// Its share of the work area's width.
     pub width: f64,
@@ -29,7 +31,8 @@ pub struct Column {
 }
 
 /// A part of an arrangement.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(into = "Vec<Written>", try_from = "Vec<Written>")]
 pub enum Node {
     /// Also a window that is away for a while: it is skipped, and its share stays written.
     Window(WindowId),
@@ -44,6 +47,58 @@ pub enum Node {
     },
 }
 
+/// A node in a list where each split stands right before its parts. A file is read to a certain depth only, and a tree of
+/// many windows is deeper.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Written {
+    Window(WindowId),
+    Hole,
+    Split(Axis, Vec<f64>),
+}
+
+/// How deep a tree that is read can be: more than a workspace has windows, and less than a stack holds.
+const DEEPEST: usize = 1000;
+
+impl From<Node> for Vec<Written> {
+    fn from(node: Node) -> Self {
+        fn write(node: &Node, to: &mut Vec<Written>) {
+            match node {
+                Node::Window(id) => to.push(Written::Window(*id)),
+                Node::Hole => to.push(Written::Hole),
+                Node::Split { axis, parts } => {
+                    to.push(Written::Split(*axis, parts.iter().map(|(share, _)| *share).collect()));
+                    parts.iter().for_each(|(_, part)| write(part, to));
+                }
+            }
+        }
+        let mut to = Self::new();
+        write(&node, &mut to);
+        to
+    }
+}
+
+impl TryFrom<Vec<Written>> for Node {
+    type Error = &'static str;
+
+    fn try_from(from: Vec<Written>) -> Result<Self, Self::Error> {
+        fn read(from: &mut std::vec::IntoIter<Written>, depth: usize) -> Option<Node> {
+            Some(match from.next()? {
+                Written::Window(id) => Node::Window(id),
+                Written::Hole => Node::Hole,
+                Written::Split(axis, shares) if depth < DEEPEST => {
+                    let part = |share| Some((share, read(from, depth + 1)?));
+                    Node::Split { axis, parts: shares.into_iter().map(part).collect::<Option<_>>()? }
+                }
+                Written::Split(..) => return None,
+            })
+        }
+        let mut from = from.into_iter();
+        let node = read(&mut from, 0).ok_or("a tree that stops halfway")?;
+        from.next().map_or(Ok(node), |_| Err("more than one tree"))
+    }
+}
+
 /// The parts of a split with their shares.
 pub(crate) type Parts = Vec<(f64, Node)>;
 
@@ -51,7 +106,7 @@ pub(crate) type Parts = Vec<(f64, Node)>;
 type Takes<'a> = dyn FnMut(&mut Axis, &mut Parts, usize) -> bool + 'a;
 
 /// How the parts of a split lie.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Axis {
     /// Side by side.
     Horizontal,

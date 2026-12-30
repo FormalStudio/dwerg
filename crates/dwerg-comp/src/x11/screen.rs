@@ -12,19 +12,29 @@ use smithay::{
     reexports::{
         wayland_server::{Client, backend::GlobalId},
         x11rb::{
+            self,
             connection::Connection as _,
-            errors::ConnectionError,
-            protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode},
+            errors::{ConnectionError, ReplyOrIdError},
+            protocol::{
+                randr::{self, ConnectionExt as _},
+                render::{self, ConnectionExt as _, PictureWrapper, QueryPictFormatsReply},
+                xproto::{
+                    AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateGCAux, GcontextWrapper,
+                    GetPropertyReply, ImageFormat, PixmapWrapper, PropMode,
+                },
+            },
             wrapper::ConnectionExt as _,
         },
     },
     utils::{Logical, Rectangle, Transform},
-    xwayland::{XWaylandClientData, xwm::PrimaryOutputError},
+    xwayland::XWaylandClientData,
 };
+
+use xcursor::parser::Image;
 
 use super::{
     arrange::{Display, Holds, Screens},
-    manager::{Atoms, Manager},
+    manager::{Atoms, Manager, note},
 };
 use crate::State;
 
@@ -41,6 +51,12 @@ pub(super) struct Screen {
     arrow: bool,
     /// Each output with its free part, the primary one first.
     parts: Vec<(Rect, Rect)>,
+}
+
+impl Screen {
+    pub fn has_primary(&self, name: Option<&str>) -> bool {
+        self.primary.as_deref() == name
+    }
 }
 
 /// The outputs that Xwayland sees, which nobody else does.
@@ -112,7 +128,7 @@ impl Manager {
         connection.flush()
     }
 
-    /// One size of text holds for all displays, and toolkits read it in one of these two places.
+    /// One size of text holds for all displays, and toolkits read it here or in the [`resources`].
     fn tell_scale(&mut self, scale: f64, cursor: i32, theme: &str) -> Result<(), Box<dyn std::error::Error>> {
         let dots = 96. * scale;
         let whole = scale.floor().max(1.);
@@ -125,25 +141,32 @@ impl Manager {
         ];
         let sizes = settings.into_iter().map(|(name, value)| (name.to_owned(), value.into()));
         self.wm.set_xsettings(sizes.chain([("Gtk/CursorThemeName".into(), theme.to_owned().into())]))?;
+        Ok(())
+    }
+
+    fn tell_resources(&self, lines: &[u8]) -> Result<(), ConnectionError> {
         let (connection, root) = (self.wm.connection(), self.root());
         let (name, kind) = (AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING);
-        let before = connection.get_property(false, root, name, kind, 0, MOST_RESOURCES)?.reply()?.value;
-        // The user's own lines, as xrdb leaves them there, stay.
-        let own = |line: &&[u8]| {
-            !line.starts_with(b"Xft.dpi:")
-                && !line.starts_with(b"Xcursor.size:")
-                && !line.starts_with(b"Xcursor.theme:")
-                && !line.is_empty()
-        };
-        let mut lines: Vec<u8> = Vec::new();
-        for line in before.split(|byte| *byte == b'\n').filter(own) {
-            lines.extend_from_slice(line);
-            lines.push(b'\n');
-        }
-        lines.extend_from_slice(
-            format!("Xft.dpi:\t{}\nXcursor.size:\t{cursor}\nXcursor.theme:\t{theme}\n", dots.round()).as_bytes(),
-        );
-        connection.change_property8(PropMode::REPLACE, root, name, kind, &lines)?;
+        connection.change_property8(PropMode::REPLACE, root, name, kind, lines)?;
+        connection.flush()
+    }
+
+    /// Makes a picture the pointer over what has none of its own. The order of the requests is that of Smithay's
+    /// `X11Wm::set_cursor` (MIT), which waits for the formats.
+    fn show_arrow(&self, formats: &QueryPictFormatsReply, image: &Image) -> Result<(), ReplyOrIdError> {
+        let (connection, root) = (self.wm.connection(), self.root());
+        let Some(format) = formats.formats.iter().find(|format| format.depth == 32) else { return Ok(()) };
+        let (width, height) = (image.width as u16, image.height as u16);
+        let pixmap = PixmapWrapper::create_pixmap(connection, 32, root, width, height)?;
+        let more = render::CreatePictureAux::new();
+        let picture = PictureWrapper::create_picture(connection, pixmap.pixmap(), format.id, &more)?;
+        let gc = GcontextWrapper::create_gc(connection, pixmap.pixmap(), &CreateGCAux::new())?;
+        let (kind, pixels) = (ImageFormat::Z_PIXMAP, &image.pixels_rgba);
+        connection.put_image(kind, pixmap.pixmap(), gc.gcontext(), width, height, 0, 0, 0, 32, pixels)?;
+        let cursor = connection.generate_id()?;
+        connection.render_create_cursor(cursor, picture.picture(), image.xhot as u16, image.yhot as u16)?;
+        connection.change_window_attributes(root, &ChangeWindowAttributesAux::new().cursor(cursor))?;
+        connection.free_cursor(cursor)?;
         Ok(connection.flush()?)
     }
 
@@ -162,6 +185,24 @@ impl Manager {
         connection.change_property32(PropMode::APPEND, root, self.atoms._NET_SUPPORTED, AtomEnum::ATOM, &names)?;
         connection.flush()
     }
+}
+
+/// The X resources with the size of text and the pointer in them. The user's own lines, as xrdb leaves them there, stay.
+fn resources(before: &[u8], scale: f64, cursor: u32, theme: &str) -> Vec<u8> {
+    let own = |line: &&[u8]| {
+        !line.starts_with(b"Xft.dpi:")
+            && !line.starts_with(b"Xcursor.size:")
+            && !line.starts_with(b"Xcursor.theme:")
+            && !line.is_empty()
+    };
+    let mut lines: Vec<u8> = Vec::new();
+    for line in before.split(|byte| *byte == b'\n').filter(own) {
+        lines.extend_from_slice(line);
+        lines.push(b'\n');
+    }
+    let dots = (96. * scale).round();
+    lines.extend_from_slice(format!("Xft.dpi:\t{dots}\nXcursor.size:\t{cursor}\nXcursor.theme:\t{theme}\n").as_bytes());
+    lines
 }
 
 impl State {
@@ -198,51 +239,110 @@ impl State {
         self.in_x11(|state| {
             let Some(manager) = state.x11.manager() else { return };
             let changed = manager.screen.cursor != cursor || manager.screen.theme != screen.theme;
-            if (changed || manager.screen.scale != scale)
-                && let Err(error) = manager.tell_scale(scale, cursor as i32, &screen.theme)
-            {
+            let (sized, shown) = (changed || manager.screen.scale != scale, changed || !manager.screen.arrow);
+            if sized && let Err(error) = manager.tell_scale(scale, cursor as i32, &screen.theme) {
                 tracing::debug!(%error, "X11 was not told the size of text");
-            }
-            if (changed || !manager.screen.arrow)
-                && let Some(image) = state.seats.desktop_arrow(cursor)
-                && image.width <= 512
-                && image.height <= 512
-                && image.xhot < image.width
-                && image.yhot < image.height
-            {
-                let size = (image.width as u16, image.height as u16);
-                let hot = (image.xhot as u16, image.yhot as u16);
-                if let Err(error) = manager.wm.set_cursor(&image.pixels_rgba, size.into(), hot.into()) {
-                    tracing::debug!(%error, "X11 kept its previous pointer");
-                }
             }
             if let Err(error) = manager.tell_free(&screen.parts) {
                 tracing::debug!(%error, "X11 was not told what is free");
             }
             manager.screen = screen;
-            state.tell_x11_primary(primary, 0);
+            if sized {
+                state.tell_x11_resources();
+            }
+            if shown && arrow {
+                state.show_x11_arrow();
+            }
+            state.tell_x11_primary(primary.as_ref().map(Output::name), 0);
             if !arrow {
                 state.request_arrow(cursor);
             }
         });
     }
 
+    fn tell_x11_resources(&mut self) {
+        let (name, kind) = (AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING);
+        self.ask_x11(
+            move |connection, root| connection.get_property(false, root, name, kind, 0, MOST_RESOURCES),
+            |state, before: Option<GetPropertyReply>| {
+                let told = state.in_x11(|state| {
+                    let (Some(manager), Some(before)) = (state.x11.manager(), before) else { return Ok(()) };
+                    let Screen { scale, cursor, theme, .. } = &manager.screen;
+                    manager.tell_resources(&resources(&before.value, *scale, *cursor, theme))
+                });
+                note(told);
+            },
+        );
+    }
+
+    fn show_x11_arrow(&mut self) {
+        self.ask_x11(
+            |connection, _| connection.render_query_pict_formats(),
+            |state, formats| {
+                let shown = state.in_x11(|state| {
+                    let (Some(manager), Some(formats)) = (state.x11.manager(), formats) else { return Ok(()) };
+                    let image = state.seats.desktop_arrow(manager.screen.cursor).filter(|image| {
+                        image.width <= 512
+                            && image.height <= 512
+                            && image.xhot < image.width
+                            && image.yhot < image.height
+                    });
+                    image.map_or(Ok(()), |image| manager.show_arrow(&formats, image))
+                });
+                note(shown);
+            },
+        );
+    }
+
     /// RandR can still lack the output we just advertised over Wayland. Its primary stays the same then,
     /// so there is no primary change event to try again on. Give Xwayland up to two seconds to catch up.
-    fn tell_x11_primary(&mut self, primary: Option<Output>, attempt: u32) {
-        let Some(manager) = self.x11.manager() else { return };
-        if manager.screen.primary != primary.as_ref().map(Output::name) {
+    fn tell_x11_primary(&mut self, primary: Option<String>, attempt: u32) {
+        if self.x11.manager().is_none_or(|manager| !manager.screen.has_primary(primary.as_deref())) {
             return;
         }
-        match manager.wm.set_randr_primary_output(primary.as_ref()) {
-            Err(PrimaryOutputError::OutputUnknown) if attempt < 7 => {
-                self.in_real_time(Duration::from_millis(16 << attempt), move |state| {
-                    state.in_x11(|state| state.tell_x11_primary(primary, attempt + 1));
-                });
-            }
-            Err(error) => tracing::debug!(%error, "X11 has no primary display"),
-            Ok(()) => {}
+        let Some(name) = primary else { return self.set_x11_primary(x11rb::NONE) };
+        self.ask_x11(
+            |connection, root| connection.randr_get_screen_resources_current(root),
+            move |state, all: Option<randr::GetScreenResourcesCurrentReply>| {
+                if let Some(all) = all {
+                    state.look_for_x11_primary(name, all.outputs, all.config_timestamp, attempt);
+                }
+            },
+        );
+    }
+
+    /// Looks for the output of this name among those that are left.
+    fn look_for_x11_primary(&mut self, name: String, mut left: Vec<u32>, since: u32, attempt: u32) {
+        if self.x11.manager().is_none_or(|manager| !manager.screen.has_primary(Some(&name))) {
+            return;
         }
+        let Some(output) = left.pop() else {
+            if attempt < 7 {
+                self.in_real_time(Duration::from_millis(16 << attempt), move |state| {
+                    state.tell_x11_primary(Some(name), attempt + 1);
+                });
+            } else {
+                tracing::debug!("X11 has no primary display");
+            }
+            return;
+        };
+        self.ask_x11(
+            move |connection, _| connection.randr_get_output_info(output, since),
+            move |state, info: Option<randr::GetOutputInfoReply>| match info {
+                Some(info) if info.name == name.as_bytes() => state.set_x11_primary(output),
+                _ => state.look_for_x11_primary(name, left, since, attempt),
+            },
+        );
+    }
+
+    fn set_x11_primary(&mut self, output: u32) {
+        let told = self.in_x11(|state| {
+            let Some(manager) = state.x11.manager() else { return Ok(()) };
+            let connection = manager.wm.connection();
+            connection.randr_set_output_primary(manager.root(), output)?;
+            connection.flush()
+        });
+        note(told);
     }
 
     /// Arranges the displays anew when one is new, has gone or has another place. While a window of X11 is open the scale stays,
@@ -339,7 +439,7 @@ impl Outputs {
     }
 }
 
-fn rect_of(rect: Rectangle<f64, Logical>) -> Rect {
+pub(super) fn rect_of(rect: Rectangle<f64, Logical>) -> Rect {
     Rect::new(rect.loc.x, rect.loc.y, rect.size.w, rect.size.h)
 }
 

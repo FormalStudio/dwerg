@@ -2,6 +2,7 @@
 
 pub(crate) mod across;
 mod gpus;
+pub(crate) mod mapped;
 mod of_x11;
 pub(crate) mod upload;
 mod vulkan;
@@ -715,6 +716,11 @@ impl State {
         let is_first = self.backend.devices().first() == Some(&device);
         let uploaded = is_first.then(|| self.uploaded(surface)).flatten();
         let gles = self.backend.renderer(device)?.gles();
+        let buffer =
+            with_renderer_surface_state(surface, |state| state.buffer().map(|it| WlBuffer::clone(it))).flatten();
+        if buffer.is_some_and(|buffer| get_dmabuf(&buffer).is_ok_and(|dmabuf| !mapped::can_reach(gles, dmabuf))) {
+            return None;
+        }
         if uploaded.is_none()
             && let Err(error) = with_states(surface, |states| import_surface(gles, states))
         {

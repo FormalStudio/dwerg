@@ -15,8 +15,14 @@ fn main() -> nd::Result<()> {
         let root = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap());
         let file = root.join("dwerg/settings.toml");
         let page = match scene.as_str() {
-            "defaults" | "startup" | "types" | "choose" => {
+            "defaults" | "startup" | "types" | "choose" | "app" => {
                 office::applications(&root);
+                if scene == "app" {
+                    let types: String = (0..42).map(|i| format!("image/x-format-{i};")).collect();
+                    let file =
+                        format!("[Desktop Entry]\nType=Application\nName=Browser\nExec=true\nMimeType={types}\n");
+                    std::fs::write(root.join("share/applications/Browser.desktop"), file).unwrap();
+                }
                 Page::Apps
             }
             "plugins" => {
@@ -37,6 +43,7 @@ fn main() -> nd::Result<()> {
             if page == Page::Printers {
                 let state = match scene.as_str() {
                     "missing" => Err(Error::Missing),
+                    "refused" => Err(Error::Refused),
                     "empty" => Ok(Default::default()),
                     _ => Ok(office::printers()),
                 };

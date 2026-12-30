@@ -135,10 +135,14 @@ fn a_truncated_effect_rests_on_the_letters_and_starts_again() {
         wait(&desk, 2);
         assert!(desk.capture(1) == still);
         eprintln!("at rest after cycle {cycle}, {:.2} MB", desk.memory());
-        // The helper starts asynchronously. Follow its actual first frame
-        // rather than adding the startup delay to each subsequent cycle.
-        wait(&desk, 3);
-        desk.until("the first frame from the next ttfx worker", |_| desk.capture(1) != still);
+        // The next run begins five seconds after the last one, and what it shows can be over with the next refresh. So
+        // the clock stops before that, and then goes on by less than a refresh at a time.
+        wait(&desk, 2);
+        let begin = Instant::now();
+        while desk.capture(1) == still {
+            assert!(begin.elapsed() < patience(), "no first frame from the next ttfx worker");
+            desk.advance(Duration::from_millis(16));
+        }
     }
 }
 

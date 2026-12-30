@@ -582,7 +582,7 @@ struct Shared {
     desktops: HashMap<ObjectId, Listener<DesktopEvent>>,
     locks: HashMap<ObjectId, Listener<LockEvent>>,
     drags: HashMap<ObjectId, Listener<DragEvent>>,
-    clipboard: Option<Listener<clipboard::Transfer>>,
+    clipboard: Option<clipboard::Control>,
     typing: HashMap<ObjectId, Listener<TypingEvent>>,
     tokens: HashMap<ObjectId, Then>,
     waits: HashMap<ObjectId, Waiting>,
@@ -672,12 +672,7 @@ impl Link {
                     listener(event, cx);
                 }
             }
-            Event::Clipboard(event) => {
-                let listener = self.0.borrow().clipboard.clone();
-                if let Some(listener) = listener {
-                    listener(event, cx);
-                }
-            }
+            Event::Clipboard(event) => clipboard::deliver(self, event, cx),
             Event::Typing(id, event) => {
                 let listener = self.0.borrow().typing.get(&id).cloned();
                 if let Some(listener) = listener {

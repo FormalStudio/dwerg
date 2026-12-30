@@ -19,6 +19,7 @@ fn code(name: &str) -> u32 {
         ("equal", 13),
         ("Tab", TAB),
         ("AboveTab", 41),
+        ("ñ", 39),
         ("period", 52),
         ("space", SPACE),
         ("KP_7", 71),

@@ -171,6 +171,7 @@ struct Question {
 struct Queue {
     changes: Vec<Change>,
     arranged: Vec<Arranged>,
+    displays_written: Option<Instant>,
     question: Option<Question>,
     /// What somebody has said can be seen.
     kept: Option<Arc<Trial>>,
@@ -293,6 +294,11 @@ impl Writer {
                     }
                     Next::Arrange(arranged) => {
                         let result = arrange(&file, kept.as_deref(), &arranged, &of, time);
+                        let mut queue = of.lock();
+                        if queue.arranged.is_empty() {
+                            queue.displays_written = Some(Instant::now());
+                        }
+                        drop(queue);
                         let result =
                             result.inspect_err(|error| tracing::warn!("the displays are not written: {error}"));
                         tell(News::Arranged(result.err().map(|error| error.to_string())));
@@ -333,8 +339,14 @@ impl Writer {
 
     /// Writes what displays have of their own.
     pub fn arrange(&self, arranged: Arranged) {
-        self.shared.lock().arranged.push(arranged);
+        let mut queue = self.shared.lock();
+        queue.displays_written = None;
+        queue.arranged.push(arranged);
         self.shared.wake.notify_one();
+    }
+
+    pub fn displays_written_before(&self, read: Instant) -> bool {
+        self.shared.lock().displays_written.is_some_and(|written| written <= read)
     }
 
     /// Keeps the displays that wait for an answer, or takes them back now. An answer to a question that is over is none.

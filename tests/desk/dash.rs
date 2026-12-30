@@ -1,5 +1,7 @@
 //! The dash in the overview.
 
+mod displays;
+
 use std::time::Duration;
 
 use dwerg_comp::control::Command;
@@ -788,7 +790,7 @@ fn an_app_is_carried_to_another_output_and_back() {
     stage.point(20., 500.);
     let both = || [1, 2].map(|output| stage.foot(output, 100));
     let rest = both();
-    // The three, a line, the one that runs and the button. The dash is on the primary output only.
+    // The three, a line, the one that runs and the button.
     let [first, third] = [343.5, 471.5];
     stage.carry((first, ACROSS), (980., ACROSS));
     let mut film = vec![Image::row(&both())];

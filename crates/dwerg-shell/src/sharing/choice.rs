@@ -57,9 +57,14 @@ impl Chosen {
     }
 }
 
+/// Whether there is nothing to choose, so that a yes is all there is to say.
+pub fn is_plain(question: &ShareQuestion) -> bool {
+    !marks(question) && !question.kinds.intersects(ShareKind::Display | ShareKind::Window)
+}
+
 /// Whether the user marks something on the display itself.
 pub fn marks(question: &ShareQuestion) -> bool {
-    question.purpose != SharePurpose::Cast
+    matches!(question.purpose, SharePurpose::Area | SharePurpose::Colour)
 }
 
 /// The rectangle between two corners, cut off at the edges of a display of this size: left, top, width and height. The whole

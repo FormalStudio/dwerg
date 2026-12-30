@@ -14,6 +14,7 @@ use dwerg_services::{
 use futures_lite::future::or;
 use listening::{MICROPHONE, film, play, record, serve};
 use players::Bus;
+use rustix::process::Signal;
 use zbus::{connection::Builder, interface};
 
 /// Waits until something is so, for as long as `follows` goes on.
@@ -89,11 +90,11 @@ fn a_stream_that_goes_while_it_is_asked_something_takes_nothing_else_with_it() {
         let records = || sound.borrow().microphones().is_some();
         until("both are there", || stream().is_some() && records()).await;
         let node = stream().unwrap();
-        server.signal("STOP");
+        server.signal(Signal::STOP);
         drop(song);
         audio.send(Command::SetMuted { node, muted: true });
         Timer::after(Duration::from_millis(100)).await;
-        server.signal("CONT");
+        server.signal(Signal::CONT);
         until("the song went", || stream().is_none()).await;
         // Without the connection it knows of nothing for a second.
         for _ in 0..25 {

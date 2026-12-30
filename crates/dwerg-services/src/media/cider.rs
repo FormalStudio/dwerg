@@ -22,8 +22,8 @@ use crate::keyring::{self, Entry};
 pub(super) const PORT: u16 = 10767;
 
 /// The key that Cider gave, where the Now Playing extension for GNOME keeps it as well.
-const KEY: Entry =
-    Entry { schema: "dev.formalsnake.NowPlaying", attribute: ("app", "cider"), label: "Now Playing: Cider" };
+const KEY: Entry<'static> =
+    Entry { schema: "dev.formalsnake.NowPlaying", attributes: &[("app", "cider")], label: "Now Playing: Cider" };
 
 const PLAYBACK: &str = "/api/v1/playback";
 

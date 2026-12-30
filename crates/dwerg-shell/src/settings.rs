@@ -72,41 +72,55 @@ fn gtk() -> Option<Sender<Settings>> {
             Ok(None) => return,
             Err(error) => return told(Err(error)),
         };
+        let qt = dwerg_theme::qt::Writer::start(|name| std::env::var_os(name));
+        let qt = qt.unwrap_or_else(|error| {
+            tracing::warn!("Qt's apps do not follow the settings: {error}");
+            None
+        });
         let mut last = None;
         let mut palette = None;
-        hand_over(&from, AGAIN, |settings| {
+        hand_over(&from, AGAIN, SELDOM, |settings| {
+            let mut is_done = true;
+            if let Some(qt) = &qt {
+                let installed =
+                    dwerg_theme::qt::Installed::find(Path::new("/"), std::env::var_os("QT_PLUGIN_PATH").as_deref());
+                let done = qt.tell(&crate::look::for_qt(settings), installed);
+                is_done = done.is_ok();
+                done.unwrap_or_else(|error| tracing::warn!("Qt's apps do not follow all settings: {error}"));
+            }
             if last.as_ref() != Some(&settings.appearance) {
                 palette = crate::look::application_colors(&settings.appearance);
                 last = Some(settings.appearance.clone());
             }
             let theme = palette.as_ref().map(|(css, colors)| (css.as_str(), colors.as_str()));
-            bridge.tell_themed(settings, theme).map_err(|error| told(Err(error)))
+            bridge.tell_themed(settings, theme).map_err(|error| told(Err(error)))?;
+            if is_done { Ok(()) } else { Err(()) }
         });
     };
     let thread = std::thread::Builder::new().name("gtk".into()).spawn(run);
     thread.inspect_err(|error| tracing::warn!("GTK's apps do not follow the settings: {error}")).ok().map(|_| to)
 }
 
-/// When what went wrong is tried once more.
+/// When what went wrong is tried again for the first time. Each time after that takes twice as long, up to [`SELDOM`].
 const AGAIN: Duration = Duration::from_secs(10);
+const SELDOM: Duration = Duration::from_secs(60 * 60);
 
-/// Gives each of the settings to `tell` until nobody sends any more, and those that it fails with once again.
-fn hand_over<T>(from: &Receiver<T>, again: Duration, mut tell: impl FnMut(&T) -> Result<(), ()>) {
-    let mut failed: Option<T> = None;
+/// Gives each of the settings to `tell` until nobody sends any more, and those that it fails with again and again until it does
+/// not or there are others.
+fn hand_over<T>(from: &Receiver<T>, again: Duration, seldom: Duration, mut tell: impl FnMut(&T) -> Result<(), ()>) {
+    let mut failed: Option<(T, Duration)> = None;
     loop {
         let next = match &failed {
-            Some(_) => from.recv_timeout(again),
+            Some((_, pause)) => from.recv_timeout(*pause),
             None => from.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
-        match (next, failed.take()) {
-            (Ok(next), _) => {
-                // Only the newest counts.
-                let next = from.try_iter().last().unwrap_or(next);
-                failed = tell(&next).err().map(|()| next);
-            }
-            (Err(RecvTimeoutError::Timeout), Some(settings)) => tell(&settings).unwrap_or_default(),
+        let (settings, pause) = match (next, failed.take()) {
+            // Only the newest counts.
+            (Ok(next), _) => (from.try_iter().last().unwrap_or(next), again),
+            (Err(RecvTimeoutError::Timeout), Some((settings, pause))) => (settings, (pause * 2).min(seldom)),
             (Err(_), _) => return,
-        }
+        };
+        failed = tell(&settings).err().map(|()| (settings, pause));
     }
 }
 
@@ -145,24 +159,37 @@ impl Changes {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]
-    fn what_went_wrong_is_tried_once_more_and_no_more() {
+    fn what_went_wrong_is_tried_again_until_it_does_not_or_there_is_something_newer() {
         let (to, from) = channel();
         let (heard, told) = channel();
         let thread = std::thread::spawn(move || {
-            hand_over(&from, Duration::from_millis(50), |one: &u8| {
-                heard.send(*one).unwrap();
-                if *one == 1 { Err(()) } else { Ok(()) }
+            let mut fails = 3;
+            hand_over(&from, Duration::from_millis(50), Duration::from_millis(100), |one: &u8| {
+                heard.send((*one, Instant::now())).unwrap();
+                fails -= i32::from(*one == 1);
+                if *one == 2 || *one == 1 && fails >= 0 { Err(()) } else { Ok(()) }
             });
         });
         let next = || told.recv_timeout(Duration::from_secs(20)).unwrap();
         to.send(1).unwrap();
-        assert_eq!((next(), next()), (1, 1));
-        assert_eq!(told.recv_timeout(Duration::from_millis(300)), Err(RecvTimeoutError::Timeout));
+        let times = [next(), next(), next(), next()].map(|(one, at)| {
+            assert_eq!(one, 1);
+            at
+        });
+        let pauses = [50, 100, 100].map(Duration::from_millis);
+        assert!(times.windows(2).zip(pauses).all(|(times, pause)| times[1] - times[0] >= pause), "{times:?}");
+        assert_eq!(told.recv_timeout(Duration::from_millis(300)), Err(RecvTimeoutError::Timeout), "it is done");
+        // The newer one takes the place of the one that waits.
         to.send(2).unwrap();
-        assert_eq!(next(), 2);
+        assert_eq!((next().0, next().0), (2, 2));
+        to.send(3).unwrap();
+        assert_eq!(told.iter().map(|(one, _)| one).find(|one| *one != 2), Some(3));
+        assert_eq!(told.recv_timeout(Duration::from_millis(300)), Err(RecvTimeoutError::Timeout));
         drop(to);
         thread.join().unwrap();
         assert!(told.recv().is_err());

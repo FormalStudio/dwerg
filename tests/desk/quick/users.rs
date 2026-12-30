@@ -17,5 +17,12 @@ fn users_pictures_power() {
         desk.stage.desk.until("the menu looked up users", |_| calls.try_recv().is_ok());
         desk.stage.settle();
         golden!("settings/users", name, desk.part(1, 770));
+        if count == 3 {
+            // The fake lists a second user but cannot start a login screen.
+            desk.click(111., 284.);
+            desk.stage.desk.until("Switch User failure is shown", |r| {
+                r.surfaces.iter().any(|s| s.role == u32::from(dwerg_test::Role::Banner) && s.open)
+            });
+        }
     }
 }

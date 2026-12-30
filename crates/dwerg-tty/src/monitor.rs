@@ -1,6 +1,10 @@
 //! What hangs on a connector: which monitor it is, how large, and in which mode it is shown.
 
-use std::{ffi::CStr, io};
+use std::{
+    ffi::CStr,
+    io,
+    time::{Duration, Instant},
+};
 
 use dwerg_comp::output::Identity;
 use dwerg_render::Rect;
@@ -45,6 +49,8 @@ pub struct Monitor {
     pub can_vary: Option<bool>,
     /// Whether its link has failed since its mode was set, so that it has to be set again.
     pub link_failed: bool,
+    /// Whether the kernel lists no mode in the size that the monitor says is its own.
+    pub lacks_own_size: bool,
 }
 
 /// What is on a connector.
@@ -139,9 +145,36 @@ pub fn to_ask<T: PartialEq + Copy>(now: &[T], known: &[T], asked: &[T]) -> (Vec<
     if news.is_empty() { (rest, false) } else { (news, !rest.is_empty()) }
 }
 
-/// Asks what hangs on a connector now. This can take a tenth of a second and more, and holds the kernel's lock on all
-/// connectors meanwhile.
-pub fn probe(card: &DrmDeviceFd, connector: connector::Handle, wish: impl Fn(&str) -> Option<Wish>) -> Found {
+/// How long a monitor may take until it says what its link carries, after another session has switched it off.
+const WAKES: Duration = Duration::from_secs(2);
+const AGAIN: Duration = Duration::from_millis(100);
+
+/// Asks what hangs on a connector now, and again for a while when the modes are not all there. A monitor that wakes up can
+/// give its EDID before it says what its link carries. i915 then takes the slowest link there is, leaves out all modes that
+/// this cannot carry, and does not look again. `is_short` is one that has been waited for before.
+pub fn probe(
+    card: &DrmDeviceFd,
+    connector: connector::Handle,
+    wish: impl Fn(&str) -> Option<Wish>,
+    is_short: bool,
+) -> Found {
+    let began = Instant::now();
+    loop {
+        let found = ask(card, connector, &wish);
+        let Found::Monitor(monitor) = &found else { return found };
+        let waited = began.elapsed();
+        if is_short || !monitor.lacks_own_size || waited >= WAKES {
+            if monitor.lacks_own_size && !is_short {
+                tracing::warn!(name = monitor.name, "the kernel lists no mode in the monitor's own size");
+            }
+            return found;
+        }
+        std::thread::sleep(AGAIN);
+    }
+}
+
+/// This can take a tenth of a second and more, and holds the kernel's lock on all connectors meanwhile.
+fn ask(card: &DrmDeviceFd, connector: connector::Handle, wish: impl Fn(&str) -> Option<Wish>) -> Found {
     let Ok(info) = card.get_connector(connector, true) else { return Found::Nothing };
     if info.state() != connector::State::Connected || info.interface() == connector::Interface::Writeback {
         return Found::Nothing;
@@ -196,7 +229,16 @@ pub fn probe(card: &DrmDeviceFd, connector: connector::Handle, wish: impl Fn(&st
         can_vary: number("vrr_capable").map(|is| is == 1),
         name,
         link_failed: number("link-status") == Some(FAILED),
+        lacks_own_size: edid.as_ref().and_then(|edid| edid.edid()?.detailed_timing_defs().next()).is_some_and(|own| {
+            let sizes = info.modes().iter().map(Mode::size);
+            // The lines of an interlaced one are those of half a picture.
+            !own.interlaced && lacks((own.horiz_video, own.vert_video), sizes)
+        }),
     }))
+}
+
+fn lacks((width, height): (i32, i32), mut sizes: impl Iterator<Item = (u16, u16)>) -> bool {
+    !sizes.any(|(w, h)| (i32::from(w), i32::from(h)) == (width, height))
 }
 
 /// `link-status` of a connector whose link has failed. It stays until somebody sets it back to 0.
@@ -389,6 +431,7 @@ impl Monitor {
             hdr: None,
             can_vary: None,
             link_failed: false,
+            lacks_own_size: false,
         }
     }
 }
@@ -406,6 +449,14 @@ mod tests {
         assert_eq!(panel_size((600, 340), Some((160, 90))), (600, 340));
         assert_eq!(panel_size((600, 340), None), (600, 340));
         assert_eq!(panel_size((0, 0), Some((597, 336))), (0, 0));
+    }
+
+    #[test]
+    fn a_list_for_the_slowest_link_lacks_the_monitors_own_size() {
+        let slowest = [(1024, 768), (800, 600), (720, 576)];
+        assert!(lacks((2560, 2880), slowest.into_iter()));
+        assert!(!lacks((2560, 2880), slowest.into_iter().chain([(2560, 2880)])));
+        assert!(!lacks((1024, 768), slowest.into_iter()));
     }
 
     #[test]

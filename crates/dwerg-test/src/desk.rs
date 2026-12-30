@@ -236,6 +236,13 @@ impl Desk {
         )
     }
 
+    /// Starts one that is on the user's bus at this address, as in a session.
+    pub fn on_bus(outputs: &[&str], address: &str) -> Self {
+        let outputs = outputs.iter().map(ToString::to_string).collect();
+        let options = DeskOptions { outputs, clock: ClockKind::Virtual, shell: Vec::new() };
+        Self::begin(options, None, "", "--", &[("DWERG_DESK_BUS", Path::new(address))])
+    }
+
     /// Starts one that keeps its windows in this file, and has those of the session before from there.
     pub fn with_session(outputs: &[&str], settings: &str, file: &Path) -> Self {
         let outputs = outputs.iter().map(ToString::to_string).collect();

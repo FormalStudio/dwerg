@@ -2,20 +2,23 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     future::{pending, poll_fn},
     pin::Pin,
     task::Poll,
     time::Duration,
 };
 
-use futures_lite::{StreamExt, future};
+use futures_lite::future;
 use zbus::{
-    Connection, MatchRule, MessageStream,
-    fdo::{DBusProxy, NameOwnerChanged, PropertiesProxy},
+    Connection, MatchRule, Message,
+    fdo::{DBusProxy, PropertiesProxy},
+    message::Type,
     names::{BusName, InterfaceName},
     zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value},
 };
+
+use crate::bus::{Inbox, hear as hear_bus, owner};
 
 use super::{Channels, Event, Identity, News, PREFIX, Repeat, Report, cider, kopuz, label, unit};
 
@@ -34,13 +37,13 @@ pub async fn follow(bus: &Connection, channels: &Channels, hear: impl FnMut(Even
     let dbus = DBusProxy::new(bus).await?;
     // Every other name that comes or goes would wake the shell.
     let rule = MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
+        .msg_type(Type::Signal)
         .sender("org.freedesktop.DBus")?
         .interface("org.freedesktop.DBus")?
         .member("NameOwnerChanged")?
         .arg0ns(ROOT)?
         .build();
-    let mut owners = MessageStream::for_match_rule(rule, bus, None).await?;
+    let mut names = hear_bus(bus, [rule], Names { is_missed: true, ..Names::default() }).await?;
 
     let players: RefCell<Vec<(String, Later<'_, ()>)>> = RefCell::default();
     let come = |name: String| {
@@ -53,26 +56,28 @@ pub async fn follow(bus: &Connection, channels: &Channels, hear: impl FnMut(Even
         };
         players.borrow_mut().push((name, Box::pin(run)));
     };
-    for name in dbus.list_names().await? {
-        if name.starts_with(PREFIX) {
-            come(name.to_string());
+    let leaves = |name: &str| {
+        let known = players.borrow().iter().position(|(known, _)| known == name);
+        if let Some(known) = known {
+            drop(players.borrow_mut().remove(known));
+            tell(name, News::Left);
         }
-    }
+    };
     let changes = async {
-        while let Some(message) = owners.next().await {
-            let Some(signal) = NameOwnerChanged::from_message(message?) else { continue };
-            let change = signal.args()?;
-            let name = change.name().as_str();
-            if !name.starts_with(PREFIX) {
-                continue;
-            }
-            let known = players.borrow().iter().position(|(known, _)| known == name);
-            if let Some(known) = known {
-                drop(players.borrow_mut().remove(known));
-                tell(name, News::Left);
-            }
-            if change.new_owner().is_some() {
-                come(name.to_owned());
+        while let Some(name) = names.next_of(Names::take).await {
+            match name {
+                Named::One(name, is_there) => {
+                    leaves(&name);
+                    if is_there {
+                        come(name);
+                    }
+                }
+                Named::All => {
+                    let there = dbus.list_names().await?;
+                    let known: Vec<_> = players.borrow().iter().map(|(name, _)| name.clone()).collect();
+                    known.iter().for_each(|name| leaves(name));
+                    there.iter().filter(|name| name.starts_with(PREFIX)).for_each(|name| come(name.to_string()));
+                }
             }
         }
         Ok(())
@@ -84,10 +89,107 @@ pub async fn follow(bus: &Connection, channels: &Channels, hear: impl FnMut(Even
     future::or(changes, run).await
 }
 
+/// Players that come or go and wait. Whoever reads them waits for one answer at the most.
+const MAX_NAMES: usize = 1024;
+
+/// Which players have come or gone, each once with what it is now. Of more than there is room for all are looked at again.
+#[derive(Default)]
+struct Names {
+    changed: VecDeque<(String, bool)>,
+    is_missed: bool,
+}
+
+enum Named {
+    One(String, bool),
+    All,
+}
+
+impl Inbox for Names {
+    fn put(&mut self, message: &Message) {
+        let Some((name, new)) = owner(message).filter(|(name, _)| name.starts_with(PREFIX)) else { return };
+        self.changed.retain(|(other, _)| *other != name);
+        if self.changed.len() == MAX_NAMES {
+            self.changed.clear();
+            self.is_missed = true;
+        }
+        self.changed.push_back((name, !new.is_empty()));
+    }
+}
+
+impl Names {
+    fn take(&mut self) -> Option<Named> {
+        if std::mem::take(&mut self.is_missed) {
+            return Some(Named::All);
+        }
+        self.changed.pop_front().map(|(name, is_there)| Named::One(name, is_there))
+    }
+}
+
+/// The properties that [`report_of`] reads.
+const KEPT: [&str; 10] = [
+    "PlaybackStatus",
+    "Shuffle",
+    "LoopStatus",
+    "CanControl",
+    "CanPlay",
+    "CanPause",
+    "CanGoNext",
+    "CanGoPrevious",
+    "CanSeek",
+    "Metadata",
+];
+
+/// What a player says of itself. Of each property only the last value matters, and of its place the last.
+#[derive(Default)]
+struct Says {
+    player: String,
+    owner: String,
+    is_root: bool,
+    /// The values, and whether one has to be asked for.
+    changed: Option<(Props, bool)>,
+    seeked: Option<i64>,
+}
+
+impl Inbox for Says {
+    fn put(&mut self, message: &Message) {
+        let (header, body) = (message.header(), message.body());
+        if header.sender().is_none_or(|sender| sender.as_str() != self.owner) {
+            return;
+        }
+        match header.member().map(|member| member.as_str()) {
+            Some("PropertiesChanged") => match body.deserialize::<(String, Props, Vec<String>)>() {
+                Ok((interface, _, _)) if interface == ROOT => self.is_root = true,
+                Ok((_, mut values, invalid)) => {
+                    values.retain(|name, _| KEPT.contains(&&**name));
+                    let (known, is_asked) = self.changed.get_or_insert_default();
+                    known.extend(values);
+                    *is_asked |= !invalid.is_empty();
+                }
+                Err(error) => {
+                    tracing::warn!("{} tells something else than what has changed: {error}", self.player);
+                }
+            },
+            Some("Seeked") => self.seeked = body.deserialize().ok().or(self.seeked),
+            _ => {}
+        }
+    }
+}
+
+impl Says {
+    fn take(&mut self) -> Option<Wake> {
+        if std::mem::take(&mut self.is_root) {
+            return Some(Wake::Root);
+        }
+        let changed = self.changed.take().map(|(values, is_asked)| Wake::Changed(values, is_asked));
+        changed.or_else(|| self.seeked.take().map(Wake::Seeked))
+    }
+}
+
 /// What a player's own loop waits for.
 enum Wake {
-    Changed(zbus::Result<(bool, Props, bool)>),
-    Seeked(Option<i64>),
+    Root,
+    Changed(Props, bool),
+    Seeked(i64),
     Identity(Props),
     Report(Props),
     Position(Option<Duration>),
@@ -117,15 +219,11 @@ impl<T: Fn(&str, News)> Watched<'_, T> {
         }
         let properties =
             PropertiesProxy::builder(self.bus).destination(owner.inner().clone())?.path(PATH)?.build().await?;
-        let mut changes = properties.receive_properties_changed().await?;
-        let rule = MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .sender(owner.inner().clone())?
-            .path(PATH)?
-            .interface(PLAYER)?
-            .member("Seeked")?
-            .build();
-        let mut seeks = MessageStream::for_match_rule(rule, self.bus, None).await?;
+        let from = || MatchRule::builder().msg_type(Type::Signal).sender(owner.inner().clone())?.path(PATH);
+        let changes = from()?.interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?.build();
+        let seeks = from()?.interface(PLAYER)?.member("Seeked")?.build();
+        let says = Says { player: self.name.clone(), owner: owner.to_string(), ..Says::default() };
+        let mut says = hear_bus(self.bus, [changes, seeks], says).await?;
 
         let all = |interface| {
             let read = properties.get_all(InterfaceName::from_static_str_unchecked(interface));
@@ -146,22 +244,7 @@ impl<T: Fn(&str, News)> Watched<'_, T> {
         let mut playing = false;
         let mut title = String::new();
         loop {
-            let changed = async {
-                let Some(change) = changes.next().await else { return Wake::Gone };
-                let read = change.args().and_then(|change| {
-                    let values = change.changed_properties().iter();
-                    let values = values.map(|(name, value)| Ok((name.to_string(), value.try_to_owned()?)));
-                    let is_root = change.interface_name() == ROOT;
-                    Ok((is_root, values.collect::<zbus::Result<_>>()?, !change.invalidated_properties().is_empty()))
-                });
-                Wake::Changed(read)
-            };
-            let seeked = async {
-                match seeks.next().await {
-                    Some(message) => Wake::Seeked(message.ok().and_then(|seek| seek.body().deserialize().ok())),
-                    None => Wake::Gone,
-                }
-            };
+            let said = async { says.next_of(Says::take).await.unwrap_or(Wake::Gone) };
             let answered = future::or(
                 async { Wake::Identity(answer(&mut identity).await) },
                 future::or(async { Wake::Report(answer(&mut report).await) }, async {
@@ -172,34 +255,28 @@ impl<T: Fn(&str, News)> Watched<'_, T> {
                 answer(&mut link).await;
                 Wake::Unlinked
             };
-            let wake = future::or(future::or(changed, seeked), future::or(answered, unlinked)).await;
+            let wake = future::or(said, future::or(answered, unlinked)).await;
             let is_new = match wake {
                 Wake::Gone => return Ok(()),
-                Wake::Changed(Ok((true, ..))) => {
+                Wake::Root => {
                     identity = Some(Box::pin(all(ROOT)));
                     false
                 }
                 // What is asked for now is newer than what this says, or than what was asked for before it.
-                Wake::Changed(Ok((_, _, true))) => {
+                Wake::Changed(_, true) => {
                     report = Some(Box::pin(all(PLAYER)));
                     false
                 }
-                Wake::Changed(Ok((_, changed, _))) => {
+                Wake::Changed(changed, _) => {
                     known.extend(changed);
                     if report.is_some() {
                         report = Some(Box::pin(all(PLAYER)));
                     }
                     report.is_none()
                 }
-                Wake::Changed(Err(error)) => {
-                    tracing::warn!("{} tells something else than what has changed: {error}", self.name);
-                    false
-                }
                 Wake::Seeked(place) => {
-                    if let Some(place) = place {
-                        position = None;
-                        self.tell(News::Position(whole(place)));
-                    }
+                    position = None;
+                    self.tell(News::Position(whole(place)));
                     false
                 }
                 Wake::Identity(properties) => {
@@ -416,6 +493,39 @@ mod tests {
         assert_eq!(track(&[("mpris:trackid", "/track/1".into())]).track, Some(path));
         assert_eq!(track(&[("mpris:trackid", "track 1".into())]).track, None);
         assert_eq!(track(&[("xesam:title", "é".repeat(600).into())]).title.chars().count(), 512);
+    }
+
+    #[test]
+    fn what_a_player_says_is_the_last_of_each_and_it_comes_and_goes_once() {
+        use crate::bus::tests::{owned, signal};
+        let mut says = Says { owner: ":1.1".into(), ..Says::default() };
+        let changed = [PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged"];
+        for n in 0..1000_i64 {
+            let own = format!("Own{n}");
+            let values = HashMap::from([("Shuffle", Value::from(n == 999)), (&*own, n.into())]);
+            says.put(&signal(":1.1", changed, &(PLAYER, values, Vec::<&str>::new())));
+            says.put(&signal(":1.1", [PATH, PLAYER, "Seeked"], &n));
+            says.put(&signal(":1.9", [PATH, PLAYER, "Seeked"], &7_i64));
+        }
+        let Some(Wake::Changed(values, false)) = says.take() else { panic!("nothing has changed") };
+        assert_eq!((values.len(), is_set(&values, "Shuffle")), (1, Some(true)));
+        assert!(matches!(says.take(), Some(Wake::Seeked(999))));
+        assert!(says.take().is_none());
+
+        let mut names = Names::default();
+        let (name, other) = (format!("{PREFIX}one"), format!("{PREFIX}other"));
+        for by in [":1.1", "", ":1.2"] {
+            names.put(&owned(&name, by));
+            names.put(&owned(&other, ""));
+        }
+        assert!(matches!(names.take(), Some(Named::One(of, true)) if of == name));
+        assert!(matches!(names.take(), Some(Named::One(of, false)) if of == other));
+        assert!(names.take().is_none());
+        for n in 0..=MAX_NAMES {
+            names.put(&owned(&format!("{PREFIX}{n}"), ":1.1"));
+        }
+        assert!(matches!(names.take(), Some(Named::All)));
+        assert!(matches!(names.take(), Some(Named::One(_, true))));
     }
 
     /// The letters of an emoji are held together by one that can not be seen, which stays.

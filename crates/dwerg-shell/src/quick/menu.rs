@@ -12,7 +12,7 @@ use dwerg_services::{
     machine::{
         Known,
         bluetooth::DeviceState,
-        network::{ConnectionState, Failure, Security, Snapshot, Tunnel, WifiNetwork},
+        network::{ConnectionState, Failure, Security, Snapshot, Tunnel, WifiNetwork, outdated},
         power::{Keys, Profile},
         session::{Able, End},
     },
@@ -288,7 +288,8 @@ fn networks(from: &From) -> Vec<Line> {
         let is_locked = one.security.is_secured();
         let does = Does::Network(one.ssid.clone(), discriminant(&one.security));
         let row = Row::new(does, Some(icon), one.ssid.clone());
-        lines.push(Line::Row(Row { is_locked, ..row.mark(of_connection(one.state)) }));
+        let detail = outdated(one.security).map(SharedString::from);
+        lines.push(Line::Row(Row { is_locked, detail, ..row.mark(of_connection(one.state)) }));
         if let Some((_, asks, refused)) = from.joins.filter(|(name, ..)| *name == one.ssid) {
             let why = match refused {
                 Some(Failure::WrongPassword) => Some(words::WRONG_PASSWORD),
@@ -545,6 +546,21 @@ mod tests {
         // A press finds its row by the number.
         assert_ne!(does(&secured).number(), does(&open).number());
         assert_ne!(does(&secured).number(), does(&wep).number());
+    }
+
+    #[test]
+    fn a_network_with_security_of_before_wpa2_says_so() {
+        let detail = |security| {
+            let home = WifiNetwork { security, ..one("Home", 90, false, ConnectionState::Disconnected) };
+            let network = Snapshot { wifi_enabled: true, devices: Vec::new(), networks: vec![home] };
+            match networks(&from(&Known { network: Some(network), ..Known::default() })).remove(0) {
+                Line::Row(row) => row.detail,
+                line => panic!("{line:?}"),
+            }
+        };
+        assert_eq!(detail(Security::WpaPsk).as_deref(), Some("WPA"));
+        assert_eq!(detail(Security::Wep).as_deref(), Some("WEP"));
+        assert_eq!([Security::Wpa2Psk, Security::Sae, Security::Open].map(detail), [None, None, None]);
     }
 
     /// A scan every few seconds measures a little more or less, and nobody may join another network for that.

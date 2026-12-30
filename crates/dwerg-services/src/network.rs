@@ -1,6 +1,7 @@
 //! What NetworkManager has beside the networks to join: the page that a network wants signed in on, and the profiles of
 //! 802.1X. The name of a network says where somebody is, and so it is in what the user sees and in no log.
 
+pub mod connection;
 mod enterprise;
 
 use std::{collections::HashMap, time::Duration};
@@ -15,7 +16,9 @@ use zbus::{
     zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Type as Signature, Value},
 };
 
-pub use enterprise::{Authority, Enterprise, EnterpriseError, Inner, Keeps, Method, Profile, profiles, read, save};
+pub use enterprise::{
+    Authority, Enterprise, EnterpriseError, Inner, Keeps, Method, Profile, profiles, read, save, save_again,
+};
 
 use crate::{
     bus::name_of,

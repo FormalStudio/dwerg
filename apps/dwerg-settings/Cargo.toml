@@ -15,9 +15,11 @@ path = "src/main.rs"
 async-channel.workspace = true
 async-executor.workspace = true
 async-io.workspace = true
+async-lock.workspace = true
 chrono.workspace = true
 dwerg-services.workspace = true
 dwerg-plugin-api.workspace = true
+dwerg-protocol = { workspace = true, features = ["client"] }
 dwerg-settings.workspace = true
 dwerg-setup.workspace = true
 dwerg-setup-ui.workspace = true
@@ -47,8 +49,10 @@ zeroize.workspace = true
 nd = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
+dwerg-protocol = { workspace = true, features = ["client", "server"] }
 nd = { workspace = true, features = ["test"] }
 tempfile.workspace = true
+wayland-server.workspace = true
 
 [lints]
 workspace = true

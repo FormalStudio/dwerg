@@ -300,7 +300,7 @@ From [`design/nativedesktop-apps.md`](design/nativedesktop-apps.md). Nothing her
 | `org.gnome.NautilusPreviewer` | Trove answers it, 3L brings it into the session |
 | `org.kde.StatusNotifierWatcher` | 2M |
 | `org.freedesktop.ScreenSaver`, `gsd-screensaver-proxy` | 2K |
-| `org.gnome.ScreenSaver` | yes, by the lock. GTK's portal asks for it, and GNOME's own service, which ends without GNOME's shell, would leave a start pending on the user's bus that hangs the next GNOME session, 2E |
+| `org.gnome.ScreenSaver` | yes, by the lock and the screensaver. GTK's portal asks for it, and GNOME's own service, which ends without GNOME's shell, would leave a start pending on the user's bus that hangs the next GNOME session, 2E |
 | `org.gnome.keyring.SystemPrompter`, `PrivatePrompter` | 3D. The login's process has both before and after the shell, so the bus never starts `gcr-prompter` |
 | polkit agent | 2L |
 | `org.freedesktop.a11y.Manager` | yes, by the compositor, for the program with Orca's name. What is typed at the lock or into a password is told to nobody |
@@ -332,7 +332,7 @@ From [`design/nativedesktop-apps.md`](design/nativedesktop-apps.md). Nothing her
 | Portal: Notification | 3B |
 | Portal: Access, Account, AppChooser, DynamicLauncher | 3B |
 | Portal: Background | 2E for `RequestBackground`; `SetStatus` and which apps run without a window, 3B |
-| Portal: Inhibit | 3B, into the list of 2K |
+| Portal: Inhibit | 3B, into the list of 2K. Apps hear of the screensaver, and are asked before the session ends |
 | Portal: Usb, Wallpaper, Lockdown | **no** at first |
 | Portal: FileChooser | 2L routes it to Trove |
 | Portal: Print, Email | 2L routes them to the GTK backend |

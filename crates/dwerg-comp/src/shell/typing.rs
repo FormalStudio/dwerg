@@ -228,7 +228,8 @@ impl State {
         self.tell_modifiers();
     }
 
-    fn field(&self) -> (bool, Purpose) {
+    /// Whether a text field is in use, and what for.
+    pub(crate) fn field(&self) -> (bool, Purpose) {
         let field = self.text_field();
         // An app can say that a field is secret with its hint alone, whatever it is for.
         let secret = (ContentHint::HiddenText | ContentHint::SensitiveData).bits();
@@ -250,6 +251,7 @@ impl State {
             }
         }
         self.forget_commits();
+        self.tell_field(false);
     }
 
     /// The app hears of something else than commits next, from the user or from a program that types.
@@ -273,17 +275,20 @@ impl State {
         let same = open && into == focus.as_ref();
         let mut in_field = false;
         if matches!(request, dwerg_input_method_v1::Request::Paste) {
-            let way = if same && focus.is_some() { self.paste_clipboard() } else { Way::NotDelivered };
-            object.committed(way);
-            return;
+            let way = match focus.filter(|_| same) {
+                Some(focus) if self.types_into_x11() => return self.paste_after_x11(focus, object),
+                Some(_) => self.paste_clipboard(),
+                None => Way::NotDelivered,
+            };
+            return self.tell_way(object, way);
         }
         let way = match &request {
-            dwerg_input_method_v1::Request::Commit { text } if same && focus.is_none() => self.copy_text(text),
+            dwerg_input_method_v1::Request::Commit { text } if same && focus.is_none() => Some(self.copy_text(text)),
             dwerg_input_method_v1::Request::Commit { text } if same => {
                 in_field = self.type_text(text);
-                if in_field { Way::Typed } else { self.paste_text(text) }
+                if in_field { Some(Way::Typed) } else { self.paste_text(text, object) }
             }
-            _ => Way::NotDelivered,
+            _ => Some(Way::NotDelivered),
         };
         let Some(typing) = &mut self.shell.surfaces[i].typing else { return };
         match request {
@@ -296,7 +301,9 @@ impl State {
                 if open {
                     typing.commits.push(in_field.then_some(text.len() as u32));
                 }
-                object.committed(way);
+                if let Some(way) = way {
+                    self.tell_way(object, way);
+                }
             }
             dwerg_input_method_v1::Request::TakeBack => {
                 if let Some(bytes) = typing.commits.pop().flatten() {

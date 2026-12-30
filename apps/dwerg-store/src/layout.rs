@@ -130,27 +130,34 @@ pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
     h_flex().items_center().gap(px(14.)).child(art).child(words)
 }
 
+/// The picture to show at a width, and how large it is itself. It is only ever fetched: the kit takes a plain string for a file
+/// of the user where it is no address.
+fn source_of(shot: &Screenshot, width: f32) -> Option<(ImageSource, u32, u32)> {
+    let picture = shot.at_least((width * 2.) as u32)?;
+    Some((ImageSource::url(picture.url.clone()), picture.width, picture.height))
+}
+
+#[test]
+fn a_picture_of_a_catalog_is_never_read_as_a_file() {
+    for url in ["/dev/zero", "file:///etc/hostname", "data:image/png;base64,iVBORw0KGgo=", "https://example.org/1.png"]
+    {
+        let images = vec![dwerg_store::Image { url: url.into(), width: 0, height: 0 }];
+        let source = source_of(&Screenshot { caption: None, images }, 100.).map(|it| it.0);
+        assert_eq!(source, Some(ImageSource::Url(url.into())));
+    }
+}
+
 pub(crate) fn picture(shot: &Screenshot, name: &str, width: f32, height: f32) -> Option<AnyElement> {
-    let source = shot.at_least((width * 2.) as u32)?;
+    let (source, own_width, own_height) = source_of(shot, width)?;
     let alt = shot.caption.clone().unwrap_or_else(|| format!("{name} screenshot"));
     // Both sides must be definite or GPUI uses the picture's natural aspect for the placeholder.
-    let (w, h) = if source.width > 0 && source.height > 0 {
-        let aspect = source.width as f32 / source.height as f32;
+    let (w, h) = if own_width > 0 && own_height > 0 {
+        let aspect = own_width as f32 / own_height as f32;
         (width.min(height * aspect), height.min(width / aspect))
     } else {
         (width, height)
     };
-    Some(
-        image(ImageSource::url(source.url.clone()))
-            .alt(alt)
-            .still()
-            .contain()
-            .w(px(w))
-            .h(px(h))
-            .flex_none()
-            .rounded(px(10.))
-            .into_any_element(),
-    )
+    Some(image(source).alt(alt).still().contain().w(px(w)).h(px(h)).flex_none().rounded(px(10.)).into_any_element())
 }
 
 pub(crate) fn paragraphs(blocks: &[Block]) -> Div {

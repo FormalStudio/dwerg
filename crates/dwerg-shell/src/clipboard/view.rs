@@ -124,7 +124,7 @@ impl Clipboard {
                 };
                 picker.history.at = at;
                 if event.click_count() == 2 {
-                    picker.choose(false);
+                    picker.choose(false, cx);
                 }
                 cx.notify();
             }))
@@ -267,8 +267,12 @@ impl Render for Clipboard {
                     .child(self.button(if entry.pinned { "Unpin" } else { "Pin" }, false, &style, cx, Self::pin))
                     .child(self.button("Delete", false, &style, cx, Self::remove))
                     .child(div().flex_1())
-                    .when(paste, |row| row.child(self.button("Copy", false, &style, cx, |p, _| p.choose(true))))
-                    .child(self.button(if paste { "Paste" } else { "Copy" }, true, &style, cx, |p, _| p.choose(false)))
+                    .when(paste, |row| row.child(self.button("Copy", false, &style, cx, |p, cx| p.choose(true, cx))))
+                    .child(
+                        self.button(if paste { "Paste" } else { "Copy" }, true, &style, cx, |p, cx| {
+                            p.choose(false, cx)
+                        }),
+                    )
             };
             (content, footer)
         } else {

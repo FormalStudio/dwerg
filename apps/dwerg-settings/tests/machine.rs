@@ -39,6 +39,7 @@ struct Settings<'a> {
 
 impl<'a> Settings<'a> {
     fn open(cx: &'a mut TestApp) -> Self {
+        cx.set_global(Chrome(Rc::new(Yes)));
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("settings.toml");
         fs::write(&file, "").unwrap();
@@ -145,6 +146,27 @@ fn networks(all: Vec<WifiNetwork>) -> News {
         device(DeviceKind::Wired, "eth0", ConnectionState::Unknown),
     ];
     News::Told(Told::Network(Some(Snapshot { wifi_enabled: true, devices, networks: all })))
+}
+
+#[nd::test]
+fn escape_returns_to_the_network_that_asked_for_a_password(cx: &mut TestApp) {
+    let mut app = Settings::open(cx);
+    app.hear(networks(vec![network("Home", 90, Security::Wpa2Psk, false)]));
+    app.page(Page::Network);
+    let id = app.window.id();
+    for from in ["network-Home", "network-hidden-join", "network-proxy"] {
+        assert!(app.cx.focus_id(id, from), "{from}");
+        app.press(from);
+        if from == "network-Home" {
+            assert!(app.node(PASSWORD).is_some());
+        } else {
+            assert!(app.node("back").is_some(), "{from}");
+        }
+        app.cx.dispatch_keystroke(id, &gpui::Keystroke::parse("escape").unwrap());
+        app.cx.run_until_idle();
+        assert!(app.node(PASSWORD).is_none());
+        assert_eq!(app.cx.focused(id), Some(app.node(from).unwrap().id), "{from}");
+    }
 }
 
 #[nd::test]
@@ -754,4 +776,57 @@ fn adaptive_level_sends_the_last_value_and_cancels_on_disconnect(cx: &mut TestAp
     set.mode = Some(Noise::Cancelling);
     app.hear(report(&set));
     assert!(app.node(id).is_none());
+}
+
+#[nd::test]
+fn device_details_follow_the_paired_device_and_the_list_has_keyboard_controls(cx: &mut TestApp) {
+    let mut app = Settings::open(cx);
+    let device = bluetooth::Device { path: "/mouse".into(), alias: "Mouse".into(), paired: true, ..Default::default() };
+    let devices = |devices| {
+        News::Told(Told::Bluetooth(bluetooth::Bluetooth { exists: true, is_on: true, devices, ..Default::default() }))
+    };
+    app.hear(devices(vec![device]));
+    app.page(Page::Bluetooth);
+    let window = app.window.id();
+    let open = "device-details-/mouse";
+    assert!(app.cx.focus_id(window, open));
+    app.press(open);
+    assert!(app.node("bt-name-row").is_some());
+    app.hear(devices(Vec::new()));
+    assert!(app.node("bt-name-row").is_none() && app.node("no-devices-row").is_some());
+
+    let buds = bluetooth::Device { path: "/buds".into(), paired: true, trusted: true, ..Default::default() };
+    app.hear(devices(vec![buds]));
+    app.hear(News::Told(Told::Headphones(vec![dwerg_services::headphones::Headset {
+        path: "/buds".into(),
+        ..Default::default()
+    }])));
+    app.press("device-details-/buds");
+    app.press("bt-headphones");
+    assert!(app.node("headphones.auto-connect").is_some());
+
+    let saved = network("Guest", 81, Security::Wpa2Psk, true);
+    let away = WifiNetwork { visible: false, ..network("Hotel", 0, Security::Wpa2Psk, true) };
+    let active = WifiNetwork { state: ConnectionState::Connected, ..network("Cafe", 66, Security::Open, false) };
+    app.hear(networks(vec![saved, away, active]));
+    app.page(Page::Network);
+    for id in ["Guest", "Hotel", "Cafe", "eth0"] {
+        let control = format!("network-details-{id}");
+        assert!(app.cx.focus_id(window, &control));
+        app.press(&control);
+        assert!(app.node("back").is_some() && app.node(&control).is_none(), "{id}");
+        app.press("back");
+        assert!(app.node(&control).is_some(), "{id}");
+    }
+}
+
+#[nd::test]
+fn network_details_close_when_the_network_goes(cx: &mut TestApp) {
+    let mut app = Settings::open(cx);
+    app.hear(networks(vec![network("Guest", 81, Security::Wpa2Psk, true)]));
+    app.page(Page::Network);
+    app.press("network-details-Guest");
+    assert!(app.node("network-details-eth0").is_none());
+    app.hear(networks(Vec::new()));
+    assert!(app.node("network-details-eth0").is_some(), "the page of a network that is gone stays");
 }

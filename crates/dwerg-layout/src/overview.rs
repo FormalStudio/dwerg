@@ -39,10 +39,9 @@ pub struct Placement {
     /// Every window on those that is not minimized, the lowest of each workspace first. One in no list is there on the
     /// desktop only.
     pub windows: Vec<(WindowId, Rect)>,
-    /// The room for the dash, which is centred in it. Empty on the desktop and on an output that is not the primary one,
-    /// and so are `search` and `grid`.
+    /// The room for the dash, which is centred in it. Empty on the desktop.
     pub dash: Rect,
-    /// The search entry.
+    /// The search entry. Empty on the desktop and on an output that is not the primary one, and so is `grid`.
     pub search: Rect,
     /// The room for the app grid. It is there in [`View::Apps`]; in the other views it is below the output.
     pub grid: Rect,
@@ -67,7 +66,7 @@ const DESKTOP_GAP: f64 = 100.;
 const GAP: f64 = 24.;
 /// A workspace beside the active one.
 const INACTIVE: f64 = 0.94;
-/// What a workspace has on an output without dash and search.
+/// What a workspace has at most on an output without the search entry.
 const SECONDARY: f64 = 0.8;
 /// The workspace over the app grid, of the work area's height.
 const SMALL: f64 = 0.15;
@@ -125,8 +124,11 @@ impl Desktop {
         let screen = Rect { x: 0., y: 0., ..on.rect };
         let local = |r: Rect| Rect { x: r.x - on.rect.x, y: r.y - on.rect.y, ..r };
         let area = local(if view == View::Desktop { on.work_area() } else { on.beside_bar() });
-        let mut placement =
-            if primary && view != View::Desktop { controls(screen, area, view) } else { Placement::default() };
+        let mut placement = match view {
+            View::Desktop => Placement::default(),
+            _ if primary => controls(screen, area, view),
+            _ => Placement { dash: dash_room(screen, area), ..Placement::default() },
+        };
         if primary && view != View::Desktop && row.len() > 2 {
             let ids: Vec<_> = row.iter().map(|w| w.id).collect();
             placement.strip = Some(strip(screen, area, view, &ids, index));
@@ -217,6 +219,12 @@ fn dash(screen: Rect) -> f64 {
     DASH.min((screen.height * 0.16).floor())
 }
 
+/// The room for the dash at the lower edge, which every output has.
+fn dash_room(screen: Rect, area: Rect) -> Rect {
+    let dash = dash(screen);
+    Rect::new(area.x, area.y + area.height - dash, area.width, dash - DASH_EDGE)
+}
+
 fn small_height(area: Rect) -> f64 {
     (area.height * SMALL).floor()
 }
@@ -225,7 +233,7 @@ fn below_search(screen: Rect, area: Rect) -> f64 {
     area.y + SEARCH_ROW + spacing(screen)
 }
 
-/// What only the primary output has.
+/// What the primary output has.
 fn controls(screen: Rect, area: Rect, view: View) -> Placement {
     let bottom = area.y + area.height;
     let dash = dash(screen);
@@ -233,7 +241,7 @@ fn controls(screen: Rect, area: Rect, view: View) -> Placement {
     let top = below_search(screen, area) + STRIP_BELOW + small_height(area) + spacing(screen);
     let grid = Rect::new(area.x, top, area.width, (bottom - dash - spacing(screen) - top).max(0.));
     Placement {
-        dash: Rect::new(area.x, bottom - dash, area.width, dash - DASH_EDGE),
+        dash: dash_room(screen, area),
         search: search.centered(Size { width: SEARCH.width.min(area.width), ..SEARCH }),
         grid: if view == View::Apps { grid } else { Rect { y: screen.height, ..grid } },
         ..Placement::default()
@@ -249,7 +257,9 @@ fn room(output: &Output, area: Rect, view: View, primary: bool, strip: bool) -> 
         room.centered(Size::new(height * shape, height))
     };
     if !primary {
-        return within(area.centered(Size::new(area.width * SECONDARY, area.height * SECONDARY)));
+        let free = (area.height - dash(screen) - 2. * spacing(screen)).max(0.);
+        let above = Rect::new(area.x, area.y + spacing(screen), area.width, free);
+        return within(above.centered(Size::new(area.width * SECONDARY, free.min(area.height * SECONDARY))));
     }
     let wide = |y: f64, height: f64| Rect::new(area.x + 2. * GAP, y, (area.width - 4. * GAP).max(0.), height.max(0.));
     let top = below_search(screen, area);

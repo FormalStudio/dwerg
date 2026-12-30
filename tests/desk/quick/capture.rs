@@ -4,6 +4,10 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 use super::*;
 
+mod overview;
+
+use overview::clipboard;
+
 fn program_in(folder: &Path, name: &str, body: &str) {
     let path = folder.join(name);
     fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
@@ -35,14 +39,6 @@ fn studio(home: &Path, output: &str) -> Desk {
 }
 
 fn studio_with(home: &Path, outputs: &[&str], settings: &str) -> Desk {
-    program_in(
-        home,
-        "wl-copy",
-        r#"
-[ "$*" = "--type image/png" ]
-cat > "$HOME/copy"
-mv "$HOME/copy" "$HOME/clipboard""#,
-    );
     let path = format!("PATH={}:/usr/bin:/bin", home.display());
     let pictures = format!("XDG_PICTURES_DIR={}/Pictures", home.display());
     let home = format!("HOME={}", home.display());
@@ -62,15 +58,22 @@ fn begin(desk: &Desk) {
 }
 
 fn saved(stage: &Stage, home: &Path) -> Image {
-    let copy = home.join("clipboard");
-    stage.desk.until("the tool is gone and the picture copied", |report| !selecting(report) && copy.exists());
-    let mut files = fs::read_dir(home.join("Pictures/Screenshots")).unwrap();
-    let path = files.next().unwrap().unwrap().path();
-    assert!(files.next().is_none(), "more than one picture was saved");
-    let bytes = fs::read(path).unwrap();
-    assert!(bytes == fs::read(copy).unwrap(), "the clipboard has a different picture");
-    let picture = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap().to_rgba8();
-    Image { width: picture.width(), height: picture.height(), pixels: picture.into_raw() }
+    let mut copy = None;
+    stage.desk.until("the tool is gone and the picture copied", |report| {
+        copy = clipboard(&stage.desk);
+        !selecting(report) && copy.is_some()
+    });
+    let pictures = || fs::read_dir(home.join("Pictures/Screenshots")).into_iter().flatten().flatten();
+    let mut picture = None;
+    stage.desk.until("the picture is saved", |_| {
+        picture = pictures().next().and_then(|file| image::open(file.path()).ok());
+        picture.is_some()
+    });
+    assert_eq!(pictures().count(), 1, "more than one picture was saved");
+    let picture = picture.unwrap().to_rgba8();
+    let picture = Image { width: picture.width(), height: picture.height(), pixels: picture.into_raw() };
+    assert!(copy.unwrap() == picture, "the clipboard has a different picture");
+    picture
 }
 
 #[test]
@@ -81,7 +84,7 @@ fn escape_saves_nothing_and_enter_takes_the_display_without_the_popup() {
     begin(&desk);
     stage.key(ESCAPE);
     stage.rest(|report| !selecting(report));
-    assert!(!home.path().join("clipboard").exists());
+    assert!(clipboard(&stage.desk).is_none());
     assert!(!home.path().join("Pictures/Screenshots").exists());
     stage.settle();
     let before = stage.desk.capture(1);
@@ -120,7 +123,7 @@ fn enter_follows_the_pointer_across_displays_and_escape_closes_both() {
     stage.point(300., 300.);
     stage.key(ESCAPE);
     stage.rest(|r| !selecting(r));
-    assert!(!home.path().join("clipboard").exists());
+    assert!(clipboard(&stage.desk).is_none());
     begin(&desk);
     stage.point(1500., 300.);
     stage.key(ENTER);
@@ -186,7 +189,7 @@ fn selection_ignores_windows_and_a_click_cannot_save_the_wrong_picture() {
     stage.click(LEFT);
     stage.settle();
     assert!(selecting(&stage.desk.report()));
-    assert!(!home.path().join("clipboard").exists());
+    assert!(clipboard(&stage.desk).is_none());
     stage.key(4); // 3, Window
     stage.settle();
     let above_bar = (0, 0, 1200, 660);
@@ -256,7 +259,7 @@ fn the_toolbar_never_starts_a_selection_and_cancel_never_saves() {
     }
     stage.rest(|r| !selecting(r));
     stage.settle();
-    assert!(!home.path().join("clipboard").exists());
+    assert!(clipboard(&stage.desk).is_none());
     assert!(!home.path().join("Pictures/Screenshots").exists());
 }
 
@@ -397,7 +400,7 @@ fn a_mirror_lit_during_readback_refuses_the_local_frozen_picture() {
             || r.surfaces.iter().any(|surface| surface.role == u32::from(dwerg_test::Role::Banner) && surface.open)
     });
     assert!(!selecting(&report), "the local picture was delivered after mirroring started");
-    assert!(!home.path().join("clipboard").exists());
+    assert!(clipboard(&stage.desk).is_none());
     assert!(!home.path().join("Pictures/Screenshots").exists());
 }
 
@@ -440,7 +443,7 @@ fn annotating_on_the_other_display_redacts_native_pixels_before_copying() {
     let mut open = report.surfaces.iter().filter(|s| s.name == "screenshot" && s.open);
     assert_eq!(open.next().unwrap().output, 2);
     assert!(open.next().is_none());
-    assert!(!home.path().join("clipboard").exists());
+    assert!(clipboard(&stage.desk).is_none());
     stage.key(34); // G
     stage.point(1200. + 540., 290.);
     stage.button(true);
@@ -529,7 +532,7 @@ printf video"#,
         if !window {
             assert!(pixels.len() >= 1200 * 800 * 4);
         }
-        assert!(!home.path().join("clipboard").exists());
+        assert!(clipboard(&stage.desk).is_none());
         assert!(!selecting(&stage.desk.report()));
     }
 }

@@ -10,6 +10,7 @@ mod background;
 mod compose;
 mod emoji;
 mod look;
+mod qt;
 mod share;
 mod tabs;
 mod x11;

@@ -30,11 +30,12 @@ use pipewire::{
 use rustix::time::{TimerfdClockId, TimerfdFlags, timerfd_create};
 use wayland_client::{Connection, EventQueue, backend::WaylandError};
 
-pub use dwerg_protocol::share::client::dwerg_share_v1::Yes;
+use dwerg_protocol::share::client::dwerg_control_v1::DwergControlV1;
+pub use dwerg_protocol::share::client::dwerg_share_v1::{Device, Yes};
 use state::{Heard, State};
 
 /// What an app wants to see.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Wish {
     /// The app.
     pub app_id: String,
@@ -50,6 +51,26 @@ pub struct Wish {
     pub lasts: bool,
     /// What it was allowed before. When all of it is there the user is not asked.
     pub known: Vec<Known>,
+    /// What it wants to do beside that in place of the user's hands. With any of it, it can go without pictures.
+    pub devices: Device,
+    /// What it was allowed of that before.
+    pub known_devices: Device,
+}
+
+impl Default for Wish {
+    fn default() -> Self {
+        Self {
+            app_id: String::new(),
+            displays: false,
+            windows: false,
+            several: false,
+            pointer: Pointer::default(),
+            lasts: false,
+            known: Vec::new(),
+            devices: Device::empty(),
+            known_devices: Device::empty(),
+        }
+    }
 }
 
 /// Something that was shared, as it can be found again.
@@ -94,10 +115,38 @@ pub struct Node {
 pub enum Event {
     /// It can be read, with a stream for each source in their order.
     Started(Vec<Node>, Yes),
+    /// The same for one that also does what hands do, which comes before it.
+    Controls(Control),
     /// The user said no.
     Refused,
     /// It is over, or did not begin.
     Ended,
+}
+
+/// The way in for an app that does what hands do. It works for as long as the cast lasts.
+#[derive(Clone, Debug)]
+pub struct Control {
+    connection: Connection,
+    object: DwergControlV1,
+    /// The displays: left, top, width and height.
+    pub zones: Vec<[i32; 4]>,
+}
+
+impl PartialEq for Control {
+    fn eq(&self, other: &Self) -> bool {
+        self.object == other.object
+    }
+}
+
+impl Eq for Control {}
+
+impl Control {
+    /// Does something, now.
+    pub fn does(&self, what: impl FnOnce(&DwergControlV1)) {
+        what(&self.object);
+        // What the socket has no room for goes with the next one.
+        self.connection.flush().ok();
+    }
 }
 
 /// Something that is cast until this is dropped.
@@ -195,7 +244,9 @@ fn run(
     ends: Receiver<()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let main = MainLoopRc::new(None)?;
-    let core = ContextRc::new(&main, None)?.connect_rc(None)?;
+    // An app that is to have the hands and no pictures has them where PipeWire is not running as well.
+    let sees = wish.displays || wish.windows;
+    let core = sees.then(|| ContextRc::new(&main, None)?.connect_rc(None)).transpose()?;
     let timer = Rc::new(timerfd_create(TimerfdClockId::Monotonic, TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK)?);
     let heard = Inbox::default();
     let (queue, share) = State::ask(connection, wish)?;
@@ -214,7 +265,7 @@ fn run(
             quits.upgrade().iter().for_each(|main| main.quit());
         }
     };
-    let _core = core.add_listener_local().error(of_core).register();
+    let _core = core.as_ref().map(|core| core.add_listener_local().error(of_core).register());
     let turns = turn.clone();
     let fd = connection.backend().poll_fd().as_raw_fd();
     let _wayland = main.loop_().add_io(fd, IoFlags::IN | IoFlags::ERR | IoFlags::HUP, move |_| {

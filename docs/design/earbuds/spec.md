@@ -32,18 +32,28 @@ the volume icon: open, or step the noise control by one mode per wheel click.
 the lowest battery in `caption` ("Adaptive, 79%"), `pan-end` at the end. 6 px under it the switch in its small size,
 338 px wide, then 12 px. Other devices keep GNOME's 37 px row. The rest of quick settings dims as with any open menu.
 
-**Moment.** Role `osd`, at the bottom centre where every OSD stands, in GNOME's OSD colours in both modes: `#2e2e33`,
-white, second text `#c2c2c4`.
+**Moment.** The headset chip shares the volume OSD's size and position. At 11 pt it measures 248 by 63 px, with
+fully round ends. It stays at the bottom centre as readings arrive and the connection changes. See the
+[dark](place-dark-1x.png) and [light](place-light-1x.png) examples.
 
-* 118 px high, 36 px corners, 17 px by 24 px of padding, as wide as it needs.
-* The things on a floor 62 px high, at 1.3 px per mm or what fits in 62 px, 16 px apart. 6 px under each its percentage in `caption`, bold.
-* 24 px to the right the name in `title` over one line in `#c2c2c4`: "Connected", "Battery low".
-* **Connected:** 3 s. The case is left out when it has not reported since the lid was last open.
-* **A case opens and the headset is not connected here:** 6 s, with a "Connect" button in place of the line: 32 px high,
-  16 px corners, white at 13 %. It turns into "Connecting…", then "Connected", without the moment moving.
-* **Battery low:** 3 s, once at 20 % and once at 10 %, never while charging.
-* The pointer on it holds it. Leaving it closes it 1 s later. It never takes the keyboard.
-* Not while the panel is open, not on the lock screen, not in Do Not Disturb. The low battery one ignores Do Not Disturb.
+* The shell uses its OSD background and text colours in both schemes. The edge uses the text colour at 2 %.
+  Allow 10 px at either end and 8 px between items.
+* Show the Bluetooth row's picture in a 44 by 38 px space. Use the paired buds or the whole headset, with
+  `audio-headphones` at 28 px when there is no picture. The individual buds and case stay in the panel.
+* Put the name in `title` above a single line of `body` at 72 % opacity. Ellipsise a long name.
+  Leave 16 px after the status, then show a 16 px battery icon and the lower bud reading or the headset's charge
+  in `title`, 6 px apart. Omit the reading until the headset reports it. At 20 % or less, use `#ff938c` unless charging.
+* Show "Connected" for 3 s. A click on the chip opens the panel.
+* When a case opens nearby, show the charge or "Nearby" under the name and a "Connect" button at the end for 6 s.
+  The button is 80 by 36 px with round ends and a 13 % fill. While connecting, hide the button and show
+  "Connecting…". On failure, replace the reading with "Connect failed" in `caption` and show the button again.
+  With `headphones.auto-connect` on (the default), connect once when the case opens with both paired, trusted buds
+  charging inside. Otherwise offer Connect. After a manual disconnect, wait for the next opening after a close
+  or a loss of contact lasting eight seconds.
+* Show "Battery low" for 3 s with the charge of the bud that crossed 20 % or 10 %. Warn once per threshold per bud,
+  never while charging. When both cross together, show the lower charge and announce both readings.
+* The pointer holds the chip open. Leaving closes it 1 s later. It never takes the keyboard.
+* Hide the chip while the panel is open or the screen is locked. Only low battery warnings bypass Do Not Disturb.
 
 **Mode OSD.** 63 px high, fully round, 22 px, the mode's icon at 32 px, 18 px, its name in `title`, 28 px. 1.5 s after the
 last press. It takes no clicks.

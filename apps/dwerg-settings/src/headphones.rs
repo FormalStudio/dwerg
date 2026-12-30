@@ -3,7 +3,10 @@
 mod advanced;
 pub(crate) use advanced::Drafts;
 
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use dwerg_services::{
     headphones::{Headset, Level, Noise},
@@ -12,6 +15,13 @@ use dwerg_services::{
 use nd::{components::media::ImageSource, prelude::*};
 
 use crate::{Model, prefs, sound};
+
+static PRODUCTS: OnceLock<PathBuf> = OnceLock::new();
+
+/// The test desktop runs before the package is installed.
+pub fn headphone_pictures(directory: PathBuf) {
+    PRODUCTS.get_or_init(|| directory);
+}
 
 pub fn groups(model: &Entity<Model>, cx: &App) -> Vec<prefs::Group> {
     let known = model.read(cx).machine().known();
@@ -39,7 +49,8 @@ fn readings(set: &Headset, cx: &App) -> AnyElement {
     let part = |file: &str, name: &'static str, level: Option<Level>| {
         let mut column = v_flex().items_center().gap(px(4.)).flex_1().min_w_0();
         if !set.model.is_empty() && set.model.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
-            let path = PathBuf::from("/usr/share/dwerg/earbuds").join(format!("{}_{file}.webp", set.model));
+            let root = PRODUCTS.get().map_or(Path::new("/usr/share/dwerg/earbuds"), |dir| dir.as_path());
+            let path = root.join(format!("{}_{file}.webp", set.model));
             column = column.child(image(ImageSource::path(path)).still().contain().w_full().h(px(84.)));
         }
         column = column.child(text(name).text_size(px(13.)).text_color(cx.theme().text.secondary));
@@ -71,12 +82,13 @@ fn connection(set: &Headset, device: Option<&Device>, model: &Entity<Model>, cx:
     let disconnect = |ask: &Ask| matches!(ask, Ask::Device(it, false) if it.path == set.path);
     let help = machine.refused(disconnect).map(|_| "Couldn’t disconnect. Try again.".to_owned());
     let model = model.clone();
-    let button = button(id, "Disconnect")
-        .tooltip(format!("Disconnect {name}"))
-        .disabled(machine.is_asked(disconnect))
-        .on_click(move |_: &ClickEvent, _, cx| {
-            model.update(cx, |model, cx| model.ask(Ask::Device(to.clone(), false), cx));
-        });
+    let disabled = machine.is_asked(disconnect);
+    let button =
+        button(id, "Disconnect").tooltip(format!("Disconnect {name}")).tab_stop(!disabled).disabled(disabled).on_click(
+            move |_: &ClickEvent, _, cx| {
+                model.update(cx, |model, cx| model.ask(Ask::Device(to.clone(), false), cx));
+            },
+        );
     row.help(help).control(button).build(cx)
 }
 
@@ -101,7 +113,7 @@ fn noise(set: &Headset, model: &Entity<Model>, cx: &App) -> AnyElement {
         }
         let status = "Another app controls these headphones";
         let model = model.clone();
-        let retry = button(format!("{id}-retry"), "Retry").on_click(move |_: &ClickEvent, _, cx| {
+        let retry = button(format!("{id}-retry"), "Retry").focusable().on_click(move |_: &ClickEvent, _, cx| {
             model.update(cx, |model, cx| model.ask(Ask::RetryHeadphones, cx));
         });
         return row.help([status.into()]).control(retry).build(cx);
@@ -117,10 +129,12 @@ fn noise(set: &Headset, model: &Entity<Model>, cx: &App) -> AnyElement {
         None
     };
     let (to, path, modes) = (model.clone(), set.path.clone(), set.modes.clone());
+    let disabled = pending || set.worn == Some(false);
     let control = select(id, set.modes.iter().copied().map(name))
         .label("Noise Control")
         .selected(selected.unwrap_or_default())
-        .disabled(pending || set.worn == Some(false))
+        .tab_stop(!disabled)
+        .disabled(disabled)
         .on_change(move |change: &SelectChanged, _, cx| {
             if let Some(&mode) = modes.get(change.index) {
                 to.update(cx, |model, cx| model.ask(Ask::Noise(path.clone(), mode), cx));

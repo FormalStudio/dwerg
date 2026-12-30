@@ -174,6 +174,8 @@ pub struct Gpu {
     pub integrated: bool,
     /// What it can read, from its renderer or from a table that was made once and kept.
     pub formats: FormatSet,
+    /// What it can draw into. NVIDIA reads linear buffers of others and draws into none.
+    pub drawn: FormatSet,
 }
 
 /// What the lowest plane of an output shows without anything being drawn.

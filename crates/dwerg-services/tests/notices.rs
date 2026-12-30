@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
     sync::{
@@ -15,16 +15,17 @@ use std::{
 use async_io::{Timer, block_on};
 use dwerg_services::{
     asked::{self, Asks},
+    live::{Change, Progress, Source},
     notices::{Act, BUTTONS, Button, End, Event, Id, Notice, Notices, Picture, Urgency},
 };
 use futures_lite::{StreamExt, future};
 use zbus::{
-    Connection, MatchRule, MessageStream,
+    Connection, MatchRule, Message, MessageStream,
     connection::Builder,
     fdo::DBusProxy,
     interface,
     message::Type,
-    zvariant::{OwnedValue, Value},
+    zvariant::{OwnedObjectPath, OwnedValue, Value},
 };
 
 struct Bus {
@@ -537,5 +538,149 @@ fn a_script_can_replace_before_the_departure_signal_is_read() {
                 .join()
                 .unwrap();
         });
+    });
+}
+
+/// How long everybody may wait for an answer while a burst is worked off.
+const BOUND: Duration = Duration::from_secs(10);
+
+/// Has a burst reach the shell's server before that reads any of it, and then runs `test` while the server does.
+fn burst<T: Send>(
+    sends: impl AsyncFnOnce(&Bus) -> T + Send,
+    test: impl AsyncFnOnce(&Bus, T, async_channel::Receiver<Change>),
+) {
+    let bus = Bus::start();
+    block_on(async {
+        let (tells, told) = async_channel::unbounded();
+        let (gives, given) = async_channel::bounded(1);
+        let live = |change, _| tells.try_send(change).unwrap();
+        let serves = async {
+            Notices::serve_live(Some(&bus.address), |_| {}, live, |server| gives.try_send(server).unwrap())
+                .await
+                .unwrap();
+            panic!("the bus is gone");
+        };
+        let test = async {
+            let _server = given.recv().await.unwrap();
+            // What follows the signals runs on this thread, so it waits until the burst is there.
+            let sends = || {
+                let late = async {
+                    Timer::after(BOUND).await;
+                    panic!("the burst does not get onto the bus");
+                };
+                block_on(future::or(sends(&bus), late))
+            };
+            let sent = std::thread::scope(|scope| scope.spawn(sends).join().unwrap());
+            let late = async {
+                Timer::after(BOUND).await;
+                panic!("the burst holds up the answers");
+            };
+            future::or(test(&bus, sent, told), late).await;
+        };
+        future::or(test, serves).await;
+    });
+}
+
+/// 200 senders that each send a finished activity and leave without waiting for the answer, by their names.
+async fn many_leave(bus: &Bus) -> BTreeSet<String> {
+    let mut apps = Vec::new();
+    for _ in 0..200 {
+        apps.push(bus.connect().await);
+    }
+    let hints = Hints::from([("x-dwerg-live", "task".into()), ("x-dwerg-live-state", "done".into())]);
+    let said = ("Boats", 0_u32, "", "Crossing", "", Vec::<&str>::new(), hints, 0_i32);
+    let name = "org.freedesktop.Notifications";
+    let call = Message::method_call("/org/freedesktop/Notifications", "Notify").unwrap();
+    let call = call.interface(name).unwrap().destination(name).unwrap().build(&said).unwrap();
+    for app in &apps {
+        app.send(&call).await.unwrap();
+    }
+    let senders: BTreeSet<_> = apps.iter().map(|app| app.unique_name().unwrap().to_string()).collect();
+    for app in apps {
+        app.close().await.unwrap();
+    }
+    // The bus has told of each departure once none of them is on it.
+    let last = bus.connect().await;
+    let names = DBusProxy::new(&last).await.unwrap();
+    while names.list_names().await.unwrap().iter().any(|name| senders.contains(name.as_str())) {
+        Timer::after(Duration::from_millis(5)).await;
+    }
+    senders
+}
+
+#[test]
+fn what_senders_say_that_leave_at_once_is_all_told() {
+    burst(many_leave, async |_, senders, told| {
+        // One that has left before the server has got to its call has nothing that its departure could end.
+        let (mut shown, mut left) = (BTreeSet::new(), BTreeSet::new());
+        while shown.len() < senders.len() {
+            match told.recv().await.unwrap() {
+                Change::Set(activity) => {
+                    assert!(shown.insert(activity.owner.clone()), "{} is there twice", activity.owner)
+                }
+                Change::Left(owner) => assert!(left.insert(owner.clone()), "{owner} leaves twice"),
+                Change::Close(source) => panic!("{source:?} is taken back"),
+            }
+        }
+        assert_eq!((senders.len(), &shown), (200, &senders));
+    });
+}
+
+#[test]
+fn a_burst_of_launcher_updates_ends_with_the_last_and_the_departure() {
+    let sends = async |bus: &Bus| {
+        let app = bus.connect().await;
+        let sender = app.unique_name().unwrap().to_string();
+        for done in 1..=200 {
+            let progress = Value::from(f64::from(done) / 200.);
+            let said = (
+                "application://files.desktop",
+                Hints::from([("progress", progress), ("progress-visible", true.into())]),
+            );
+            let interface = "com.canonical.Unity.LauncherEntry";
+            app.emit_signal(None::<()>, "/launcher", interface, "Update", &said).await.unwrap();
+        }
+        // The bus has passed on all of them once it answers this.
+        DBusProxy::new(&app).await.unwrap().get_id().await.unwrap();
+        app.close().await.unwrap();
+        sender
+    };
+    burst(sends, async |_, sender, told| {
+        let mut last = 0.;
+        loop {
+            match told.recv().await.unwrap() {
+                Change::Set(activity) => {
+                    assert!(matches!(activity.source, Source::Launcher(..)));
+                    let Progress::Fraction(now) = activity.progress else { panic!("{:?}", activity.progress) };
+                    assert!(now > last, "{now} comes after {last}");
+                    last = now;
+                }
+                Change::Left(owner) if owner == sender => break,
+                Change::Left(_) => {}
+                Change::Close(source) => panic!("{source:?} is taken back"),
+            }
+        }
+        assert_eq!(last, 1.);
+    });
+}
+
+#[test]
+fn others_get_their_answers_during_a_burst() {
+    burst(many_leave, async |bus, _senders, _told| {
+        let (app, files, lock) = (bus.connect().await, bus.connect().await, bus.connect().await);
+        let notice = async { assert_ne!(replace(&app, 0, Hints::new()).await.unwrap(), 0) };
+        let job = async {
+            let (name, interface) = ("org.kde.JobViewServer", "org.kde.JobViewServerV2");
+            let said = ("files", 0_i32, Hints::new());
+            let job = files.call_method(Some(name), "/JobViewServer", Some(interface), "requestView", &said).await;
+            let job: OwnedObjectPath = job.unwrap().body().deserialize().unwrap();
+            let said = (0_u32, "", Hints::new());
+            files.call_method(Some(name), &job, Some("org.kde.JobViewV3"), "terminate", &said).await.unwrap();
+        };
+        let rows = async {
+            let (name, interface) = ("org.freedesktop.Notifications", "org.dwerg.Live");
+            lock.call_method(Some(name), "/org/dwerg/Live", Some(interface), "Rows", &()).await.unwrap();
+        };
+        future::zip(notice, future::zip(job, rows)).await;
     });
 }

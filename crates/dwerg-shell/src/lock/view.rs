@@ -5,8 +5,8 @@ use dwerg_services::clock::{ClockFormat, Moment};
 use dwerg_ui::{
     fingerprint::Ink,
     gpui::{
-        App, AppContext, Context, Div, Entity, FocusHandle, FontFeatures, FontWeight, InteractiveElement, IntoElement,
-        KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name, SharedString, Stateful,
+        App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, FontFeatures, FontWeight, InteractiveElement,
+        IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name, SharedString, Stateful,
         StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, white,
     },
     style::{Style, Type},
@@ -134,13 +134,13 @@ pub(crate) fn hint(style: &Style) -> impl IntoElement + use<> {
 }
 
 /// The sign of the reader and what there is to say of it, if there is one.
-fn reader(lock: &Lock, style: &Style) -> Option<impl IntoElement + use<>> {
+fn reader(lock: &Lock, style: &Style, compact: bool) -> Option<impl IntoElement + use<>> {
     let words = lock.reading.reader.words(lock.kind?)?;
     let ink = style.shell.text;
     let sign = lock.sign.draw(Ink { rest: ink.opacity(0.78), full: ink }, false, style);
     let line = style.text(div(), Type::Body).text_center().max_w(style.em(500.)).child(words);
     let status = line.id("fingerprint").role(Name::Status);
-    Some(div().flex().flex_col().items_center().gap(style.em(4.)).child(sign).child(status))
+    Some(div().flex().when(!compact, |row| row.flex_col()).items_center().gap(style.em(4.)).child(sign).child(status))
 }
 
 /// How well the entry is seen while an answer is looked at.
@@ -260,7 +260,7 @@ fn prompt(lock: &Lock, style: &Style, switch: Option<Stateful<Div>>, gap: Pixels
                 .flex()
                 .flex_col()
                 .items_center()
-                .children(reader(lock, style))
+                .children(reader(lock, style, gap < style.em(GAP)))
                 .child(notes([lock.caps.then(|| words::CAPS_LOCK.into()), password], style)),
         )
 }
@@ -356,7 +356,12 @@ impl Render for Screen {
                     button
                         .hover(move |button| button.bg(ink.opacity(0.42)))
                         .active(move |button| button.bg(ink.opacity(0.52)))
-                        .on_click(cx.listener(|screen, _, _, cx| screen.lock.update(cx, Lock::switch_user)))
+                        .on_click(cx.listener(|screen, event, _, cx| {
+                            // GPUI also clicks on release after the key-down listener has already switched.
+                            if !matches!(event, ClickEvent::Keyboard(_)) {
+                                screen.lock.update(cx, Lock::switch_user);
+                            }
+                        }))
                 })
                 .child(label)
                 .children(ring)
@@ -364,7 +369,7 @@ impl Render for Screen {
         let inside = if lock.prompt {
             let gap = if room < style.em(needed) { style.em(4.) } else { style.em(GAP) };
             prompt(lock, &style, switch, gap).into_any_element()
-        } else if let Some(reader) = reader(lock, &style) {
+        } else if let Some(reader) = reader(lock, &style, false) {
             reader.into_any_element()
         } else {
             hint(&style).into_any_element()

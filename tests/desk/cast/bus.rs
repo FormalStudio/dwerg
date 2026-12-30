@@ -22,14 +22,14 @@ use zbus::{
 use super::*;
 use crate::x11::client::{x11_app, x11_app_of_nobody};
 
-const BACKEND: &str = "org.freedesktop.impl.portal.desktop.dwerg";
-const PATH: &str = "/org/freedesktop/portal/desktop";
+pub(super) const BACKEND: &str = "org.freedesktop.impl.portal.desktop.dwerg";
+pub(super) const PATH: &str = "/org/freedesktop/portal/desktop";
 const CAST: &str = "org.freedesktop.impl.portal.ScreenCast";
 const PICTURE: &str = "org.freedesktop.impl.portal.Screenshot";
 const BACKGROUND: &str = "org.freedesktop.impl.portal.Background";
-const APP: &str = "org.example.Call";
+pub(super) const APP: &str = "org.example.Call";
 
-type Results = (u32, HashMap<String, OwnedValue>);
+pub(super) type Results = (u32, HashMap<String, OwnedValue>);
 type Streams = Vec<(u32, HashMap<String, OwnedValue>)>;
 
 struct Runs(Child);
@@ -42,28 +42,48 @@ impl Drop for Runs {
 }
 
 /// The frontend, with the backend beside it.
-struct Frontend {
-    bus: Bus,
+pub(super) struct Frontend {
+    pub bus: Bus,
     _backend: Runs,
     _daemon: Runs,
     address: String,
+    pub home: TempDir,
+}
+
+/// A bus with nobody on it, in a folder that is the home of who comes.
+pub(super) struct Daemon {
+    runs: Runs,
+    pub address: String,
     home: TempDir,
 }
 
-fn path(name: &str) -> ObjectPath<'static> {
-    ObjectPath::try_from(format!("/{name}")).unwrap()
-}
-
-impl Frontend {
+impl Daemon {
     #[allow(clippy::disallowed_methods, reason = "this process is no compositor that has to protect what it starts")]
-    fn start(desk: &Desk) -> Self {
+    pub fn start() -> Self {
         let home = tempfile::tempdir().unwrap();
         let address = format!("unix:path={}", home.path().join("bus").display());
         let mut daemon = Program::new("dbus-daemon");
         daemon.args(["--session", "--nofork", "--print-address", "--address", &address]).stdout(Stdio::piped());
-        let mut daemon = Runs(daemon.spawn().unwrap());
+        let mut runs = Runs(daemon.spawn().unwrap());
         // It listens once it has said where.
-        BufReader::new(daemon.0.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
+        BufReader::new(runs.0.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
+        Self { runs, address, home }
+    }
+}
+
+pub(super) fn path(name: &str) -> ObjectPath<'static> {
+    ObjectPath::try_from(format!("/{name}")).unwrap()
+}
+
+impl Frontend {
+    pub fn start(desk: &Desk) -> Self {
+        Self::on(desk, Daemon::start())
+    }
+
+    /// The same on a bus that others are on as well.
+    #[allow(clippy::disallowed_methods, reason = "this process is no compositor that has to protect what it starts")]
+    pub fn on(desk: &Desk, daemon: Daemon) -> Self {
+        let Daemon { runs: daemon, address, home } = daemon;
         let mut backend = Program::new(program("dwerg-portal"));
         backend.env("DBUS_SESSION_BUS_ADDRESS", &address).env("HOME", home.path());
         backend.env("WAYLAND_DISPLAY", desk.listen(Client::Portal));
@@ -82,6 +102,11 @@ impl Frontend {
         own
     }
 
+    /// Another program on the same bus.
+    pub fn stranger(&self) -> Bus {
+        block_on(Builder::address(&*self.address).unwrap().build()).unwrap()
+    }
+
     /// Begins with a cast that uses this session, to be remembered while the app runs or longer, with what was allowed before.
     fn select(&self, session: &str, persists: u32, restore: Option<Value<'_>>) {
         let (request, session, none) = (path("select"), path(session), HashMap::<&str, Value<'_>>::new());
@@ -97,7 +122,7 @@ impl Frontend {
     }
 
     /// Asks for something that the user can take a while for.
-    fn asks<B>(&self, interface: &'static str, method: &'static str, body: B) -> JoinHandle<Results>
+    pub fn asks<B>(&self, interface: &'static str, method: &'static str, body: B) -> JoinHandle<Results>
     where
         B: serde::Serialize + zbus::zvariant::DynamicType + Send + Sync + 'static,
     {
@@ -106,6 +131,25 @@ impl Frontend {
             let answer = block_on(bus.call_method(Some(BACKEND), PATH, Some(interface), method, &body)).unwrap();
             answer.body().deserialize().unwrap()
         })
+    }
+
+    /// Asks for something that is there at once, or not.
+    pub fn call<A>(
+        &self,
+        interface: &str,
+        method: &str,
+        body: &(impl serde::Serialize + zbus::zvariant::DynamicType),
+    ) -> zbus::Result<A>
+    where
+        A: serde::de::DeserializeOwned + zbus::zvariant::Type,
+    {
+        block_on(self.bus.call_method(Some(BACKEND), PATH, Some(interface), method, body))?.body().deserialize()
+    }
+
+    /// What the backend tells of from now on.
+    pub fn signals(&self) -> MessageStream {
+        let rule = MatchRule::builder().msg_type(Type::Signal).sender(BACKEND).unwrap().build();
+        block_on(MessageStream::for_match_rule(rule, &self.bus, None)).unwrap()
     }
 
     fn begin(&self, session: &str) -> JoinHandle<Results> {
@@ -123,7 +167,7 @@ impl Frontend {
         answer.join().unwrap()
     }
 
-    fn close(&self, object: &str, interface: &str) {
+    pub fn close(&self, object: &str, interface: &str) {
         let interface = format!("org.freedesktop.impl.portal.{interface}");
         block_on(self.bus.call_method(Some(BACKEND), path(object), Some(&*interface), "Close", &())).unwrap();
     }
@@ -265,7 +309,7 @@ fn a_program_that_is_not_the_frontend_gets_nothing() {
     let frontend = Frontend::start(&desk);
     let mut user = User::new(&desk);
     frontend.select("one", 2, None);
-    let other = block_on(Builder::address(&*frontend.address).unwrap().build()).unwrap();
+    let other = frontend.stranger();
     let denied = |interface, method, body: &dyn Fn(&str) -> zbus::Result<zbus::Message>| {
         let error = body(method).unwrap_err().to_string();
         assert!(error.contains("AccessDenied"), "{interface} {method}: {error}");
@@ -350,7 +394,7 @@ fn an_app_goes_on_without_a_window() {
         Err(zbus::Error::MethodError(name, ..)) => name.to_string(),
         other => panic!("{other:?}"),
     };
-    let other = block_on(Builder::address(&*frontend.address).unwrap().build()).unwrap();
+    let other = frontend.stranger();
     assert_eq!(refused(ask(&other, "NotifyBackground", &question)), "org.freedesktop.DBus.Error.AccessDenied");
     let state = block_on(other.call_method(Some(BACKEND), PATH, Some(BACKGROUND), "GetAppState", &()));
     assert_eq!(refused(state), "org.freedesktop.DBus.Error.AccessDenied");

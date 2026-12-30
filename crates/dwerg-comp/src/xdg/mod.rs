@@ -202,6 +202,16 @@ impl Xdg {
         Some(id)
     }
 
+    /// All windows, and whether each is seen, or was a moment ago. One that waits for its first picture counts, and one that
+    /// its app has put away does not.
+    pub(crate) fn in_use(&self) -> Vec<(WindowId, bool)> {
+        let is_used = |entry: &Entry| match entry.mapped {
+            true => !matches!(entry.sight, Sight::Suspended),
+            false => !entry.ruled,
+        };
+        self.windows.iter().map(|(id, entry)| (*id, is_used(entry))).collect()
+    }
+
     pub(crate) fn new(display: &DisplayHandle) -> Self {
         Self {
             state: xdg_shell(display),
@@ -497,6 +507,7 @@ impl State {
         if !entry.mapped {
             entry.mapped = true;
             self.map_window(id, own.size());
+            self.needs_changed();
         } else {
             let is_old = entry.toplevel.x11().is_some() && !entry.has_answered();
             if !is_old {
@@ -579,6 +590,7 @@ impl State {
         let mut size = Size::new(own.width, own.height + bar);
         let Some(mut new) = self.new_window(id, size) else { return };
         let before = self.window_before(id, &new);
+        self.is_offered_no_more(id);
         let borderless = !new.state.fullscreen && !new.state.maximized && self.is_borderless(id, new.output, own);
         if borderless {
             (size, new.size) = (own, own);
@@ -773,12 +785,14 @@ impl State {
             Sight::Hidden(timer) => self.cancel(timer),
             Sight::Suspended => self.window_placed(id),
         }
+        self.needs_changed();
     }
 
     fn suspend(&mut self, id: WindowId) {
         if let Some(entry) = self.xdg.windows.get_mut(&id) {
             entry.sight = Sight::Suspended;
             self.window_placed(id);
+            self.needs_changed();
         }
     }
 
@@ -796,6 +810,7 @@ impl State {
         self.drop_tree(root);
         crate::surface::finish_frames(root, now.since_start());
         self.forget_frame(id);
+        self.needs_changed();
         self.apply(Command::RemoveWindow(id));
         self.private.forget(id);
     }
@@ -961,6 +976,7 @@ impl XdgShellHandler for State {
     fn new_toplevel(&mut self, toplevel: ToplevelSurface) {
         let asked = decoration::has_asked(toplevel.wl_surface());
         let id = self.xdg.add(Toplevel::Xdg(toplevel), WindowState::default());
+        self.needs_changed();
         if let Some(entry) = id.and_then(|id| self.xdg.windows.get_mut(&id)) {
             entry.wants_bar = asked;
             if let Toplevel::Xdg(toplevel) = &entry.toplevel
@@ -977,9 +993,10 @@ impl XdgShellHandler for State {
         self.bar_switched(id);
         self.tow_lost(id);
         self.is_not_back(id);
+        self.is_offered_no_more(id);
         // While what it is called is still known.
         self.window_goes(id, toplevel.wl_surface());
-        self.window_is_gone(toplevel.wl_surface());
+        self.window_is_gone(id, toplevel.wl_surface());
         if self.xdg.windows.remove(&id).is_some_and(|entry| entry.mapped) {
             self.unmap_window(id, toplevel.wl_surface());
         }

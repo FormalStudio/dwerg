@@ -133,7 +133,7 @@ impl Kind {
 }
 
 impl Program {
-    fn is_portal(&self) -> bool {
+    pub(crate) fn is_portal(&self) -> bool {
         self.executable.as_deref() == Some(Path::new(PORTAL.0)) && self.unit.as_deref() == Some(PORTAL.1)
     }
 

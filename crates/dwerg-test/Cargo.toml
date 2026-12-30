@@ -27,6 +27,7 @@ path = "../../tests/film/main.rs"
 test = false
 
 [dependencies]
+dwerg-bus.workspace = true
 dwerg-comp = { workspace = true, features = ["test-control"] }
 dwerg-protocol = { workspace = true, features = ["client"] }
 dwerg-render.workspace = true
@@ -53,9 +54,10 @@ nd-system.workspace = true
 dwerg-portal.workspace = true
 dwerg-curtain.workspace = true
 dwerg-settings.workspace = true
+dwerg-theme.workspace = true
 pipewire.workspace = true
 reis.workspace = true
-x11rb = { workspace = true, features = ["xinput"] }
+x11rb = { workspace = true, features = ["xinput", "xkb"] }
 xkbcommon.workspace = true
 zbus.workspace = true
 

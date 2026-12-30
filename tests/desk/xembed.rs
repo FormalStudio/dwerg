@@ -1,0 +1,484 @@
+//! The icons of old programs, which dock a window in the tray of X11.
+
+use std::{collections::HashMap, time::Duration};
+
+use async_io::block_on;
+use dwerg_test::{Desk, Report};
+use futures_lite::StreamExt;
+use rustix::process::Signal;
+use x11rb::{
+    connection::Connection as _,
+    protocol::{
+        Event,
+        xinput::{self, ConnectionExt as _, XIEventMask},
+        xproto::{
+            AtomEnum, ButtonPressEvent, ChangeWindowAttributesAux, ClientMessageEvent, ColormapAlloc,
+            ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, GrabMode, Rectangle,
+            WindowClass,
+        },
+    },
+};
+use zbus::{
+    Connection, MatchRule, MessageStream,
+    message::Type,
+    zvariant::{OwnedObjectPath, OwnedValue},
+};
+
+use crate::{
+    notices::Bus,
+    panel::tray::{RED, discs},
+    stage::{ESCAPE, LEFT, MIDDLE, RIGHT_BUTTON, Scene, Stage},
+    windows::{BLUE, rgba},
+    x11::{
+        client::{X11App, x11_app},
+        faults::{signal, xwayland},
+        stall::Drawn,
+    },
+};
+
+const DARK: &str = "appearance.style = \"dark\"\nappearance.wallpaper = \"#203040\"\n";
+const BAR: i16 = 32;
+const MENU: [f64; 2] = [120., 200.];
+const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+const ITEM: &str = "org.kde.StatusNotifierItem";
+const NOTICES: &str = "org.freedesktop.Notifications";
+
+/// How a program has its icon drawn.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    /// In a window with an alpha channel.
+    Alpha,
+    /// In one that shows what is behind it, as Wine, GTK 2 and Qt 4 without such a visual do.
+    Through,
+}
+
+struct Bar {
+    stage: Stage,
+    bus: Bus,
+}
+
+fn open(settings: &str) -> Bar {
+    let bus = Bus::start();
+    let session = [
+        format!("DBUS_SESSION_BUS_ADDRESS={}", bus.address),
+        format!("STAGE_SESSION_BUS={}", bus.address),
+        "STAGE_BANNER=60000".into(),
+    ];
+    let environment = session.each_ref().map(|is| &**is);
+    let machine = &["tray=goes"];
+    let stage =
+        Scene { outputs: &["1280x720"], settings, environment: &environment, machine, ..Scene::default() }.open();
+    Bar { stage, bus }
+}
+
+impl Bar {
+    /// Where the icon is in the bar, once there is one.
+    fn icon(&self) -> f64 {
+        let mut at = Vec::new();
+        self.stage.desk.until("the bar has the icon", |_| {
+            at = discs(&self.stage.bar(1, BAR as u32), 1, RED);
+            !at.is_empty()
+        });
+        self.stage.settle();
+        let at = discs(&self.stage.bar(1, BAR as u32), 1, RED);
+        assert_eq!(at.len(), 1);
+        at[0]
+    }
+
+    fn click(&self, x: f64, code: u32) {
+        self.stage.point(x, 0.);
+        self.stage.click(code);
+    }
+
+    /// Has a program open its menu at its icon, and take the pointer to hear of a press outside, as every toolkit does it.
+    fn menu(&self, old: &Old) -> u32 {
+        self.click(self.icon(), RIGHT_BUTTON);
+        let press = old.press(&self.stage.desk);
+        let menu = old.app.menu("menu", (press.root_x - 100, press.root_y, 120, 200), 0x33_d17a);
+        self.place(MENU);
+        let (how, none) = (GrabMode::ASYNC, x11rb::NONE);
+        let hears = EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE;
+        let held = old.app.connection.grab_pointer(true, menu, hears, how, how, none, none, x11rb::CURRENT_TIME);
+        assert_eq!(u8::from(held.unwrap().reply().unwrap().status), 0);
+        old.app.events();
+        menu
+    }
+
+    /// Where the one window of this size is, once it is there and has come to rest. The layout tells no title of a menu.
+    fn place(&self, size: [f64; 2]) -> [f64; 2] {
+        let of = |report: &Report| -> Vec<_> {
+            let all = report.places.iter().filter(|(_, place)| place[2..] == size);
+            all.map(|(_, [left, top, ..])| [*left, *top]).collect()
+        };
+        self.stage.desk.until("the window is there", |report| of(report).len() == 1);
+        self.stage.settle();
+        let there = of(&self.stage.desk.report());
+        assert_eq!(there.len(), 1);
+        there[0]
+    }
+}
+
+struct Old {
+    app: X11App,
+    icon: u32,
+}
+
+fn owner(app: &X11App) -> u32 {
+    let tray = app.atom("_NET_SYSTEM_TRAY_S0");
+    app.connection.get_selection_owner(tray).unwrap().reply().unwrap().owner
+}
+
+fn tell(app: &X11App, window: u32, words: [u32; 5]) {
+    let word = ClientMessageEvent::new(32, window, app.atom("_NET_SYSTEM_TRAY_OPCODE"), words);
+    app.connection.send_event(false, owner(app), EventMask::NO_EVENT, word).unwrap();
+    app.sync();
+}
+
+impl Old {
+    fn dock(desk: &Desk, look: Look) -> Self {
+        Self::with(desk, look, EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::ENTER_WINDOW)
+    }
+
+    fn with(desk: &Desk, look: Look, hears: EventMask) -> Self {
+        let app = x11_app(desk);
+        desk.until("X11 has a tray", |_| owner(&app) != x11rb::NONE);
+        let connection = &app.connection;
+        let setup = connection.setup();
+        let depth = if look == Look::Alpha { 32 } else { 24 };
+        let visual = match look {
+            Look::Alpha => app.property(owner(&app), "_NET_SYSTEM_TRAY_VISUAL")[0],
+            Look::Through => setup.roots[0].root_visual,
+        };
+        let [icon, colours] = [(); 2].map(|()| connection.generate_id().unwrap());
+        connection.create_colormap(ColormapAlloc::NONE, colours, app.root, visual).unwrap();
+        let more = CreateWindowAux::new()
+            .border_pixel(0)
+            .background_pixel(0)
+            .colormap(colours)
+            .event_mask(hears | EventMask::EXPOSURE | EventMask::STRUCTURE_NOTIFY);
+        let kind = WindowClass::INPUT_OUTPUT;
+        connection.create_window(depth, icon, app.root, 0, 0, 1, 1, 0, kind, visual, &more).unwrap().check().unwrap();
+        app.text(icon, AtomEnum::WM_CLASS.into(), "old\0Old\0");
+        app.text(icon, AtomEnum::WM_NAME.into(), "Old program");
+        tell(&app, owner(&app), [0, 0, icon, 0, 0]);
+        let own = |event: &Event| matches!(event, Event::ReparentNotify(told) if told.window == icon);
+        desk.until("the tray takes the icon", |_| app.events().iter().any(own));
+        if look == Look::Through {
+            // Now it has the parent that it shows.
+            let through = ChangeWindowAttributesAux::new().background_pixmap(1_u32);
+            connection.change_window_attributes(icon, &through).unwrap().check().unwrap();
+        }
+        desk.until("the icon is seen", |_| {
+            let is = connection.get_window_attributes(icon).unwrap().reply().unwrap();
+            u8::from(is.map_state) == 2
+        });
+        let old = Self { app, icon };
+        old.draw(0xffe0_1b24);
+        old
+    }
+
+    fn draw(&self, color: u32) {
+        let connection = &self.app.connection;
+        let (gc, (.., width, height)) = (connection.generate_id().unwrap(), self.app.place(self.icon));
+        assert_eq!((width, height), (16, 16));
+        connection.clear_area(false, self.icon, 0, 0, 0, 0).unwrap();
+        connection.create_gc(gc, self.icon, &CreateGCAux::new().foreground(color)).unwrap();
+        let inside = Rectangle { x: 1, y: 1, width: width - 2, height: height - 2 };
+        connection.poly_fill_rectangle(self.icon, gc, &[inside]).unwrap().check().unwrap();
+        connection.free_gc(gc).unwrap();
+        self.app.sync();
+    }
+
+    /// Closes its menu once it hears of a press outside.
+    fn closes(&self, desk: &Desk, menu: u32) {
+        let press = self.press(desk);
+        assert_eq!((press.event, press.detail), (menu, 1));
+        let inside = |at: i16, length: i16| (0..length).contains(&at);
+        assert!(!(inside(press.event_x, 120) && inside(press.event_y, 200)), "it is a press in the menu");
+        self.app.connection.ungrab_pointer(x11rb::CURRENT_TIME).unwrap();
+        self.app.connection.destroy_window(menu).unwrap();
+        self.app.sync();
+        desk.until("the menu is gone", |report| report.places.iter().all(|(_, place)| place[2..] != MENU));
+    }
+
+    /// The next press that it hears of.
+    fn press(&self, desk: &Desk) -> ButtonPressEvent {
+        let mut heard = None;
+        desk.until("the program hears of the press", |_| {
+            let press = |event| if let Event::ButtonPress(press) = event { Some(press) } else { None };
+            heard = heard.or(self.app.events().into_iter().find_map(press));
+            heard.is_some()
+        });
+        heard.unwrap()
+    }
+}
+
+type Pictures = Vec<(i32, i32, Vec<u8>)>;
+
+/// The only item on the bus: its name, title and pictures.
+fn item(bus: &Connection) -> (String, String, Pictures) {
+    let get = |of: &str, path: &str, interface: &str, name: &str| -> OwnedValue {
+        let properties = Some("org.freedesktop.DBus.Properties");
+        let said = block_on(bus.call_method(Some(of), path, properties, "Get", &(interface, name))).unwrap();
+        said.body().deserialize().unwrap()
+    };
+    let items = get(WATCHER, "/StatusNotifierWatcher", WATCHER, "RegisteredStatusNotifierItems");
+    let items = Vec::<String>::try_from(items).unwrap();
+    let [item] = &items[..] else { panic!("{items:?}") };
+    let (of, path) = item.split_at(item.find('/').unwrap());
+    let path = OwnedObjectPath::try_from(path).unwrap();
+    let of = |name: &str| get(of, &path, ITEM, name);
+    let pictures = of("IconPixmap").try_into().unwrap();
+    (of("Id").try_into().unwrap(), of("Title").try_into().unwrap(), pictures)
+}
+
+#[test]
+fn a_window_that_a_program_docks_is_an_icon_in_the_bar() {
+    let bar = open(DARK);
+    let desk = &bar.stage.desk;
+    for look in [Look::Alpha, Look::Through] {
+        let old = Old::dock(desk, look);
+        bar.icon();
+        let (id, title, pictures) = item(&bar.bus.app());
+        assert_eq!((&*id, &*title), ("Old", "Old program"));
+        let [(16, 16, bytes)] = &pictures[..] else { panic!("{pictures:?}") };
+        assert_eq!((&bytes[..4], &bytes[(8 * 16 + 8) * 4..][..4]), (&[0; 4][..], &RED[..]), "it has no ground");
+        assert!(desk.report().windows.iter().all(|(.., title)| title != "Old program"), "it is no window");
+        // Another picture is seen without being asked for.
+        old.draw(0xff35_84e4);
+        desk.until("the icon is blue", |_| discs(&bar.stage.bar(1, 32), 1, [255, 0x35, 0x84, 0xe4]).len() == 1);
+        drop(old);
+        desk.until("the icon is gone", |_| discs(&bar.stage.bar(1, 32), 1, [255, 0x35, 0x84, 0xe4]).is_empty());
+        bar.stage.settle();
+    }
+}
+
+#[test]
+fn a_click_reaches_the_program_and_its_menu_opens_at_the_icon() {
+    let bar = open(DARK);
+    let desk = &bar.stage.desk;
+    let old = Old::dock(desk, Look::Alpha);
+    let x = bar.icon();
+    for (code, button) in [(LEFT, 1), (MIDDLE, 2), (RIGHT_BUTTON, 3)] {
+        bar.click(x, code);
+        let press = old.press(desk);
+        assert_eq!((press.detail, press.event, (press.event_x, press.event_y)), (button, old.icon, (8, 8)));
+        assert!((f64::from(press.root_x) - x).abs() <= 1., "{} is not at {x}", press.root_x);
+        assert!((BAR - 2..=BAR + 2).contains(&press.root_y), "{} is not below the bar", press.root_y);
+        let pointer = old.app.connection.query_pointer(old.app.root).unwrap().reply().unwrap();
+        assert_eq!((pointer.root_x, pointer.root_y), (press.root_x, press.root_y), "for one that asks");
+        let at = old.app.connection.translate_coordinates(old.icon, old.app.root, 0, 0).unwrap().reply().unwrap();
+        assert_eq!((at.dst_x + 8, at.dst_y + 16), (press.root_x, press.root_y), "for one that goes by its icon");
+    }
+    // A program opens it where the click was, and then it stays there.
+    bar.click(x, RIGHT_BUTTON);
+    let press = old.press(desk);
+    let menu = old.app.menu("menu", (press.root_x - 100, press.root_y, 120, 200), 0x33_d17a);
+    let [left, top] = bar.place(MENU);
+    assert_eq!((left, top), (f64::from(press.root_x - 100), f64::from(press.root_y)));
+    old.app.connection.destroy_window(menu).unwrap();
+    old.app.sync();
+    desk.until("the menu is gone", |report| report.places.iter().all(|(_, place)| place[2..] != MENU));
+    // One that opens it somewhere else has it moved, and hears of that.
+    bar.click(x, RIGHT_BUTTON);
+    let press = old.press(desk);
+    let menu = old.app.menu("astray", (0, 300, 120, 200), 0x33_d17a);
+    let [left, top] = bar.place(MENU);
+    assert_eq!(top, f64::from(press.root_y));
+    assert!(left <= x + 1. && x <= left + MENU[0], "{left} is not at {x}");
+    assert_eq!(old.app.place(menu), (left as i16, top as i16, 120, 200));
+    // Another menu, without a click before, is where it wants to be.
+    old.app.menu("other", (10, 300, 50, 50), 0x33_d17a);
+    assert_eq!(bar.place([50., 50.]), [10., 300.]);
+}
+
+#[test]
+fn a_press_beside_x11_closes_the_menu_of_an_icon() {
+    let bar = open(DARK);
+    let desk = &bar.stage.desk;
+    let old = Old::dock(desk, Look::Alpha);
+    let menu = bar.menu(&old);
+    bar.stage.point(300., 500.);
+    bar.stage.click(LEFT);
+    old.closes(desk, menu);
+}
+
+#[test]
+fn escape_closes_the_menu_of_an_icon_whose_program_has_no_keyboard() {
+    let bar = open(DARK);
+    let desk = &bar.stage.desk;
+    let old = Old::dock(desk, Look::Alpha);
+    let escapes = |app: &X11App| {
+        bar.stage.key(ESCAPE);
+        let pressed = |event: Event| if let Event::KeyPress(key) = event { Some(key.detail) } else { None };
+        app.events().into_iter().filter_map(pressed).collect::<Vec<_>>()
+    };
+    // The keyboard is with an app of Wayland, and then with another one of X11.
+    let menu = bar.menu(&old);
+    bar.stage.key(ESCAPE);
+    old.closes(desk, menu);
+    let other = x11_app(desk);
+    other.show(other.window("other", (0, 0, 100, 100), 0x33_d17a));
+    bar.place([100., 100.]);
+    let code = ESCAPE as u8 + 8;
+    assert_eq!(escapes(&other), [code], "without a menu it is the app's");
+    let menu = bar.menu(&old);
+    assert_eq!(escapes(&other), [0; 0], "it is for the menu alone");
+    old.closes(desk, menu);
+    // A program that has the keyboard closes the innermost of its menus by itself.
+    old.app.show(old.app.window("own", (0, 0, 90, 90), 0x33_d17a));
+    bar.place([90., 90.]);
+    bar.menu(&old);
+    assert_eq!(escapes(&old.app), [code]);
+}
+
+#[test]
+fn a_menu_is_told_to_close_without_a_wait_for_xwayland() {
+    let bar = open(DARK);
+    let desk = &bar.stage.desk;
+    let old = Old::dock(desk, Look::Alpha);
+    let mut drawn = Drawn::open(desk);
+    let server = xwayland(desk).unwrap();
+    let press = || {
+        bar.stage.point(300., 600.);
+        bar.stage.click(LEFT);
+    };
+    let ways: [&dyn Fn(); 2] = [&|| bar.stage.key(ESCAPE), &press];
+    for closes in ways {
+        let menu = bar.menu(&old);
+        signal(server, Signal::STOP);
+        drawn.goes_on(desk, server, "a menu closes", closes);
+        signal(server, Signal::CONT);
+        old.closes(desk, menu);
+    }
+}
+
+#[test]
+fn a_window_with_an_icon_is_known_without_a_wait_for_xwayland() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let icon = app.bare("icon", (20, 20, 16, 16), BLUE);
+    app.text(icon, app.atom("_NET_STARTUP_ID"), "_DWERG_TRAY_ICON");
+    app.sync();
+    let mut drawn = Drawn::open(&desk);
+    desk.settle();
+    let server = xwayland(&desk).unwrap();
+    // The desktop hears that the window has opened when Xwayland gives no answers any more.
+    signal(desk.pid(), Signal::STOP);
+    app.show(icon);
+    desk.settle();
+    signal(server, Signal::STOP);
+    drawn.goes_on(&desk, server, "an icon opens", || signal(desk.pid(), Signal::CONT));
+    signal(server, Signal::CONT);
+    app.sync();
+    desk.frame();
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), None, "it is for the bar");
+    // The same window without the mark is seen.
+    app.connection.unmap_window(icon).unwrap();
+    app.text(icon, app.atom("_NET_STARTUP_ID"), "");
+    app.show(icon);
+    desk.until("it is a window", |_| desk.capture(1).bounds(rgba(BLUE)) == Some([20., 20., 16., 16.]));
+}
+
+#[test]
+fn a_program_that_hears_of_buttons_through_xinput_gets_the_click() {
+    let bar = open(DARK);
+    let desk = &bar.stage.desk;
+    let old = Old::with(desk, Look::Alpha, EventMask::NO_EVENT);
+    let connection = &old.app.connection;
+    connection.xinput_xi_query_version(2, 2).unwrap().reply().unwrap();
+    let mask = vec![XIEventMask::BUTTON_PRESS | XIEventMask::BUTTON_RELEASE];
+    let all = xinput::EventMask { deviceid: xinput::Device::ALL_MASTER.into(), mask };
+    connection.xinput_xi_select_events(old.icon, &[all]).unwrap().check().unwrap();
+    bar.click(bar.icon(), RIGHT_BUTTON);
+    let mut heard = Vec::new();
+    desk.until("the program hears of the click", |_| {
+        heard.extend(old.app.events().into_iter().filter_map(|event| match event {
+            Event::XinputButtonPress(press) => Some((true, press.detail)),
+            Event::XinputButtonRelease(press) => Some((false, press.detail)),
+            _ => None,
+        }));
+        heard.len() >= 2
+    });
+    assert_eq!(heard, [(true, 3), (false, 3)]);
+}
+
+#[test]
+fn a_balloon_is_a_notification() {
+    let bar = open(DARK);
+    let desk = &bar.stage.desk;
+    let old = Old::dock(desk, Look::Alpha);
+    bar.icon();
+    let spy = bar.bus.app();
+    let rule = MatchRule::builder().msg_type(Type::MethodCall).interface(NOTICES).unwrap().build();
+    let rules = (vec![rule.to_string()], 0_u32);
+    let mut said = MessageStream::from(&spy);
+    let (name, path) = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
+    block_on(spy.call_method(Some(name), path, Some("org.freedesktop.DBus.Monitoring"), "BecomeMonitor", &rules))
+        .unwrap();
+    let mut next = |member: &str| loop {
+        let message = block_on(said.next()).unwrap().unwrap();
+        if message.header().member().is_some_and(|is| is == member) {
+            return message;
+        }
+    };
+    let text = "Backup is done\n3 files < 1 MB & none failed";
+    tell(&old.app, old.icon, [0, 1, 5000, text.len() as u32, 7]);
+    for piece in text.as_bytes().chunks(20) {
+        let mut bytes = [0; 20];
+        bytes[..piece.len()].copy_from_slice(piece);
+        let word = ClientMessageEvent::new(8, old.icon, old.app.atom("_NET_SYSTEM_TRAY_MESSAGE_DATA"), bytes);
+        old.app.connection.send_event(false, owner(&old.app), EventMask::NO_EVENT, word).unwrap();
+    }
+    old.app.sync();
+    type Notice = (String, u32, String, String, String, Vec<String>, HashMap<String, OwnedValue>, i32);
+    let message = next("Notify");
+    let (app, _, _, title, body, _, hints, timeout): Notice = message.body().deserialize().unwrap();
+    assert_eq!((&*app, &*title, timeout), ("Old program", "Backup is done", 5000));
+    assert_eq!(body, "3 files &lt; 1 MB &amp; none failed");
+    assert!(hints.contains_key("image-data"), "it has the icon of its program");
+    let is_open = |report: &Report| {
+        let banner = u32::from(dwerg_protocol::client::dwerg_shell_v1::Role::Banner);
+        report.surfaces.iter().any(|surface| surface.role == banner && surface.open)
+    };
+    desk.until("the banner opens", is_open);
+    tell(&old.app, old.icon, [0, 2, 7, 0, 0]);
+    next("CloseNotification");
+    desk.until("the banner closes", |report| !is_open(report));
+}
+
+#[test]
+fn the_tray_is_there_again_with_the_next_xwayland_and_keeps_none_alive() {
+    let bar = open(DARK);
+    let desk = &bar.stage.desk;
+    assert_eq!(xwayland(desk), None, "the tray alone starts none");
+    let old = Old::dock(desk, Look::Alpha);
+    bar.icon();
+    let first = xwayland(desk).unwrap();
+    signal(first, Signal::KILL);
+    drop(old);
+    desk.until("the icon is gone", |_| discs(&bar.stage.bar(1, 32), 1, RED).is_empty());
+    let old = Old::dock(desk, Look::Alpha);
+    bar.click(bar.icon(), LEFT);
+    assert_eq!(old.press(desk).detail, 1);
+    assert_ne!(xwayland(desk), Some(first));
+    // More than the time for which it stays without a client.
+    std::thread::sleep(Duration::from_millis(3000));
+    old.app.sync();
+    drop(old);
+    desk.until("Xwayland has ended", |_| xwayland(desk).is_none());
+}
+
+#[test]
+fn a_bar_without_a_tray_has_none_for_old_programs() {
+    let bar = open(&format!("{DARK}bar.tray = \"off\"\n"));
+    let app = x11_app(&bar.stage.desk);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(owner(&app), x11rb::NONE);
+    bar.stage.follow(DARK);
+    bar.stage.desk.until("X11 has a tray", |_| owner(&app) != x11rb::NONE);
+    let window = app.window("window", (0, 0, 100, 100), 0x33_d17a);
+    app.configure(window, &ConfigureWindowAux::new().x(200).y(200));
+    app.show(window);
+    bar.place([100., 100.]);
+}

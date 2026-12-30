@@ -96,6 +96,7 @@ pub(super) fn rows(set: &Headset, model: &Entity<Model>, cx: &App) -> Vec<AnyEle
             .label("Adaptive Level")
             .range(0.0..=100.0)
             .step(1.)
+            .tab_stop(!disabled)
             .disabled(disabled)
             .w_full()
             .on_change(move |change: &SliderChanged, _, cx| {

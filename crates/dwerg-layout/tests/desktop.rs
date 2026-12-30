@@ -1088,3 +1088,29 @@ fn the_same_parent_twice_moves_nothing_the_second_time() {
     desktop.apply(Command::MoveToWorkspace { window: w(2), workspace: there });
     assert_eq!(desktop.apply(parent), []);
 }
+
+#[test]
+fn every_output_has_room_for_the_dash() {
+    for (width, height) in [(1920., 1080.), (1512., 982.), (3440., 1440.), (1080., 1920.), (640., 480.)] {
+        for (top, bottom) in [(0., 0.), (32., 0.), (0., 32.)] {
+            let bar = Insets { top, bottom, ..Insets::default() };
+            let mut desktop = desktop(1, Rules::default());
+            let rect = |raw: u32| Rect::new(f64::from(raw - 1) * width, 0., width, height);
+            let all = [1, 2, 3].map(|raw| Output { rect: rect(raw), reserved: bar, bar, ..output(raw) });
+            desktop.apply(Command::SetOutputs(all.to_vec()));
+            for view in [View::Windows, View::Apps] {
+                let first = desktop.placement(o(1), view).dash;
+                assert!(first.height > 0. && first.y + first.height == height - bar.bottom - 12., "{first:?}");
+                for on in [o(2), o(3)] {
+                    let placement = desktop.placement(on, view);
+                    assert_eq!(placement.dash, first);
+                    for (_, workspace) in placement.workspaces {
+                        let apart = workspace.y >= bar.top && workspace.y + workspace.height < first.y;
+                        assert!(apart && workspace.height > 0., "{width} x {height}: {workspace:?}");
+                    }
+                }
+            }
+            assert_eq!(desktop.placement(o(2), View::Desktop).dash, Rect::default());
+        }
+    }
+}

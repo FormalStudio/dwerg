@@ -142,8 +142,12 @@ impl Desktop {
     /// layout gave a place are under all others. A fullscreen window is over those that stay on top as long as nothing
     /// else was used after it.
     pub fn stacked_among(&self, on: impl Fn(&Window) -> bool) -> Vec<WindowId> {
-        let mut order: Vec<WindowId> =
-            self.raised.iter().copied().filter(|id| self.windows.get(id).is_some_and(&on)).collect();
+        let mut order: Vec<WindowId> = self
+            .raised
+            .iter()
+            .copied()
+            .filter(|id| self.is_there(*id) && self.windows.get(id).is_some_and(&on))
+            .collect();
         let fullscreen = self.fullscreen_among(on);
         order.sort_by_key(|id| self.rank(*id, fullscreen));
         order
@@ -167,7 +171,7 @@ impl Desktop {
 
     /// Whether a window is not minimized, nor one it is a dialog of.
     pub fn is_shown(&self, id: WindowId) -> bool {
-        self.lineage(id).all(|window| !window.state.minimized)
+        self.lineage(id).all(|window| !window.state.minimized && self.is_there(window.id))
     }
 
     /// Whether a window is where it is on every workspace the user goes to: a sticky one, and the one in the hand.

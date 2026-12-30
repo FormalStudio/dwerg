@@ -62,7 +62,8 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
         .note(said.of);
     if record.about.level == Level::File && said.is_found {
         let file = state.file().to_owned();
-        let button = button(key.to_owned(), "Open in File…").on_click(move |_: &ClickEvent, _, _| open(&file));
+        let button =
+            button(key.to_owned(), "Open in File…").focusable().on_click(move |_: &ClickEvent, _, _| open(&file));
         return row.control(button).build(cx);
     }
     let set = set(key, model);
@@ -86,6 +87,7 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
             if keyboard::has_page(record) { keyboard::said(key, state) } else { control::said(record, now.value) };
         let button = icon_button(key.to_owned(), Icon::ChevronRight)
             .tooltip(format!("{name}, {value}"))
+            .focusable()
             .on_click(move |_: &ClickEvent, window, cx| _ = cx.dispatch_action(window.id(), &open));
         let picture = appearance::is_wallpaper(key).then(|| appearance::thumbnail(key, said.is_narrow, model, cx));
         let row = if picture.is_some() { row.subtitle(value) } else { row.note(Some(value)) };
@@ -97,8 +99,8 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
         if let Some(path) = path {
             row = row.subtitle(path.rsplit('/').next().unwrap_or(path));
         }
-        let choose =
-            button(key.to_owned(), "Choose…").disabled(now.disabled).on_click(move |_: &ClickEvent, window, cx| {
+        let choose = button(key.to_owned(), "Choose…").tab_stop(!now.disabled).disabled(now.disabled).on_click(
+            move |_: &ClickEvent, window, cx| {
                 let set = set.clone();
                 window.open_dialog(cx, OpenDialog::directory().prompt("Choose Wallpaper Folder"), move |paths, cx| {
                     if let Some(folder) = paths.and_then(|paths| paths.into_iter().next()) {
@@ -112,7 +114,8 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
                         );
                     }
                 });
-            });
+            },
+        );
         return row.control(with_retry(choose, key, model, cx)).build(cx);
     }
     if key == "appearance.accent" {
@@ -128,7 +131,7 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
         return row.control(h_flex().gap(px(14.)).items_center().child(picture).child(list)).build(cx);
     }
     if let Some(press) = press(&now, &set) {
-        row = row.on_press(move |_, cx| press(cx));
+        row = row.on_change(press);
     }
     let control = control(&now, state.file(), &set);
     row.control(with_retry(control, key, model, cx)).build(cx)
@@ -141,8 +144,10 @@ pub(crate) fn with_retry(control: impl IntoElement, key: &str, model: &Entity<Mo
         return control.into_any_element();
     }
     let (model, key) = (model.clone(), key.to_owned());
+    let disabled = state.broken().is_some_and(|(_, is_locked)| is_locked);
     let retry = button(format!("{key}-retry"), "Try Again")
-        .disabled(state.broken().is_some_and(|(_, is_locked)| is_locked))
+        .tab_stop(!disabled)
+        .disabled(disabled)
         .on_click(move |_: &ClickEvent, _, cx| model.update(cx, |model, cx| model.retry(&key, cx)));
     h_flex().gap_2().items_center().child(retry).child(control).into_any_element()
 }

@@ -39,9 +39,10 @@ pub struct FormalSpec {
     list: StoreList,
 }
 
-/// Whether the `fspec` of the machine is too old, and which file that was found of. Another file there is asked anew.
+/// Whether the `fspec` of the machine is new enough, or why nobody knows, and which file that was found of. Another file
+/// there is asked anew.
 #[derive(Default)]
-pub struct Age(Mutex<Option<(FileId, bool)>>);
+pub struct Age(Mutex<Option<(FileId, Result<(), Error>)>>);
 
 #[derive(PartialEq, Eq)]
 struct FileId {
@@ -49,8 +50,12 @@ struct FileId {
     device: u64,
     inode: u64,
     size: u64,
+    /// Of the inode, which a program that is written over in its place can not keep, as it can the time of its content.
     changed: (i64, i64),
 }
+
+/// Its help comes from nothing but itself, so silence is no work.
+const HELP: Duration = Duration::from_secs(10);
 
 /// The newest thing that the store asks of `fspec app install`. One that has it has all the rest. One without it installs
 /// what was built from the AUR and asks nobody.
@@ -275,8 +280,9 @@ impl FormalSpec {
         arguments
     }
 
-    /// Refuses a program that is too old. Its help says it without a look at the spec.
-    fn new_enough(&self) -> Result<(), Error> {
+    /// Refuses a program that is too old. Its help says it without a look at the spec. That it could not say it stays the
+    /// answer too, until somebody asks `again`.
+    fn new_enough(&self, again: bool) -> Result<(), Error> {
         let path = self.environment.program("fspec")?;
         let about = path.metadata().map_err(|error| Error::failed("fspec", error))?;
         let file = FileId {
@@ -284,32 +290,50 @@ impl FormalSpec {
             device: about.dev(),
             inode: about.ino(),
             size: about.size(),
-            changed: (about.mtime(), about.mtime_nsec()),
+            changed: (about.ctime(), about.ctime_nsec()),
         };
-        let kept = || self.age.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = kept().as_ref().filter(|(of, _)| *of == file).map(|(_, is_old)| *is_old);
-        let is_old = match known {
-            Some(is_old) => is_old,
-            None => {
-                let mut arguments = self.plain("install");
-                arguments.push("--help".into());
-                let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
-                let is_old = match self.environment.ask("fspec", &arguments).map_err(in_its_words) {
-                    Ok(help) => !help.contains(NEWEST),
-                    Err(Error::OldFormalSpec) => true,
-                    Err(error) => return Err(error),
-                };
-                *kept() = Some((file, is_old));
-                is_old
+        // Kept for as long as it is asked: who comes meanwhile waits for the same answer.
+        let mut kept = self.age.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((of, answer)) = &*kept
+            && *of == file
+            && (!again || matches!(answer, Ok(()) | Err(Error::OldFormalSpec)))
+        {
+            return answer.clone();
+        }
+        let mut arguments = self.plain("install");
+        arguments.push("--help".into());
+        let answer = match self.hear(None, &arguments, self.environment.patience.min(HELP)) {
+            Ok(said) if said.code == Some(0) => {
+                let has_it = said.stdout.contains(NEWEST) || said.stderr.contains(NEWEST);
+                if has_it { Ok(()) } else { Err(Error::OldFormalSpec) }
             }
+            Ok(said) if knows_no_such_thing(&said) => Err(Error::OldFormalSpec),
+            Ok(said) => Err(in_its_words(Error::failed("fspec", tail(&said.stderr)))),
+            Err(error) => Err(error),
         };
-        if is_old { Err(Error::OldFormalSpec) } else { Ok(()) }
+        *kept = Some((file, answer.clone()));
+        answer
+    }
+
+    fn hear(&self, job: Option<&Job>, arguments: &[String], patience: Duration) -> Result<program::Answer, Error> {
+        let mut command = self.environment.command("fspec")?;
+        command.args(arguments);
+        program::hear(job, "fspec", command, patience)
+    }
+
+    /// What it answers. An error still has its own words, but for the one that it is too old, which only all of them tell.
+    fn answer(&self, job: Option<&Job>, arguments: &[String], patience: Duration) -> Result<String, Error> {
+        let said = self.hear(job, arguments, patience)?;
+        match said.code {
+            Some(0) => Ok(said.stdout),
+            _ if knows_no_such_thing(&said) => Err(Error::OldFormalSpec),
+            _ => Err(Error::failed("fspec", tail(&said.stderr))),
+        }
     }
 
     fn ask(&self, arguments: &[String]) -> Result<String, Error> {
-        self.new_enough()?;
-        let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
-        self.environment.ask("fspec", &arguments).map_err(in_its_words)
+        self.new_enough(false)?;
+        self.answer(None, arguments, self.environment.patience).map_err(in_its_words)
     }
 
     /// Where an entry goes that is written into this file, or into the one that is chosen.
@@ -434,10 +458,8 @@ impl FormalSpec {
         });
         let mut arguments = self.arguments("review");
         arguments.extend([id.into(), "--json".into()]);
-        let mut command = self.environment.command("fspec")?;
-        command.args(arguments);
         // It fetches the scripts of everything that would be built, which can take long.
-        let said = program::answer(Some(job), "fspec", command, self.environment.silence).map_err(in_its_words)?;
+        let said = self.answer(Some(job), &arguments, self.environment.silence).map_err(in_its_words)?;
         let review: Review = serde_json::from_str(&said).map_err(|error| Error::failed("fspec", error))?;
         let mut built: Vec<ReviewedBuild> = Vec::new();
         for one in review.packages.iter().flat_map(|it| &it.built) {
@@ -530,9 +552,8 @@ impl FormalSpec {
     /// Starts a change, and returns what it is called. Its launcher waits for it only so long, and it goes on without: then
     /// nobody knows what it does.
     fn launch(&self, job: &Job, arguments: &[String]) -> Result<String, Error> {
-        let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
         job.begun();
-        let said = match self.environment.ask("fspec", &arguments) {
+        let said = match self.answer(None, arguments, self.environment.patience) {
             Ok(said) => said,
             Err(Error::TimedOut(_)) => return Err(Error::Unknown("fspec did not say that it began".into())),
             Err(Error::Failed { said, .. }) if is_unheard(&said) || self.is_at_work() => {
@@ -820,13 +841,17 @@ fn listing(hit: Hit, arch: &str) -> Option<Listing> {
     Some(Listing { app, aliases: Vec::new() })
 }
 
+/// Whether it was asked for something that it does not know. A program that it runs can say the same of its own arguments, but
+/// not before anything else, with how to use fspec behind it and with this code.
+fn knows_no_such_thing(said: &program::Answer) -> bool {
+    let begins = ["error: unrecognized subcommand '", "error: unexpected argument '"];
+    said.code == Some(2)
+        && begins.iter().any(|it| said.stderr.trim_start().starts_with(it))
+        && said.stderr.lines().any(|line| line.starts_with("Usage: fspec"))
+}
+
 fn in_its_words(error: Error) -> Error {
-    // Only what it says of its own arguments begins like this: its other errors begin with a capital.
-    let is_old = |said: &str| {
-        ["error: unrecognized subcommand '", "error: unexpected argument '"].iter().any(|it| said.starts_with(it))
-    };
     match error {
-        Error::Failed { said, .. } if is_old(&said) => Error::OldFormalSpec,
         Error::Failed { said, .. } => refusal(&said),
         error => error,
     }
@@ -890,11 +915,11 @@ impl Engine for FormalSpec {
     }
 
     fn ready(&self) -> Result<(), Error> {
-        self.new_enough()
+        self.new_enough(true)
     }
 
     fn refusal(&self, offer: &OfferId) -> Option<Error> {
-        self.id(offer).and_then(|_| self.new_enough()).err()
+        self.id(offer).and_then(|_| self.new_enough(false)).err()
     }
 
     fn scope(&self, offer: &OfferId) -> Result<Scope, Error> {
@@ -913,6 +938,9 @@ impl Engine for FormalSpec {
     }
 
     fn update_refusals(&self, offers: &[OfferId]) -> Vec<(OfferId, Error)> {
+        if let Err(error) = self.new_enough(false) {
+            return offers.iter().map(|offer| (offer.clone(), error.clone())).collect();
+        }
         let single: Vec<_> = offers.iter().filter(|offer| offer.source != SourceId::Distro).cloned().collect();
         let listed = self.listed(&single);
         single.into_iter().zip(listed).filter_map(|(offer, id)| Some((offer, id.err()?))).collect()
@@ -940,11 +968,12 @@ impl Engine for FormalSpec {
     }
 
     fn find(&self, query: &str) -> Result<Vec<Listing>, Error> {
-        self.new_enough()?;
+        self.new_enough(false)?;
         let spec = self.spec.to_string_lossy();
         // Offline leaves out the catalogs of programs that are no source here. What is typed can begin with a dash.
-        let arguments = ["--spec", &spec, "search", "--json", "--offline", "--limit", FOUND, "--", query];
-        let said = self.environment.ask("fspec", &arguments)?;
+        let arguments =
+            ["--spec", &spec, "search", "--json", "--offline", "--limit", FOUND, "--", query].map(str::to_owned);
+        let said = self.answer(None, &arguments, self.environment.patience)?;
         let hits = said.lines().filter_map(|line| serde_json::from_str::<Hit>(line).ok());
         Ok(hits.filter_map(|hit| listing(hit, &self.environment.arch)).collect())
     }
@@ -1049,16 +1078,6 @@ mod tests {
         let offline = "Error: resolving sl (pacman:sl): GET https://me:word@b.example/sl-5.05-6-x86_64.pkg.tar.zst: io: failed to lookup address information: Temporary failure in name resolution";
         let shown = "resolving sl (pacman:sl): GET b.example: io: failed to lookup";
         assert!(matches!(refusal(offline), Error::Offline(why) if why.starts_with(shown)));
-    }
-
-    #[test]
-    fn only_what_fspec_says_of_its_own_arguments_makes_it_old() {
-        let of = |said: &str| in_its_words(Error::failed("fspec", said));
-        for said in ["unrecognized subcommand 'managed'", "unexpected argument '--approve-built' found"] {
-            assert_eq!(of(&format!("error: {said}")), Error::OldFormalSpec, "{said}");
-            let of_a_build = format!("Error: paint did not build\nerror: {said}");
-            assert!(matches!(of(&of_a_build), Error::Spec(_)), "{said}");
-        }
     }
 
     #[test]

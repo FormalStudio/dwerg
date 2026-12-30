@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use futures_lite::StreamExt;
 use zbus::{Connection, Message, MessageStream, connection::Builder, message::Type, zvariant::Value};
 
-use crate::bus::wait_for;
+use crate::bus::{has_name, wait_for};
 
 /// Who the shell is on the bus.
 pub const NAME: &str = "org.dwerg.Shell";
@@ -23,6 +23,16 @@ pub const EMOJI_PICKER: &str = "emoji-picker";
 /// The action that locks the session and has the login screen come for somebody else. It is answered once that is done.
 pub const SWITCH_USER: &str = "switch-user";
 
+/// A question only. A bus caller cannot start the countdown that a key press can.
+pub const ASK_LOG_OUT: &str = "ask-log-out";
+
+/// Ask for confirmation through the shell, which owns session shutdown.
+pub async fn ask_log_out(bus: &Connection) -> zbus::Result<()> {
+    let args = (ASK_LOG_OUT, Vec::<Value<'_>>::new(), HashMap::<&str, Value<'_>>::new());
+    bus.call_method(Some(NAME), PATH, Some(APPLICATION), "ActivateAction", &args).await?;
+    Ok(())
+}
+
 /// What somebody wants of the shell.
 #[derive(Debug)]
 pub enum Request {
@@ -30,6 +40,8 @@ pub enum Request {
     Open(Picker, String),
     /// The login screen beside this session.
     SwitchUser(Answer),
+    /// An end-session dialog without a countdown.
+    AskLogOut(Answer),
 }
 
 /// Whoever asked waits for this.
@@ -58,6 +70,7 @@ impl Answer {
 enum Wanted {
     Open(Picker, String),
     SwitchUser,
+    AskLogOut,
     /// A picker without the token of a press.
     Nothing,
 }
@@ -85,7 +98,9 @@ pub struct Asks {
 impl Asks {
     /// Takes the shell's name on the user's bus.
     pub async fn start() -> zbus::Result<Self> {
-        Self::start_on(Builder::session()?).await
+        let asks = Self::start_on(Builder::session()?).await?;
+        has_name(&asks.bus);
+        Ok(asks)
     }
 
     /// The same on any bus.
@@ -105,6 +120,10 @@ impl Asks {
             }
             let header = message.header();
             let (wanted, answered) = match asked(&message) {
+                Ok(Wanted::AskLogOut) => {
+                    let answer = Answer { bus: self.bus.clone(), call: message.clone() };
+                    return Ok(Some(Request::AskLogOut(answer)));
+                }
                 Ok(Wanted::SwitchUser) => {
                     let answer = Answer { bus: self.bus.clone(), call: message.clone() };
                     return Ok(Some(Request::SwitchUser(answer)));
@@ -140,6 +159,7 @@ fn asked(call: &Message) -> Result<Wanted, (&'static str, String)> {
     let picker = match action {
         EMOJI_PICKER => Picker::Emoji,
         "clipboard-history" => Picker::Clipboard,
+        ASK_LOG_OUT => return Ok(Wanted::AskLogOut),
         SWITCH_USER => return Ok(Wanted::SwitchUser),
         _ => return Err(invalid("unknown action".into())),
     };
@@ -181,6 +201,11 @@ mod tests {
             assert_eq!(asked(&call(PATH, EMOJI_PICKER, [("activation-token", value)].into())), Ok(Wanted::Nothing));
         }
         assert_eq!(asked(&call(PATH, EMOJI_PICKER, Platform::new())), Ok(Wanted::Nothing));
+    }
+
+    #[test]
+    fn asking_for_confirmation_needs_no_activation_token() {
+        assert_eq!(asked(&call(PATH, ASK_LOG_OUT, HashMap::new())).unwrap(), Wanted::AskLogOut);
     }
 
     #[test]

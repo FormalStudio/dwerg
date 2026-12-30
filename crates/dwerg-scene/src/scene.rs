@@ -303,11 +303,7 @@ impl Scene {
         let root = self.outputs.get(&output)?;
         let own = [root.node];
         let (nodes, background) = nodes.unwrap_or((&own, root.background));
-        let [width, height] = [root.size.0, root.size.1].map(f64::from);
-        let [to_width, to_height] = [size.0, size.1].map(f64::from);
-        let fit = (to_width / width).min(to_height / height);
-        let [across, down] = [width * fit, height * fit].map(f64::round);
-        let place = Rect::new(((to_width - across) / 2.).floor(), ((to_height - down) / 2.).floor(), across, down);
+        let (fit, place) = fitted(root.size, size);
         let black = Color { r: 0., g: 0., b: 0., a: 1. };
         let mut frame = self.sample_at(Frame::empty(onto, time, size, root.scale * fit, black), nodes, place, audience);
         frame.quads.push(Quad {
@@ -325,6 +321,11 @@ impl Scene {
             paint: Paint::Color(background),
         });
         Some(frame)
+    }
+
+    /// Where [`sample_onto`](Self::sample_onto) has an output on a display of this size, in device pixels.
+    pub fn place_onto(&self, output: OutputId, size: (i32, i32)) -> Option<Rect> {
+        Some(fitted(self.outputs.get(&output)?.size, size).1)
     }
 
     /// Fills a frame of any size with these nodes, which are where they would be as children of an output's own node.
@@ -717,6 +718,14 @@ impl Sampler<'_> {
     }
 }
 
+/// How much larger an output is on a display of another size, which it fits into, and where.
+fn fitted(own: (i32, i32), size: (i32, i32)) -> (f64, Rect) {
+    let [width, height, to_width, to_height] = [own.0, own.1, size.0, size.1].map(f64::from);
+    let fit = (to_width / width).min(to_height / height);
+    let [across, down] = [width * fit, height * fit].map(f64::round);
+    (fit, Rect::new(((to_width - across) / 2.).floor(), ((to_height - down) / 2.).floor(), across, down))
+}
+
 /// The rectangle around two.
 fn hull(a: Rect, b: Rect) -> Rect {
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
@@ -743,7 +752,7 @@ fn around<T>(stops: &[(f64, T)], at: f64) -> Option<(&T, Option<(&T, f64)>)> {
     Some((&from.1, to.map(|to| (&to.1, (at - from.0) / (to.0 - from.0)))))
 }
 
-fn scaled(blur: Blur, scale: f64) -> Blur {
+pub(crate) fn scaled(blur: Blur, scale: f64) -> Blur {
     Blur { radius: blur.radius * scale, ..blur }
 }
 

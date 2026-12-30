@@ -105,6 +105,16 @@ pub const COLLAPSE: &str = "Collapse";
 pub const CALENDAR: &str = "Calendar";
 pub const MONTH_BEFORE: &str = "Previous Month";
 pub const MONTH_AFTER: &str = "Next Month";
+pub const WORLD_CLOCKS: &str = "World Clocks";
+pub const TODAY: &str = "Today";
+pub const TOMORROW: &str = "Tomorrow";
+pub const NO_EVENTS: &str = "No Events";
+pub const ALL_DAY: &str = "All Day";
+
+/// A day that has events, for a screen reader.
+pub fn with_events(day: &str) -> SharedString {
+    format!("{day}, Has Events").into()
+}
 
 /// How long ago a notification came.
 pub fn ago(ago: Ago) -> SharedString {
@@ -449,7 +459,7 @@ pub fn minutes(minutes: u32) -> SharedString {
     }
 }
 
-/// How long the machine is kept awake, by the clock.
+/// How long the machine is kept awake, or an event of the day before goes on, by the clock.
 pub fn until(time: &str) -> SharedString {
     format!("Until {time}").into()
 }

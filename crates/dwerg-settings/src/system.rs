@@ -164,6 +164,15 @@ table! {
         },
     }
 
+    /// What is seen to while nobody looks.
+    pub struct Housekeeping {
+        /// Whether apps that nobody sees or hears run on the efficient cores.
+        pub efficiency_cores: bool = true => Power / Shown: "Hidden Apps on Efficient Cores" {
+            note: "For processors with two kinds of cores. Apps you can't see or hear use less power. Games and terminals keep all cores.",
+            words: "battery cpu processor performance background efficiency saving", plugin: Plugin::Never,
+        },
+    }
+
     /// What the next login begins with.
     pub struct Session {
         /// Whether windows come back where they were.

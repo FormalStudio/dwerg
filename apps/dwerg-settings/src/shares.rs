@@ -176,6 +176,7 @@ pub fn group(model: &Entity<Model>, cx: &App) -> prefs::Group {
         let (label, of, id) = (name(&share.app), model.clone(), share.id.clone());
         let remove = icon_button(format!("share-{id}"), Icon::Trash)
             .tooltip(format!("Remove {label}"))
+            .focusable()
             .on_click(move |_: &ClickEvent, _, cx| of.update(cx, |model, cx| model.forget_share(&id, cx)));
         prefs::row(format!("share-{}-row", share.id), label)
             .before(state.program(&share.app).and_then(picture))

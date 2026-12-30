@@ -7,6 +7,7 @@ mod read;
 
 use std::{collections::BTreeMap, time::Duration};
 
+use dwerg_anim::Time;
 use dwerg_layout::{Edges, Rect, WindowId};
 use dwerg_scene::{Color, Content, Corners, Node, NodeId, Shadow, Value};
 use dwerg_settings::Scheme;
@@ -15,7 +16,7 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use self::{
     bar::{Bar, Hands},
     border::REACH,
-    read::{Corner, Drawn, Key, between_pixels},
+    read::{Corner, Drawn, Key, Seen, between_pixels},
 };
 use crate::{State, TimerId, surface::geometry};
 
@@ -62,6 +63,12 @@ struct Framed {
     waits: Option<TimerId>,
     /// It was made larger or smaller by hand since.
     stale: bool,
+    seen: Seen,
+    /// Its app has drawn over what was read since the last reading, which began at `read_at`.
+    over: bool,
+    read_at: Time,
+    /// When it is read again because of that.
+    again: Option<TimerId>,
     tries: u8,
 }
 
@@ -169,6 +176,10 @@ impl State {
             reading: None,
             waits: None,
             stale: false,
+            seen: Seen::new(),
+            over: false,
+            read_at: Time::default(),
+            again: None,
             tries: 0,
         });
         Some(content)
@@ -177,9 +188,8 @@ impl State {
     pub(crate) fn forget_frame(&mut self, id: WindowId) {
         let pictures = self.leave_bar(id);
         pictures.into_iter().for_each(|picture| self.remove_picture(picture));
-        if let Some(timer) = self.framing.windows.remove(&id).and_then(|framed| framed.waits) {
-            self.cancel(timer);
-        }
+        let timers = self.framing.windows.remove(&id).map(|framed| [framed.waits, framed.again]);
+        timers.into_iter().flatten().flatten().for_each(|timer| self.cancel(timer));
     }
 
     /// The settings are different.

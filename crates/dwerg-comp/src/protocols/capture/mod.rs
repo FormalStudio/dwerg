@@ -38,7 +38,7 @@ use smithay::{
 };
 
 use super::share::From;
-use crate::{State, access::Access, backend::Gpu, seat::Below};
+use crate::{State, access::Access, backend::Gpu, seat::Below, surface::mapped::can_reach};
 
 /// How many streams there can be. Each has a picture of its own.
 const MOST: usize = 64;
@@ -52,6 +52,8 @@ const ORDERS: [Format; 2] = [Format::Xrgb8888, Format::Argb8888];
 pub(super) struct Captures {
     ext: ext::Globals,
     frozen: Option<shortcut::Snapshot>,
+    /// Until when the picker of a shortcut is waited for.
+    picker: Option<Time>,
     streams: Vec<Stream>,
     /// Counts down, since the renderer keeps what it drew for a stream apart by the number of an output.
     next: u32,
@@ -68,6 +70,7 @@ impl Captures {
         Self {
             ext: ext::Globals::new(display, access),
             frozen: None,
+            picker: None,
             streams: Vec::new(),
             next: u32::MAX,
             copies: 0,
@@ -615,6 +618,10 @@ impl State {
             return None;
         };
         let begun = match kind {
+            Place::Dmabuf(dmabuf) if !can_reach(renderer.gles(), &dmabuf) => {
+                answer.fail();
+                return None;
+            }
             Place::Dmabuf(mut dmabuf) => {
                 renderer.copy_into(from, piece, &mut dmabuf, (to.loc.x, to.loc.y).into()).map(|ready| (ready, None))
             }

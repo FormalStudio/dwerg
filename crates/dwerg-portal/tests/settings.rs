@@ -62,6 +62,22 @@ impl Gtk {
     async fn setting_changed(to: &SignalEmitter<'_>, namespace: &str, key: &str, value: Value<'_>) -> zbus::Result<()>;
 }
 
+const FRONTEND: &str = "org.freedesktop.portal.Desktop";
+
+fn portal(home: &Path) -> Command {
+    let mut portal = Command::new(env!("CARGO_BIN_EXE_dwerg-portal"));
+    portal.env("DBUS_SESSION_BUS_ADDRESS", address(home)).env("HOME", home);
+    // Its `dconf` is the one of the test.
+    let path = std::env::join_paths([home.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap();
+    portal.env("PATH", path);
+    portal.env_remove("XDG_CONFIG_HOME").env_remove("XDG_STATE_HOME");
+    portal
+}
+
+fn address(home: &Path) -> String {
+    format!("unix:path={}", home.join("bus").display())
+}
+
 struct Desk {
     app: Connection,
     gtk: Connection,
@@ -72,7 +88,14 @@ struct Desk {
 impl Desk {
     /// Does not wait for the portal.
     fn begin(home: &Path) -> Self {
-        let address = format!("unix:path={}", home.join("bus").display());
+        let desk = Self::without_frontend(home);
+        block_on(desk.app.request_name(FRONTEND)).unwrap();
+        desk
+    }
+
+    /// Whose `app` has no name yet.
+    fn without_frontend(home: &Path) -> Self {
+        let address = address(home);
         let mut bus = start(Command::new("dbus-daemon").args([
             "--session",
             "--nofork",
@@ -85,24 +108,28 @@ impl Desk {
         let on_bus = || Builder::address(&*address).unwrap();
         let gtk = on_bus().name("org.freedesktop.impl.portal.desktop.gtk").unwrap().serve_at(PATH, Gtk).unwrap();
         let gtk = block_on(gtk.build()).unwrap();
-        let mut portal = Command::new(env!("CARGO_BIN_EXE_dwerg-portal"));
-        portal.env("DBUS_SESSION_BUS_ADDRESS", &address).env("HOME", home);
-        // Its `dconf` is the one of the test.
-        let path = std::env::join_paths([home.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap();
-        portal.env("PATH", path);
-        portal.env_remove("XDG_CONFIG_HOME").env_remove("XDG_STATE_HOME");
-        Self { app: block_on(on_bus().build()).unwrap(), gtk, _portal: start(&mut portal), _bus: bus }
+        let app = block_on(on_bus().build()).unwrap();
+        Self { app, gtk, _portal: start(&mut portal(home)), _bus: bus }
     }
 
     fn start(home: &Path) -> Self {
         let desk = Self::begin(home);
-        let names = block_on(zbus::fdo::DBusProxy::new(&desk.app)).unwrap();
+        desk.waits_for_portal();
+        desk
+    }
+
+    fn waits_for_portal(&self) {
+        let names = block_on(zbus::fdo::DBusProxy::new(&self.app)).unwrap();
         let begin = Instant::now();
         while !block_on(names.name_has_owner(NAME.try_into().unwrap())).unwrap() {
             assert!(begin.elapsed() < Duration::from_secs(20), "the portal does not come");
             std::thread::sleep(Duration::from_millis(5));
         }
-        desk
+    }
+
+    fn portals_owner(&self) -> String {
+        let names = block_on(zbus::fdo::DBusProxy::new(&self.app)).unwrap();
+        block_on(names.get_name_owner(NAME.try_into().unwrap())).unwrap().to_string()
     }
 
     fn portal(&self) -> Proxy<'_> {
@@ -178,6 +205,47 @@ fn an_app_hears_of_each_change_once_and_only_from_the_users_file() {
     let (namespace, key, value) = next();
     assert_eq!((&*namespace, &*key, u32::try_from(&value).unwrap()), (LOOK, "contrast", 1));
     assert_eq!(u32::try_from(desk.read(LOOK, "contrast").unwrap()).unwrap(), 1);
+}
+
+#[test]
+fn a_second_portal_ends_and_the_first_still_answers() {
+    let home = tempfile::tempdir().unwrap();
+    write(home.path(), "[appearance]\nstyle = \"dark\"\n");
+    let desk = Desk::start(home.path());
+    let first = desk.portals_owner();
+    let mut second = start(&mut portal(home.path()));
+    let begin = Instant::now();
+    let ended = loop {
+        if let Some(status) = second.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(begin.elapsed() < Duration::from_secs(10), "the second portal stays");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(ended.code(), Some(1));
+    assert_eq!(desk.portals_owner(), first);
+    assert_eq!(u32::try_from(desk.read(LOOK, "color-scheme").unwrap()).unwrap(), 1);
+}
+
+/// The frontend makes what it asks us with before it has its own name, and keeps it.
+#[test]
+fn a_frontend_that_takes_its_name_late_reads_and_hears_the_settings() {
+    let home = tempfile::tempdir().unwrap();
+    write(home.path(), "[appearance]\nstyle = \"dark\"\n");
+    let desk = Desk::without_frontend(home.path());
+    desk.waits_for_portal();
+    let portal = desk.portal();
+    assert_eq!(block_on(portal.get_property::<u32>("version")).unwrap(), 1);
+    let mut heard = block_on(portal.receive_signal("SettingChanged")).unwrap();
+
+    block_on(desk.app.request_name(FRONTEND)).unwrap();
+    let all: Namespaces = block_on(portal.call("ReadAll", &(&[LOOK][..],))).unwrap();
+    assert_eq!(u32::try_from(&all[LOOK]["color-scheme"]).unwrap(), 1);
+
+    write(home.path(), "[appearance]\nstyle = \"light\"\n");
+    let message = block_on(heard.next()).unwrap();
+    let (namespace, key, value): (String, String, OwnedValue) = message.body().deserialize().unwrap();
+    assert_eq!((&*namespace, &*key, u32::try_from(&value).unwrap()), (LOOK, "color-scheme", 0));
 }
 
 /// A `dconf` that keeps the proxy in a file, and says of each run what it was.

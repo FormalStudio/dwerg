@@ -19,7 +19,7 @@ use zbus::{
 
 use crate::{
     picture::{self, Want},
-    request::{End, Results, done, only_frontend, option, until_closed},
+    request::{Caller, End, Results, done, only_frontend, option, until_closed},
     session,
 };
 
@@ -32,6 +32,7 @@ pub(crate) struct Screenshot;
 /// with it the question.
 async fn take(
     server: &ObjectServer,
+    caller: Caller,
     handle: &ObjectPath<'_>,
     app_id: String,
     want: Want,
@@ -49,7 +50,7 @@ async fn take(
     if let Err(error) = std::thread::Builder::new().name("picture".into()).spawn(takes) {
         return failed(&error);
     }
-    match until_closed(server, handle, async { told.recv().await.ok() }).await? {
+    match until_closed(server, caller, handle, async { told.recv().await.ok() }).await? {
         Some(Ok(Some(picture))) => Ok(Ok(picture)),
         Some(Err(error)) => failed(&error),
         Some(Ok(None)) => Ok(Err(End::Cancelled)),
@@ -106,11 +107,11 @@ impl Screenshot {
         #[zbus(connection)] bus: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<(u32, Results)> {
-        only_frontend(bus, &header).await?;
+        let caller = only_frontend(bus, &header).await?;
         // An app that wants no question has to have asked for the right to that, which the frontend sees to.
         let is_allowed = option(&options, "permission_store_checked").unwrap_or(false);
         let asks = option(&options, "interactive").unwrap_or(false) || !is_allowed;
-        let picture = match take(server, &handle, app_id, if asks { Want::Area } else { Want::All }).await? {
+        let picture = match take(server, caller, &handle, app_id, if asks { Want::Area } else { Want::All }).await? {
             Ok(picture) => picture,
             Err(end) => return Ok(end.alone()),
         };
@@ -136,8 +137,8 @@ impl Screenshot {
         #[zbus(connection)] bus: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<(u32, Results)> {
-        only_frontend(bus, &header).await?;
-        let picture = match take(server, &handle, app_id, Want::Pixel).await? {
+        let caller = only_frontend(bus, &header).await?;
+        let picture = match take(server, caller, &handle, app_id, Want::Pixel).await? {
             Ok(picture) => picture,
             Err(end) => return Ok(end.alone()),
         };
@@ -153,7 +154,7 @@ impl Screenshot {
 }
 
 /// A path as a URI. What is not plain in it is written as its bytes.
-fn uri_of(path: &Path) -> String {
+pub(crate) fn uri_of(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte);
     let mut uri = String::from("file://");

@@ -271,6 +271,7 @@ fn a_key_that_is_lost_chooses_nothing() {
 #[test]
 fn another_shortcut_leaves_the_choice_and_does_what_it_does() {
     let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 2);
+    let _other = super::swipes::destination(&mut tiles, 1);
     let part = switcher(&mut tiles);
     let workspace = shown(&mut tiles, 1);
     // Up and down are none here.

@@ -1,6 +1,8 @@
 //! What a reader gets over PipeWire of a display or a window that is cast.
 
+mod asks;
 mod bus;
+mod hands;
 mod reader;
 
 use std::{
@@ -97,7 +99,7 @@ impl User {
 
 fn wish(pointer: Pointer) -> Wish {
     let app_id = "org.example.Call".into();
-    Wish { app_id, displays: true, windows: true, several: false, pointer, lasts: false, known: Vec::new() }
+    Wish { app_id, displays: true, windows: true, pointer, ..Wish::default() }
 }
 
 /// Something that is cast.

@@ -29,6 +29,7 @@ image = { workspace = true, features = ["gif"] }
 input.workspace = true
 dwerg-theme.workspace = true
 libc.workspace = true
+moxcms.workspace = true
 nd-icons.workspace = true
 resvg.workspace = true
 rustix.workspace = true

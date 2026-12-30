@@ -10,7 +10,7 @@ use dwerg_comp::control::{Client, Command};
 use dwerg_portal::picture::{Want, take};
 use dwerg_protocol::share::client::{
     dwerg_share_manager_v1::DwergShareManagerV1,
-    dwerg_share_v1::{DwergShareV1, Kind, Purpose},
+    dwerg_share_v1::{Device, DwergShareV1, Kind, Purpose},
 };
 use dwerg_test::{Desk, Image, golden};
 use wayland_client::{Connection, Proxy};
@@ -167,6 +167,33 @@ fn escape_and_the_first_button_are_a_no() {
         keys(&asked.stage, no);
         wait(&asked.stage, false);
         assert_eq!(asked.told(), ["Refused { why: Value(User) }"]);
+    }
+}
+
+/// There is nothing to choose, so the two buttons are all there is.
+#[test]
+fn an_app_that_wants_the_hands_and_no_picture_gets_them_with_the_second_button() {
+    for (style, answer, told) in [
+        ("dark", &[TAB, TAB, ENTER][..], "Granted { yes: Value(Once) }"),
+        ("light", &[TAB, ENTER], "Refused { why: Value(User) }"),
+    ] {
+        let settings = format!("appearance.style = {style:?}");
+        let stage = Scene { settings: &settings, ..scene() }.open();
+        let mut portal = App::new(stage.desk.connect_as(Client::Portal).connection.clone());
+        let share = portal.bind::<DwergShareManagerV1>().create_share(&portal.handle, ());
+        share.set_app("org.example.Call".into());
+        share.set_kinds(Kind::empty(), 0);
+        share.set_devices(Device::Keyboard | Device::Pointer);
+        let _control = share.get_control(&portal.handle, ());
+        share.ask(Purpose::Control);
+        portal.sync();
+        wait(&stage, true);
+        assert_eq!(portal.told(&share), [""; 0]);
+        golden!("sharing", &format!("dialog-control-{style}"), stage.desk.capture(1));
+        keys(&stage, answer);
+        wait(&stage, false);
+        portal.sync();
+        assert_eq!(portal.told(&share), [told]);
     }
 }
 

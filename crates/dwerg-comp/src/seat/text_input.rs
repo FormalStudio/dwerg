@@ -83,6 +83,7 @@ impl State {
 impl TextInputActivation for State {
     fn activated(&mut self, _: Option<(ContentHint, ContentPurpose)>) {
         self.field_changed();
+        self.tell_field(true);
     }
 
     fn deactivated(&mut self) {

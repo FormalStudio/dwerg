@@ -318,8 +318,8 @@ impl Store {
     }
 
     /// Which of these installed apps [`Store::update`] would refuse, and why: with FormalSpec those that are not in the list
-    /// of the store. The packages of a distribution are never among them for that, as they update as a whole. It asks
-    /// FormalSpec once for all of them, which takes a moment.
+    /// of the store. The packages of a distribution are never among them for that, as they update as a whole. A FormalSpec
+    /// that can not be used refuses all of them. It is asked once for all, which takes a moment.
     pub fn update_refusals(&self, offers: &[OfferId]) -> Vec<(OfferId, Error)> {
         let (refused, catalog) = (self.0.engine().update_refusals(offers), self.catalog());
         let named = |(id, error): (OfferId, Error)| {

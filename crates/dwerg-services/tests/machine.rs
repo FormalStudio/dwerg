@@ -261,6 +261,20 @@ fn bluetooth_shows_what_is_paired_and_connects_it() {
 }
 
 #[test]
+fn a_blocked_device_gets_no_connection_attempt() {
+    let fake = Fake::start();
+    fake.bluetooth(true);
+    fake.device(1, "Mouse", "input-mouse", false, None);
+    follow(&fake, async |machine, follows| {
+        let known = follows.until(|known| known.bluetooth.devices.len() == 1).await;
+        let mouse = known.bluetooth.devices[0].clone();
+        fake.put(&mouse.path, "org.bluez.Device1", fake::Props::from([("Blocked".into(), true.into())]));
+        assert!(machine.run(Ask::Device(mouse, true)).await.is_err());
+        assert!(!fake.asked().iter().any(|call| call == "connect Mouse"));
+    });
+}
+
+#[test]
 fn a_network_that_is_forgotten_is_left_and_wants_its_password_again() {
     let fake = Fake::start();
     fake.wifi();
@@ -674,6 +688,9 @@ fn the_end_of_the_day_names_who_holds_it_up() {
         assert_eq!(fake.next(), "suspend");
         let updates = Blocker { who: "Software".into(), why: "installs updates".into() };
         assert_eq!(machine.blockers(End::LogOut).await, []);
+        assert_eq!(fake.told_apps(), ["Asks"], "the apps hear of it first");
+        machine.stays().await;
+        assert_eq!(fake.told_apps(), ["Stays"]);
         assert_eq!(machine.blockers(End::PowerOff).await, std::slice::from_ref(&updates));
         // One app twice with the same, one with something else, and one that only keeps the machine awake.
         let letter = ("org.gnome.TextEditor", "a letter is not saved", 1);

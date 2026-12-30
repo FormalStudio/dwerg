@@ -103,7 +103,7 @@ fn a_setting_waits_for_a_package_only_until_that_is_done() {
         }
     }
     let reference = dwerg_settings::reference();
-    assert!(reference.contains("| not yet: 3E | "), "{reference}");
+    assert!(!reference.contains("not yet: 3E"), "{reference}");
 }
 
 #[test]

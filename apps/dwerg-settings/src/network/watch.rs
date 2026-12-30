@@ -85,6 +85,7 @@ impl Visit {
             || now.devices.iter().any(|d| d.kind == dwerg_setup::wifi::DeviceKind::Wifi && d.connected());
         let only = wifi && !machine.wired().any(|d| d.connected());
         self.sharing.update(cx, |state, _| {
+            state.wifi_active = wifi;
             if only && !state.only_wifi && state.running.is_none() && !state.pending {
                 state.fields = None;
             }

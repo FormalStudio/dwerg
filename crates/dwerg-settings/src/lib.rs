@@ -80,16 +80,16 @@ pub use record::{
 pub use search::search;
 pub use sections::{
     Accent, Antialiasing, App, AppNotices, Appearance, BACKGROUNDS, Bar, BarDisplays, BarEdge, BarHide, BarLockKeys,
-    BarTray, Click, Clock, Dock, Drag, FirstDay, Fit, Follow, Fonts, Headphones, Hinting, Hours, MatugenStyle, Motion,
-    Never, NowPlaying, Overview, PICTURES, Picture, Privacy, QuickSettings, Scheme, ScreenEdges, Store, StoreEngine,
-    StoreList, Tiling, TilingLayout,
+    BarTray, Bluetooth, Click, Clock, Dock, Drag, FirstDay, Fit, Follow, Fonts, Headphones, Hinting, Hours,
+    MatugenStyle, Motion, Never, NowPlaying, Overview, PICTURES, Picture, Privacy, QuickSettings, Scheme, ScreenEdges,
+    Store, StoreEngine, StoreList, Tiling, TilingLayout,
 };
 pub use sections::{GamePower, GameRefresh, OverlayPlane, Tearing};
 pub use sections::{Live, LiveLock};
 pub use startups::{Startup, Startups};
 pub use system::{
-    Dynamic, Lid, Lock, Night, NightLight, Notifications, Position, Power, PowerButton, ScreensaverStyle, Session,
-    Sound, Times, UntilClosed, UpdateCheck, Updates, WorkspaceDirection, Workspaces, Workspread,
+    Dynamic, Housekeeping, Lid, Lock, Night, NightLight, Notifications, Position, Power, PowerButton, ScreensaverStyle,
+    Session, Sound, Times, UntilClosed, UpdateCheck, Updates, WorkspaceDirection, Workspaces, Workspread,
 };
 pub use trial::{Trial, take_back};
 pub use watch::Watch;
@@ -156,6 +156,8 @@ record::table! {
         pub apps: BTreeMap<String, App>,
         /// How things move.
         pub motion: Motion,
+        /// Paired devices that connect at sign-in.
+        pub bluetooth: Bluetooth,
         /// Connections to paired headphones.
         pub headphones: Headphones,
         /// How windows share a workspace.
@@ -214,6 +216,8 @@ record::table! {
         pub input: Input,
         /// The app store.
         pub store: Store,
+        /// What is seen to while nobody looks.
+        pub housekeeping: Housekeeping,
         /// What the next login begins with.
         pub session: Session,
         /// New versions of what is installed.

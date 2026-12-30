@@ -52,6 +52,7 @@ pub struct UserForm {
     admin: bool,
     picture: PictureChange,
     image: Option<ImageSource>,
+    selected: Option<PathBuf>,
     choosing: bool,
     faces: Vec<PathBuf>,
     loading: bool,
@@ -104,6 +105,18 @@ pub fn password_entry(
 ) -> AnyElement {
     let entry = if visible { text_field(id) } else { secure_field(id) };
     let entry = entry.bind(field).label(title).disabled(disabled).tab_stop(!disabled).w_full();
+    password_row(id, title, entry, visible, disabled, error, toggle)
+}
+
+pub(crate) fn password_row(
+    id: &'static str,
+    title: &'static str,
+    entry: TextField,
+    visible: bool,
+    disabled: bool,
+    error: Option<&'static str>,
+    toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let (symbol, fallback, action) = if visible {
         ("view-conceal-symbolic", Icon::EyeOff, "Hide Password")
     } else {
@@ -120,8 +133,17 @@ pub fn password_entry(
 }
 
 fn faces() -> Vec<PathBuf> {
-    let mut files: Vec<_> = ["/usr/share/pixmaps/faces", "/usr/share/pixmaps/faces/legacy"]
+    let home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")));
+    let dirs = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let mut files: Vec<_> = home
         .into_iter()
+        .chain(std::env::split_paths(&dirs).filter(|p| p.is_absolute()))
+        .flat_map(|base| [base.join("pixmaps/faces"), base.join("pixmaps/faces/legacy")])
         .filter_map(|dir| std::fs::read_dir(dir).ok())
         .flatten()
         .flatten()
@@ -129,6 +151,7 @@ fn faces() -> Vec<PathBuf> {
         .filter(|file| matches!(file.extension().and_then(|e| e.to_str()), Some("jpg" | "png" | "jpeg" | "webp")))
         .collect();
     files.sort();
+    files.dedup();
     files
 }
 
@@ -167,6 +190,7 @@ impl UserForm {
                 admin: false,
                 picture: PictureChange::Keep,
                 image: account.and_then(|a| a.avatar.as_ref()).map(ImageSource::file),
+                selected: None,
                 choosing: false,
                 faces: Vec::new(),
                 loading: false,
@@ -175,12 +199,30 @@ impl UserForm {
         });
         if matches!(mode, Mode::Add | Mode::Profile) {
             let weak = form.downgrade();
-            nd::system::spawn(async { faces() }, move |files, cx| {
-                let _ = weak.update(cx, |form, cx| {
-                    form.faces = files;
-                    cx.notify();
-                });
-            });
+            let avatar = account.and_then(|a| a.avatar.clone());
+            nd::system::spawn(
+                async move {
+                    let files = faces();
+                    // AccountsService copies the chosen PNG to its own directory.
+                    let selected = avatar.and_then(|file| {
+                        if files.contains(&file) {
+                            return Some(file);
+                        }
+                        let saved = std::fs::read(file).ok()?;
+                        files.iter().find(|f| Picture::from_file(f).is_ok_and(|p| p.png() == saved)).cloned()
+                    });
+                    (files, selected)
+                },
+                move |(files, selected), cx| {
+                    let _ = weak.update(cx, |form, cx| {
+                        form.faces = files;
+                        if matches!(form.picture, PictureChange::Keep) {
+                            form.selected = selected;
+                        }
+                        cx.notify();
+                    });
+                },
+            );
         }
         form
     }
@@ -239,15 +281,15 @@ impl UserForm {
     fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.loading = true;
         self.failed = false;
-        self.choosing = false;
         cx.notify();
         let weak = cx.weak_entity();
-        nd::system::spawn(async move { Picture::from_file(&path) }, move |result, cx| {
+        nd::system::spawn(async move { (Picture::from_file(&path), path) }, move |(result, path), cx| {
             let _ = weak.update(cx, |form, cx| {
                 form.loading = false;
                 match result {
                     Ok(picture) => {
                         form.image = Some(preview(&picture));
+                        form.selected = Some(path);
                         form.picture = PictureChange::Set(picture);
                     }
                     Err(_) => form.failed = true,
@@ -280,6 +322,7 @@ impl UserForm {
             button("user-initials", "Use Initials").tab_stop(!disabled).disabled(disabled).on_click(cx.listener(
                 |form, _, _, cx| {
                     form.image = None;
+                    form.selected = None;
                     form.failed = false;
                     form.picture = PictureChange::Initials;
                     cx.notify();
@@ -287,7 +330,7 @@ impl UserForm {
             ))
         });
         let more = (!self.faces.is_empty()).then(|| {
-            button("user-faces", if self.choosing { "Hide Faces" } else { "Faces" })
+            button("user-faces", if self.choosing { "Hide Icons" } else { "Show Icons" })
                 .tab_stop(!disabled)
                 .disabled(disabled)
                 .on_click(cx.listener(|form, _, _, cx| {
@@ -300,20 +343,28 @@ impl UserForm {
                 let person = Person::new("").image(ImageSource::path(file));
                 let name = file.file_stem().unwrap_or_default().to_string_lossy().replace(['-', '_'], " ");
                 let path = file.clone();
+                let selected = self.selected.as_ref() == Some(file);
                 let choose = button(format!("face-{i}"), "")
                     .bezel(Bezel::Borderless)
+                    .checked(selected)
+                    .rounded_full()
                     .tooltip(name)
                     .tab_stop(!disabled)
                     .disabled(disabled)
                     .size_full()
                     .on_click(cx.listener(move |form, _, _, cx| form.load(path.clone(), cx)));
+                let ring = selected
+                    .then(|| div().absolute().inset_0().rounded_full().border(px(2.)).border_color(cx.theme().accent));
                 div()
                     .relative()
-                    .size(px(44.))
+                    .flex_none()
+                    .size(px(52.))
+                    .p(px(4.))
+                    .children(ring)
                     .child(avatar(person, 44.).id(format!("portrait-{i}")))
                     .child(div().absolute().inset_0().child(choose))
             });
-            h_flex().w_full().flex_wrap().justify_center().gap(px(8.)).children(buttons)
+            h_flex().w_full().max_w(px(284.)).flex_wrap().justify_center().gap(px(6.)).children(buttons)
         });
         let error = self
             .failed
@@ -470,6 +521,37 @@ mod tests {
     }
 
     #[nd::test]
+    fn installer_names_every_picture_and_includes_it_in_the_tab_order(cx: &mut TestApp) {
+        let form = UserForm::add(&[], cx);
+        let view = form.clone();
+        let window = cx.open_window_with(WindowOptions::main("installer"), move |_, cx| {
+            cx.new(|cx| {
+                cx.observe(&view, |_, _, cx| cx.notify()).detach();
+                Installer(view)
+            })
+        });
+        form.update(cx, |form, cx| {
+            form.faces = (1..=15).map(|i| PathBuf::from(format!("summer-sky_{i}.png"))).collect();
+            form.selected = Some(form.faces[4].clone());
+            cx.notify();
+        });
+        cx.run_until_idle();
+        let id = window.id();
+        click(cx, id, "user-faces");
+        cx.run_until_idle();
+        let order = cx.focus_order(id);
+        for i in 0..15 {
+            let node = nd::test::by_test_id(cx, id, &format!("face-{i}")).unwrap();
+            assert_eq!(node.name, format!("summer sky {}", i + 1));
+            assert_eq!(node.checked, Some(i == 4));
+            assert!(order.contains(&node.id));
+        }
+        click(cx, id, "user-faces");
+        cx.run_until_idle();
+        assert!(cx.node_with_id(id, "face-0").is_none());
+    }
+
+    #[nd::test]
     fn installer_suggests_a_free_login_and_checks_each_edit(cx: &mut TestApp) {
         let form = UserForm::add(&[account()], cx);
         let view = form.clone();
@@ -486,6 +568,22 @@ mod tests {
             cx.emit(node, TextChanged { text: value.to_owned().into() });
             cx.run_until_idle();
         };
+        let order = cx.focus_order(id);
+        for node in nd::test::tree(cx, id).iter().filter(|n| {
+            n.enabled
+                && matches!(n.role, nd::native::Role::Button | nd::native::Role::TextField | nd::native::Role::Switch)
+        }) {
+            assert!(order.contains(&node.id), "Tab skips {node:?}");
+        }
+        for &expected in &order {
+            cx.dispatch_keystroke(id, &gpui::Keystroke::parse("tab").unwrap());
+            assert_eq!(cx.focused(id), Some(expected));
+        }
+        cx.blur(id);
+        for &expected in order.iter().rev() {
+            cx.dispatch_keystroke(id, &gpui::Keystroke::parse("shift-tab").unwrap());
+            assert_eq!(cx.focused(id), Some(expected));
+        }
         write(cx, FULL_NAME, "Jo Smith");
         assert_eq!(&**form.read(cx).login.read(cx).text(), "jo2");
         write(cx, PASSWORD, "two words and 34!");

@@ -1,6 +1,7 @@
 //! System choices live on the machine. Only the appearance of the clocks belongs to the settings file.
 
 use std::{
+    path::{Path, PathBuf},
     sync::LazyLock,
     time::{Duration, SystemTime},
 };
@@ -12,6 +13,7 @@ use dwerg_setup_ui::{
     language,
     zone_map::{self, Event, Map},
 };
+use futures_lite::{StreamExt, future::or};
 use nd::{native::Role, prelude::*};
 #[path = "region_surface.rs"]
 mod surface;
@@ -38,16 +40,22 @@ pub(super) struct Region {
     original: Option<LocaleSettings>,
     locales: Vec<LocaleName>,
     pending: bool,
-    error: Option<String>,
+    time_error: Option<Change>,
+    locale_error: Option<Change>,
+    loaded: bool,
+    watching: Option<async_channel::Sender<()>>,
+    visit: u64,
     manual: Option<CivilDateTime>,
     selection: String,
     map: Map,
+    map_width: f32,
     hover: Option<String>,
     pointer: Option<Place>,
     locating: bool,
     tick: bool,
 }
 
+#[derive(Clone)]
 enum Change {
     Zone(String),
     Automatic(bool),
@@ -58,17 +66,14 @@ enum Change {
 }
 
 impl Change {
+    fn locale(&self) -> bool {
+        matches!(self, Self::Language(_) | Self::Formats(_) | Self::LogOut)
+    }
+
     async fn save(&self) -> Result<(), dwerg_setup::Error> {
         if matches!(self, Self::LogOut) {
             let bus = zbus::Connection::session().await?;
-            bus.call_method(
-                Some("org.freedesktop.systemd1"),
-                "/org/freedesktop/systemd1",
-                Some("org.freedesktop.systemd1.Manager"),
-                "StopUnit",
-                &("graphical-session.target", "replace"),
-            )
-            .await?;
+            dwerg_services::asked::ask_log_out(&bus).await?;
             return Ok(());
         }
         let bus = zbus::Connection::system().await?;
@@ -84,6 +89,61 @@ impl Change {
     }
 }
 
+// A login can outlive the Settings process. Scope the original locale to that login.
+fn marker() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    // A service activation may lack XDG_SESSION_ID even on the same display.
+    use std::os::unix::fs::MetadataExt;
+    let session = std::env::var_os("WAYLAND_DISPLAY")
+        .and_then(|display| dir.join(display).metadata().ok())
+        .map(|socket| format!("w{}t{}n{}", socket.ino(), socket.ctime(), socket.ctime_nsec()))
+        .or_else(|| std::env::var("XDG_SESSION_ID").ok())?;
+    if session.is_empty() || !session.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(dir.join(format!("dwerg-locale-{session}")))
+}
+
+fn remembered(path: &Path) -> Option<LocaleSettings> {
+    let value = std::fs::read_to_string(path).ok()?;
+    let (language, formats) = value.split_once('\n')?;
+    Some(LocaleSettings { language: language.into(), formats: formats.into() })
+}
+
+fn remember(path: &Path, original: &LocaleSettings) {
+    if let Err(error) = std::fs::write(path, format!("{}\n{}", original.language, original.formats)) {
+        tracing::warn!(%error, "could not remember the language of this session");
+    }
+}
+
+async fn watch_clock(clock: TimeService, send: async_channel::Sender<TimeSettings>) {
+    let Ok(mut changes) = clock.changes().await else { return };
+    loop {
+        if let Ok(value) = clock.read().await
+            && send.send(value).await.is_err()
+        {
+            break;
+        }
+        if changes.next().await.is_none() {
+            break;
+        }
+    }
+}
+
+fn receive_clock(view: WeakEntity<View>, visit: u64, values: async_channel::Receiver<TimeSettings>) {
+    nd::system::spawn(async move { (values.recv().await, values) }, move |(result, values), cx| {
+        if let Ok(time) = result {
+            let _ = view.update(cx, |this, cx| {
+                if this.region.visit == visit && this.region.watching.is_some() {
+                    this.region.time = Some(time);
+                    cx.notify();
+                    receive_clock(view.clone(), visit, values);
+                }
+            });
+        }
+    });
+}
+
 fn local_time() -> CivilDateTime {
     let now = Local::now();
     CivilDateTime::date(now.year(), now.month() as u8, now.day() as u8).at(now.hour() as u8, now.minute() as u8, 0)
@@ -97,6 +157,16 @@ fn instant(date: CivilDateTime) -> Option<SystemTime> {
         .filter(|time| *time >= SystemTime::UNIX_EPOCH)
 }
 
+impl Region {
+    fn failed(&mut self, change: Change) {
+        if change.locale() {
+            self.locale_error = Some(change);
+        } else {
+            self.time_error = Some(change);
+        }
+    }
+}
+
 impl View {
     pub(super) fn read_region(cx: &mut Context<Self>) {
         let this = cx.weak_entity();
@@ -104,27 +174,52 @@ impl View {
             async {
                 let _ = LazyLock::force(&ZONES);
                 let locales = dwerg_setup::installed_locales();
-                let Ok(bus) = zbus::Connection::system().await else { return (locales, None, None) };
+                let original = marker().as_deref().and_then(remembered);
+                let Ok(bus) = zbus::Connection::system().await else { return (locales, None, None, None, original) };
                 let time = TimeService::new(&bus).read().await.ok();
                 let locale = LocaleService::new(&bus).read().await.ok();
-                (locales, time, locale)
+                (locales, time, locale, Some(bus), original)
             },
-            move |(locales, time, locale), cx| {
+            move |(locales, time, locale, bus, original), cx| {
                 let _ = this.update(cx, |this, cx| {
                     let state = &mut this.region;
                     state.locales = locales;
+                    state.loaded = true;
                     if !state.pending {
                         state.time = time;
                         if state.original.is_none() {
-                            state.original.clone_from(&locale);
+                            state.original = original.or_else(|| locale.clone());
                         }
                         state.locale = locale;
+                    }
+                    if let Some(bus) = bus
+                        && state.watching.is_none()
+                        && this.shown.page() == Some(dwerg_settings::Page::Region.id())
+                    {
+                        let (stop, closed) = async_channel::bounded(1);
+                        let (send, values) = async_channel::bounded(1);
+                        state.watching = Some(stop);
+                        nd::system::spawn(
+                            async move {
+                                or(watch_clock(TimeService::new(&bus), send), async {
+                                    let _ = closed.recv().await;
+                                })
+                                .await;
+                            },
+                            |(), _| {},
+                        );
+                        receive_clock(cx.weak_entity(), state.visit, values);
                     }
                     this.tick_clocks(cx);
                     cx.notify();
                 });
             },
         );
+    }
+
+    pub(super) fn leave_region(&mut self) {
+        self.region.visit += 1;
+        self.region.watching = None;
     }
 
     fn tick_clocks(&mut self, cx: &mut Context<Self>) {
@@ -150,35 +245,55 @@ impl View {
             return;
         }
         self.region.pending = true;
-        self.region.error = None;
+        if change.locale() {
+            self.region.locale_error = None;
+        } else {
+            self.region.time_error = None;
+        }
+        let original = self.region.original.clone();
         cx.notify();
         let this = cx.weak_entity();
-        nd::system::spawn(async move { (change.save().await, change) }, move |(result, change), cx| {
-            let _ = this.update(cx, |this, cx| {
-                let state = &mut this.region;
-                state.pending = false;
-                match result {
-                    Ok(()) => match change {
-                        // Which formats go with a language is for the service to say.
-                        Change::Language(_) | Change::Formats(_) => Self::read_region(cx),
-                        Change::Zone(zone) => {
-                            if let Some(time) = &mut state.time {
-                                time.zone = zone;
-                            }
-                        }
-                        Change::Automatic(ntp) => {
-                            if let Some(time) = &mut state.time {
-                                time.ntp = ntp;
-                            }
-                        }
-                        Change::Time(_) | Change::LogOut => {}
-                    },
-                    Err(error) => state.error = Some(format!("Couldn’t apply the change. {error}")),
+        nd::system::spawn(
+            async move {
+                let result = change.save().await;
+                if result.is_ok()
+                    && matches!(change, Change::Language(_) | Change::Formats(_))
+                    && let (Some(path), Some(original)) = (marker(), original)
+                {
+                    remember(&path, &original);
                 }
-                state.manual = None;
-                cx.notify();
-            });
-        });
+                (result, change)
+            },
+            move |(result, change), cx| {
+                let _ = this.update(cx, |this, cx| {
+                    let state = &mut this.region;
+                    state.pending = false;
+                    match result {
+                        Ok(()) => match change {
+                            // Which formats go with a language is for the service to say.
+                            Change::Language(_) | Change::Formats(_) => Self::read_region(cx),
+                            Change::Zone(zone) => {
+                                if let Some(time) = &mut state.time {
+                                    time.zone = zone;
+                                }
+                            }
+                            Change::Automatic(ntp) => {
+                                if let Some(time) = &mut state.time {
+                                    time.ntp = ntp;
+                                }
+                            }
+                            Change::Time(_) => state.manual = None,
+                            Change::LogOut => {}
+                        },
+                        Err(error) => {
+                            tracing::warn!(%error, "could not apply the regional setting");
+                            state.failed(change);
+                        }
+                    }
+                    cx.notify();
+                });
+            },
+        );
     }
 
     fn hour_format(&self, cx: &App) -> bool {
@@ -298,7 +413,7 @@ impl View {
                         .map(zone_map::label)
                         .unwrap_or_else(|| time.zone.clone())
                 });
-                rows.push(self.open_row(ZONE, "time-zone", name, disabled || automatic, cx));
+                rows.push(self.open_row(ZONE, "time-zone", name, disabled || automatic || state.time.is_none(), cx));
                 let unavailable = disabled || state.time.as_ref().is_none_or(|t| !t.can_ntp);
                 let sync = switch("automatic-time")
                     .tab_stop(!unavailable)
@@ -312,35 +427,62 @@ impl View {
                 if state.time.as_ref().is_some_and(|t| !t.ntp) {
                     rows.extend(self.manual_time(disabled, cx));
                 }
-                if let Some(error) = &state.error {
-                    let retry = button("retry-region", "Reload").focusable().on_click(cx.listener(|this, _, _, cx| {
-                        this.region.error = None;
-                        Self::read_region(cx);
-                    }));
-                    rows.push(prefs::row("region-error".into(), error.clone()).control(retry).build(cx));
+                if state.time_error.is_some() || state.loaded && state.time.is_none() {
+                    rows.push(self.region_error(
+                        "time-error",
+                        state.time_error.as_ref(),
+                        "Date and time settings are unavailable.",
+                        cx,
+                    ));
                 }
             }
         }
+        if title == "Language and Formats" && (state.locale_error.is_some() || state.loaded && state.locale.is_none()) {
+            rows.push(self.region_error(
+                "locale-error",
+                state.locale_error.as_ref(),
+                "Language and format settings are unavailable.",
+                cx,
+            ));
+        }
         if title == "Language and Formats" && state.locale.is_some() && state.locale != state.original {
-            let logout = button("locale-logout", "Log Out…").tab_stop(!disabled).disabled(disabled).on_click(
-                cx.listener(|_, _, window, cx| {
-                    let this = cx.weak_entity();
-                    window.confirm(
-                        cx,
-                        "Log Out?",
-                        Some("Save your work before logging out.".into()),
-                        "Log Out",
-                        move |yes, cx| {
-                            if yes {
-                                let _ = this.update(cx, |this, cx| this.save_region(Change::LogOut, cx));
-                            }
-                        },
-                    );
-                }),
-            );
+            let logout = button("locale-logout", "Log Out…")
+                .tab_stop(!disabled)
+                .disabled(disabled)
+                .on_click(cx.listener(|this, _, _, cx| this.save_region(Change::LogOut, cx)));
             rows.push(prefs::row("locale-logout-row".into(), "Log out to apply changes").control(logout).build(cx));
         }
         group.rows(rows)
+    }
+
+    fn region_error(
+        &self,
+        id: &'static str,
+        failed: Option<&Change>,
+        unavailable: &'static str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let message = match failed {
+            Some(Change::Language(_)) => "Couldn’t change the language.",
+            Some(Change::Formats(_)) => "Couldn’t change the formats.",
+            Some(Change::LogOut) => "Couldn’t open Log Out.",
+            Some(Change::Time(_)) => "Couldn’t set the date and time.",
+            Some(Change::Zone(_)) => "Couldn’t set the time zone.",
+            Some(Change::Automatic(_)) => "Couldn’t change Automatic Time.",
+            None => unavailable,
+        };
+        let retry = failed.cloned();
+        let disabled = self.region.pending || self.is_locked(cx);
+        let button = button(format!("{id}-retry"), "Try Again").tab_stop(!disabled).disabled(disabled).on_click(
+            cx.listener(move |this, _, _, cx| {
+                if let Some(change) = &retry {
+                    this.save_region(change.clone(), cx);
+                } else {
+                    Self::read_region(cx);
+                }
+            }),
+        );
+        prefs::row(id.into(), message).control(button).build(cx)
     }
 
     fn manual_time(&self, disabled: bool, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -356,6 +498,9 @@ impl View {
                 .disabled(disabled)
                 .presentation(DatePickerStyle::Stepper)
                 .on_change(cx.listener(move |this, event: &DateChanged, _, cx| {
+                    if matches!(this.region.time_error, Some(Change::Time(_))) {
+                        this.region.time_error = None;
+                    }
                     let value = event.value;
                     this.region.manual = Some(if mode == DatePickerMode::Date {
                         value.at(date.hour, date.minute, 0)
@@ -438,9 +583,9 @@ impl View {
         self.model.update(cx, |model, cx| model.set(WORLD, Some(cities.into()), cx));
     }
 
-    pub(super) fn region_apply(&self, title: &'static str, cx: &Context<Self>) -> Button {
+    fn cannot_apply(&self, title: &str, cx: &App) -> bool {
         let selection = &self.region.selection;
-        let disabled = self.region.pending
+        self.region.pending
             || self.is_locked(cx)
             || selection.is_empty()
             || match title {
@@ -451,7 +596,11 @@ impl View {
                 ADD => self.cities(cx).contains(selection),
                 LANGUAGE => self.region.locale.as_ref().is_none_or(|locale| locale.language == *selection),
                 _ => self.region.locale.as_ref().is_none_or(|locale| locale.formats == *selection),
-            };
+            }
+    }
+
+    pub(super) fn region_apply(&self, title: &'static str, cx: &Context<Self>) -> Button {
+        let disabled = self.cannot_apply(title, cx);
         button("apply-region", if title == ADD { "Add" } else { "Apply" })
             .variant(ButtonVariant::Accent)
             .tab_stop(!disabled)
@@ -516,10 +665,9 @@ impl View {
         });
     }
 
-    fn map(&self, zones: &'static Zones, narrow: bool, cx: &Context<Self>) -> AnyElement {
+    fn map(&self, zones: &'static Zones, cx: &Context<Self>) -> AnyElement {
         let map = self.region.map.clone();
-        let room = if narrow { self.width - 36. } else { self.width - f32::from(super::SIDEBAR) - 48. };
-        let height = (room.min(568.) / 2. + 12.).max(156.);
+        let height = zone_map::height(if self.region.map_width > 0. { self.region.map_width } else { 568. });
         let image = nd_ui::NativeElement::new::<Map>("zone-image", map).size_full().on(cx.listener(Self::map_event));
         let name = self
             .region
@@ -535,6 +683,19 @@ impl View {
             .role(Role::Group, format!("Time zone map, {label}. Use arrow keys to select a city."))
             .focusable()
             .key_context("ZoneMap")
+            .on_action(cx.listener(|this, _: &nd::actions::Confirm, window, cx| {
+                if !this.cannot_apply(ZONE, cx) {
+                    this.save_region(Change::Zone(this.region.selection.clone()), cx);
+                    this.finish_page(window, cx);
+                }
+            }))
+            .relative()
+            .on_resize(cx.listener(|this, size: &nd_ui::Resized, _, cx| {
+                if size.width > 0. && this.region.map_width != size.width {
+                    this.region.map_width = size.width;
+                    cx.notify();
+                }
+            }))
             .w_full()
             .h(px(height))
             .flex_none()
@@ -548,7 +709,8 @@ impl View {
                 this.names.update(cx, |field, cx| field.set_text(typed.0.to_string(), window, cx));
                 window.focus("city-search");
             }))
-            .child(image);
+            .child(image)
+            .child(dwerg_setup_ui::navigation::ring("zone-map".into()));
         v_flex().w_full().gap(px(12.)).child(map).child(detail).into_any_element()
     }
 
@@ -584,7 +746,7 @@ impl View {
                 }));
             parts.push(city.into_any_element());
             if query.is_empty() && title == ZONE {
-                parts.push(self.map(zones, narrow, cx));
+                parts.push(self.map(zones, cx));
                 return prefs::page(title.into(), narrow, parts);
             }
             let skip = if title == ADD { self.cities(cx) } else { Vec::new() };
@@ -622,7 +784,7 @@ impl View {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "a missing control ends the test")]
 
-    use super::*;
+    use super::{super::daemon, *};
     use nd::test::{TestApp, click};
 
     #[nd::test]
@@ -634,6 +796,14 @@ mod tests {
         let model = cx.new(|_| model);
         let window = crate::open(cx, model, dwerg_settings::Page::Region);
         let root = window.root();
+        root.update(cx, |this, cx| {
+            this.region.loaded = true;
+            cx.notify();
+        });
+        cx.run_until_idle();
+        let unavailable = nd::test::text(cx, window.id());
+        assert!(unavailable.contains("Date and time settings are unavailable."));
+        assert!(unavailable.contains("Language and format settings are unavailable."));
         root.update(cx, |this, cx| {
             let time = TimeSettings { zone: "Europe/Madrid".into(), ntp: false, can_ntp: true, is_synchronized: false };
             let locale = LocaleSettings { language: "es_ES.UTF-8".into(), formats: "es_ES.UTF-8".into() };
@@ -687,6 +857,25 @@ mod tests {
         assert!(cx.dispatch_action(id, &ChangeClock("Asia/Tokyo".into(), 0)));
         cx.run_until_idle();
         assert_eq!(root.read(cx).cities(cx), ["Europe/Madrid"]);
+        for from in ["language", "formats", WORLD] {
+            assert!(cx.focus_id(id, from));
+            click(cx, id, from);
+            if from == WORLD {
+                let tree = cx.semantic_window(id).unwrap();
+                let order = cx.focus_order(id);
+                let choices = tree.root.iter().filter(|n| n.test_id.as_ref().is_some_and(|s| s.starts_with("cities-")));
+                assert_eq!(choices.filter(|n| order.contains(&n.id)).count(), 1);
+                assert!(cx.focus_id(id, "cities-results"));
+                cx.dispatch_keystroke(id, &gpui::Keystroke::parse("down").unwrap());
+                cx.run_until_idle();
+                assert!(!root.read(cx).region.selection.is_empty());
+                assert!(cx.focus_order(id).contains(&cx.focused(id).unwrap()));
+            }
+            cx.dispatch_keystroke(id, &gpui::Keystroke::parse("escape").unwrap());
+            cx.run_until_idle();
+            assert_eq!(cx.focused(id), Some(cx.node_with_id(id, from).unwrap().0), "{from}");
+        }
+        assert!(cx.focus_id(id, "time-zone"));
         click(cx, id, "time-zone");
         cx.run_until_idle();
         reachable(cx, &["city-search", "zone-map"]);
@@ -702,7 +891,6 @@ mod tests {
         cx.dispatch_keystroke(id, &gpui::Keystroke::parse("t").unwrap());
         cx.run_until_idle();
         assert_eq!(&**root.read(cx).names.read(cx).text(), "t");
-        reachable(cx, &["cities-results"]);
         assert!(cx.focus_id(id, "cities-results"));
         cx.dispatch_keystroke(id, &gpui::Keystroke::parse("down").unwrap());
         cx.run_until_idle();
@@ -711,6 +899,7 @@ mod tests {
         reachable(cx, &["zone-map"]);
         assert!(cx.dispatch_action(id, &super::super::Back));
         cx.run_until_idle();
+        assert_eq!(cx.focused(id), Some(cx.node_with_id(id, "time-zone").unwrap().0));
         click(cx, id, "formats");
         cx.run_until_idle();
         reachable(cx, &["locale-search", "locales-results"]);
@@ -720,6 +909,149 @@ mod tests {
         cx.run_until_idle();
         assert_eq!(root.read(cx).region.selection, "en_US.UTF-8");
         reachable(cx, &["apply-region"]);
+    }
+
+    #[nd::test]
+    fn region_follows_the_clock_and_offers_logout_after_reopening(cx: &mut TestApp) {
+        use async_io::block_on;
+        use dwerg_services::asked::{Asks, Request};
+        use std::{process::Command, time::Instant};
+
+        // Settings opens both buses itself. Keep their addresses private to this test process.
+        let Ok(guid) = std::env::var("DWERG_TEST_REGION_GUID") else {
+            let bus = daemon::Bus::start();
+            let server = block_on(bus.connect());
+            let runtime = tempfile::tempdir().unwrap();
+            let _socket = std::os::unix::net::UnixListener::bind(runtime.path().join("wayland-test")).unwrap();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "window::region::tests::region_follows_the_clock_and_offers_logout_after_reopening"])
+                .env("DBUS_SYSTEM_BUS_ADDRESS", bus.address())
+                .env("DBUS_SESSION_BUS_ADDRESS", bus.address())
+                .env("DWERG_TEST_REGION_GUID", server.server_guid().as_str())
+                .env("XDG_RUNTIME_DIR", runtime.path())
+                .env("WAYLAND_DISPLAY", "wayland-test")
+                .env("XDG_SESSION_ID", "test")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        };
+        struct Language(Vec<String>);
+        #[zbus::interface(name = "org.freedesktop.locale1")]
+        impl Language {
+            #[zbus(property)]
+            fn locale(&self) -> Vec<String> {
+                self.0.clone()
+            }
+
+            fn set_locale(&mut self, values: Vec<String>, _interactive: bool) {
+                self.0 = values;
+            }
+        }
+
+        struct Clock(String);
+        #[zbus::interface(name = "org.freedesktop.timedate1")]
+        impl Clock {
+            #[zbus(property)]
+            fn timezone(&self) -> &str {
+                &self.0
+            }
+
+            async fn set_timezone(
+                &mut self,
+                zone: &str,
+                _interactive: bool,
+                #[zbus(signal_emitter)] emitter: zbus::object_server::SignalEmitter<'_>,
+            ) -> zbus::fdo::Result<()> {
+                self.0 = zone.into();
+                self.timezone_changed(&emitter).await?;
+                Ok(())
+            }
+        }
+        let service = block_on(zbus::Connection::system()).unwrap();
+        assert_eq!(service.server_guid().as_str(), guid);
+        let mut shell = block_on(Asks::start_on(zbus::connection::Builder::session().unwrap())).unwrap();
+        block_on(async {
+            let server = service.object_server();
+            server.at("/org/freedesktop/timedate1", Clock("UTC".into())).await.unwrap();
+            server.at("/org/freedesktop/locale1", Language(vec!["LANG=en_GB.UTF-8".into()])).await.unwrap();
+            service.request_name("org.freedesktop.timedate1").await.unwrap();
+            service.request_name("org.freedesktop.locale1").await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let open = |cx: &mut TestApp| {
+            let (model, _news) = crate::Model::open(&dir.path().join("settings.toml"), None);
+            let model = cx.new(|_| model);
+            crate::open(cx, model, dwerg_settings::Page::Region)
+        };
+        let window = open(cx);
+        let root = window.root();
+        let until = |cx: &mut TestApp, check: fn(&Region) -> bool| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while !check(&root.read(cx).region) {
+                assert!(Instant::now() < end, "the region page did not update");
+                nd::system::run_pending(cx);
+                cx.run_until_idle();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(cx, |state| state.locale.is_some() && state.time.is_some());
+        assert!(cx.node_with_id(window.id(), "locale-logout").is_none());
+        block_on(TimeService::new(&service).set_zone("Europe/Madrid")).unwrap();
+        until(cx, |state| state.time.as_ref().is_some_and(|time| time.zone == "Europe/Madrid"));
+        let id = window.id();
+        assert!(cx.focus_id(id, "time-zone"));
+        click(cx, id, "time-zone");
+        assert!(cx.focus_id(id, "zone-map"));
+        for key in ["right", "enter"] {
+            cx.dispatch_keystroke(id, &gpui::Keystroke::parse(key).unwrap());
+            cx.run_until_idle();
+        }
+        until(cx, |state| !state.pending);
+        assert!(cx.node_with_id(id, "zone-map").is_none());
+        assert_eq!(cx.focused(id), Some(cx.node_with_id(id, "time-zone").unwrap().0));
+        root.update(cx, |view, cx| {
+            view.region.failed(Change::Language("es_ES.UTF-8".into()));
+            cx.notify();
+        });
+        cx.run_until_idle();
+        click(cx, window.id(), "locale-error-retry");
+        until(cx, |state| state.locale.as_ref().is_some_and(|locale| locale.language == "es_ES.UTF-8"));
+        let file = marker().unwrap();
+        assert_ne!(file.file_name().unwrap(), "dwerg-locale-test");
+        assert_eq!(remembered(&file).unwrap().language, "en_GB.UTF-8");
+        cx.close_window(window.id());
+        let again = open(cx);
+        let end = Instant::now() + Duration::from_secs(5);
+        while cx.node_with_id(again.id(), "locale-logout").is_none() {
+            assert!(Instant::now() < end, "missing Log Out after reopening");
+            nd::system::run_pending(cx);
+            cx.run_until_idle();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        click(cx, again.id(), "locale-logout");
+        cx.run_until_idle();
+        block_on(async {
+            let timeout = async {
+                async_io::Timer::after(Duration::from_secs(5)).await;
+                Ok(None)
+            };
+            let Some(Request::AskLogOut(answer)) = or(shell.next(), timeout).await.unwrap() else {
+                panic!("Log Out did not ask the shell");
+            };
+            answer.give(Ok(())).await;
+        });
+    }
+
+    #[test]
+    fn failures_stay_with_their_group_and_keep_the_typed_date() {
+        let date = CivilDateTime::date(2026, 12, 5).at(8, 24, 0);
+        let mut region = Region { manual: Some(date), ..Region::default() };
+        region.failed(Change::Language(String::new()));
+        assert!(region.locale_error.is_some() && region.time_error.is_none());
+        region.failed(Change::Time(SystemTime::UNIX_EPOCH));
+        assert!(region.locale_error.is_some() && region.time_error.is_some());
+        assert_eq!(region.manual, Some(date));
     }
 
     #[test]

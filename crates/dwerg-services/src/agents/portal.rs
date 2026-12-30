@@ -9,7 +9,7 @@ use std::{
 
 use async_channel::Sender;
 use futures_lite::future;
-use zbus::{Connection, fdo, interface, message::Header, names::BusName, zvariant::Type};
+use zbus::{Connection, fdo, interface, message::Header, zvariant::Type};
 
 use super::{Answer, Asker, Check, Field, Keys, Kind, List, Question, Row, Who, leaves};
 use crate::{apps, bus::wait_for};
@@ -133,10 +133,9 @@ impl Asks {
     }
 
     async fn only_portal(&self, bus: &Connection, header: &Header<'_>) -> fdo::Result<()> {
-        let portal = BusName::try_from(PORTAL).map_err(zbus::Error::from)?;
-        let owner = fdo::DBusProxy::new(bus).await?.get_name_owner(portal).await?;
+        let owner = dwerg_calls::owner(bus, PORTAL).await?;
         match header.sender() {
-            Some(sender) if *sender == *owner => Ok(()),
+            Some(sender) if owner.is_some_and(|owner| *sender == *owner) => Ok(()),
             _ => Err(fdo::Error::AccessDenied("only the portal asks for apps".into())),
         }
     }

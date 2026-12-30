@@ -5,8 +5,8 @@ use dwerg_ui::gpui::prelude::FluentBuilder as _;
 use dwerg_ui::{
     gpui::{
         Bounds, Context, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-        MouseUpEvent, ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled, Window, div, img, px,
-        rgba,
+        MouseUpEvent, ParentElement, Pixels, Point, Render, Role, StatefulInteractiveElement, Styled, TouchDragEvent,
+        TouchPhase, Window, div, img, px, rgba,
     },
     style::Type,
 };
@@ -74,6 +74,59 @@ impl Tool {
             cx.notify();
         }
         self.shots.first_mut()
+    }
+
+    fn press(&mut self, output: u32, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(shot) = self.activate(output, cx) {
+            shot.start = Some(at);
+            shot.pointer = shot.start;
+            shot.selected = None;
+            cx.notify();
+        }
+    }
+
+    fn moved(&mut self, output: u32, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(shot) = self.activate(output, cx) else { return };
+        // Moving a crosshair over a frozen desktop needs no redraw.
+        if shot.request.mode != Mode::Window && shot.start.is_none() {
+            return;
+        }
+        let before = shot.window();
+        shot.pointer = Some(at);
+        shot.selected = None;
+        if shot.start.is_some() || before != shot.window() {
+            cx.notify();
+        }
+    }
+
+    fn release(&mut self, output: u32, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(shot) = self.shots.first_mut()
+            && shot.request.output == output
+            && shot.start.is_some()
+        {
+            shot.pointer = Some(at);
+            if shot.selection().is_some() {
+                self.finish(true, cx);
+            } else {
+                shot.start = None;
+                cx.notify();
+            }
+        }
+    }
+
+    fn touch(&mut self, output: u32, event: &TouchDragEvent, cx: &mut Context<Self>) {
+        let at = event.position;
+        match event.phase {
+            TouchPhase::Started => self.press(output, at, cx),
+            TouchPhase::Moved => self.moved(output, at, cx),
+            TouchPhase::Ended => self.release(output, at, cx),
+            TouchPhase::Cancelled => {
+                if let Some(shot) = self.shots.first_mut() {
+                    shot.start = None;
+                    cx.notify();
+                }
+            }
+        }
     }
 
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -157,49 +210,21 @@ impl Render for Tool {
         let ink = style.shell.on_osd;
         let panel = style.shell.osd;
         let release = move |tool: &mut Self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
-            if let Some(shot) = tool.shots.first_mut()
-                && shot.request.output == output
-                && shot.start.is_some()
-            {
-                shot.pointer = Some(event.position);
-                if shot.selection().is_some() {
-                    tool.finish(true, cx);
-                } else {
-                    shot.start = None;
-                    cx.notify();
-                }
-            }
+            tool.release(output, event.position, cx);
         };
         let mut canvas = div()
             .id("capture-canvas")
             .size_full()
             .relative()
             .child(img(shot.preview.clone()).size_full())
+            .child(super::touches(cx, move |tool, event, cx| tool.touch(output, event, cx)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |tool, event: &MouseDownEvent, _, cx| {
-                    if let Some(shot) = tool.activate(output, cx) {
-                        shot.start = Some(event.position);
-                        shot.pointer = shot.start;
-                        shot.selected = None;
-                        cx.notify();
-                    }
-                }),
+                cx.listener(move |tool, event: &MouseDownEvent, _, cx| tool.press(output, event.position, cx)),
             )
-            .on_mouse_move(cx.listener(move |tool, event: &MouseMoveEvent, _, cx| {
-                if let Some(shot) = tool.activate(output, cx) {
-                    // Moving a crosshair over a frozen desktop needs no redraw.
-                    if shot.request.mode != Mode::Window && shot.start.is_none() {
-                        return;
-                    }
-                    let before = shot.window();
-                    shot.pointer = Some(event.position);
-                    shot.selected = None;
-                    if shot.start.is_some() || before != shot.window() {
-                        cx.notify();
-                    }
-                }
-            }))
+            .on_mouse_move(
+                cx.listener(move |tool, event: &MouseMoveEvent, _, cx| tool.moved(output, event.position, cx)),
+            )
             .on_mouse_up(MouseButton::Left, cx.listener(release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(release));
         let dialog = div()

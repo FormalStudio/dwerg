@@ -1,8 +1,9 @@
 //! What the session adds to the environment of the user's systemd, from which every program of the session gets its own,
 //! and how all of it is taken back. `dbus-broker` starts its services through systemd, so the bus has none of its own.
 
-use std::{collections::BTreeMap, io, path::Path};
+use std::{collections::BTreeMap, ffi::OsStr, io, path::Path};
 
+use dwerg_theme::qt::Installed;
 use serde::{Deserialize, Serialize};
 
 /// The compositor's socket. No other compositor calls its own like this, so a program that has the name in its
@@ -42,6 +43,11 @@ const OURS: [(&str, &str); 7] = [
     ("CLEARSTEM_DARKEN", "1"),
 ];
 
+/// The theme that Qt's apps take their colours and fonts from.
+const QT_THEME: &str = "QT_QPA_PLATFORMTHEME";
+/// Without a version Qt does not make its own theme `kde`. From 5 on that reads its file where the others look for theirs.
+const KDE_VERSION: (&str, &str) = ("KDE_SESSION_VERSION", "6");
+
 pub type Variables = BTreeMap<String, String>;
 
 /// A variable as this session set it.
@@ -60,11 +66,32 @@ fn is_valid((name, value): (&str, &str)) -> bool {
     named && !value.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n'))
 }
 
+fn installed(plugin_path: Option<&String>) -> Installed {
+    Installed::find(Path::new("/"), plugin_path.map(OsStr::new))
+}
+
+/// What Qt needs beside what the user has set, whose own choice stays.
+fn for_qt(login: &Variables, manager: &Variables, installed: Installed) -> Vec<(&'static str, &'static str)> {
+    let set = |name| login.get(name).or_else(|| manager.get(name)).filter(|value| !value.is_empty());
+    let theirs = set(QT_THEME);
+    let ours = installed.platform_theme();
+    let mut all = Vec::new();
+    if theirs.is_none() {
+        all.push((QT_THEME, ours));
+    }
+    if theirs.map_or(ours, String::as_str) == "kde" && set(KDE_VERSION.0).is_none() {
+        all.push(KDE_VERSION);
+    }
+    all
+}
+
 /// What has to be changed for the programs of the session to have what the login has.
 pub fn changes(login: Variables, manager: &Variables) -> Changes {
+    let installed = installed(login.get("QT_PLUGIN_PATH").or_else(|| manager.get("QT_PLUGIN_PATH")));
+    let qt = for_qt(&login, manager, installed);
     let mut wanted = login;
     wanted.retain(|name, value| !KEPT.contains(&&**name) && is_valid((name, value)));
-    wanted.extend(OURS.map(|(name, value)| (name.to_owned(), value.to_owned())));
+    wanted.extend(OURS.into_iter().chain(qt).map(|(name, value)| (name.to_owned(), value.to_owned())));
     let differs = |(name, now): (String, String)| {
         let before = manager.get(&name).cloned();
         (before.as_ref() != Some(&now)).then_some((name, Change { before, now }))
@@ -83,7 +110,9 @@ pub fn add_x11(changes: &mut Changes, display: &str, manager: &Variables) {
 
 /// Those of the session itself, for when what it wrote down is lost.
 pub fn ours() -> Changes {
-    OURS.map(|(name, now)| (name.to_owned(), Change { before: None, now: now.to_owned() })).into()
+    let qt = [(QT_THEME, installed(None).platform_theme()), KDE_VERSION];
+    let all = OURS.into_iter().chain(qt);
+    all.map(|(name, now)| (name.to_owned(), Change { before: None, now: now.to_owned() })).collect()
 }
 
 /// The new values, as `NAME=value`.
@@ -179,7 +208,9 @@ mod tests {
             ("LINES", "a\nb"),
         ];
         let changes = changes(variables(&login), &Variables::new());
-        let names: Vec<_> = changes.keys().filter(|name| !OURS.iter().any(|(ours, _)| ours == name)).collect();
+        let of_qt = [QT_THEME, KDE_VERSION.0];
+        let is_ours = |name: &str| of_qt.contains(&name) || OURS.iter().any(|(ours, _)| *ours == name);
+        let names: Vec<_> = changes.keys().filter(|name| !is_ours(name)).collect();
         assert_eq!(names, ["LINES"]);
     }
 
@@ -187,5 +218,42 @@ mod tests {
     fn the_compositor_hears_of_its_login() {
         let login = variables(&[("XDG_SESSION_ID", "c3"), ("XDG_SEAT", "seat0"), ("XDG_VTNR", "2\nLD_PRELOAD=/x")]);
         assert_eq!(login_lines(&login), "XDG_SESSION_ID=c3\nXDG_SEAT=seat0\n");
+    }
+
+    #[test]
+    fn qt_gets_the_one_theme_that_every_version_of_it_has() {
+        use dwerg_theme::qt::Themes;
+        let none = Themes::default();
+        let ct = Themes { ct: true, plasma: false };
+        let plasma = Themes { ct: false, plasma: true };
+        let both = Themes { ct: true, plasma: true };
+        let all = [None, Some(none), Some(ct), Some(plasma), Some(both)];
+        for qt5 in all {
+            for qt6 in all {
+                let expected = match (qt5, qt6) {
+                    (Some(five), Some(six)) if five == ct && six == ct => "qt5ct",
+                    (Some(five), None) if five == ct => "qt5ct",
+                    (None, Some(six)) if six == ct => "qt6ct",
+                    _ => "kde",
+                };
+                let set = for_qt(&Variables::new(), &Variables::new(), Installed { qt5, qt6 });
+                let version = (expected == "kde").then_some(KDE_VERSION);
+                let wanted: Vec<_> = [(QT_THEME, expected)].into_iter().chain(version).collect();
+                assert_eq!(set, wanted, "{qt5:?} {qt6:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_theme_for_qt_that_the_user_has_named_stays() {
+        let none = Variables::new();
+        let kde = Installed::default();
+        let gtk = variables(&[(QT_THEME, "gtk3")]);
+        assert_eq!(for_qt(&gtk, &none, kde), []);
+        assert_eq!(for_qt(&none, &gtk, kde), [], "it can be from environment.d too");
+        assert_eq!(for_qt(&variables(&[(QT_THEME, "kde")]), &none, kde), [KDE_VERSION]);
+        assert_eq!(for_qt(&variables(&[(KDE_VERSION.0, "5")]), &none, kde), [(QT_THEME, "kde")]);
+        let changes = changes(gtk.clone(), &none);
+        assert_eq!(changes[QT_THEME].now, "gtk3");
     }
 }

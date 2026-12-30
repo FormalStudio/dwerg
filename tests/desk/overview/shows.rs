@@ -103,7 +103,7 @@ fn each_output_has_its_own_places_and_both_move_as_one() {
     };
     let (first, second) = (of(1), of(2));
     assert!(first.len() > 14, "{}", first.len());
-    // The dash is on the first one only, so the places there are others. The share of the way is the same, but
+    // The search entry is on the first one only, so the places there are others. The share of the way is the same, but
     // for what comes of a window that gets smaller in a workspace that does.
     let share = |path: &[(u64, [f64; 4])], i: usize| {
         let (from, to) = (1200., path.last().unwrap().1[2]);

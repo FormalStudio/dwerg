@@ -1376,7 +1376,8 @@
     </request>
     <request name="capture_targets" since="5">
       <description summary="ask once for the visible window bounds on an output">
-        The shell uses these for hit testing its frozen screenshot. Gives no pixels.
+        The shell uses these for hit testing its frozen screenshot. Gives no pixels. In the overview they are the
+        bounds of the previews. Right after frozen they are those in the frozen picture.
       </description>
       <arg name="output" type="uint"/>
     </request>
@@ -1394,6 +1395,7 @@
     <event name="frozen" since="6">
       <description summary="screenshot shortcut with the display frozen at the key press">
         The name is the screenshot action. The shell can request the frame once, within three seconds.
+        A later press on the same output replaces a frame that was not requested, which then answers to both serials.
       </description>
       <arg name="name" type="string"/>
       <arg name="output" type="uint"/>

@@ -260,6 +260,13 @@ impl Machine {
         self.send(Request::Ask(self.last, ask));
     }
 
+    pub(crate) fn pairing_changed(&self, number: u64) -> Option<String> {
+        self.asked.iter().find_map(|(id, ask)| match ask {
+            Ask::Remove(device) | Ask::Pair(device) if *id == number => Some(device.address.to_string()),
+            _ => None,
+        })
+    }
+
     /// Hears what came of something. Of two for the same thing the later one says how it is.
     pub(crate) fn done(&mut self, number: u64, done: Result<Option<Told>, Failure>) {
         let Some(at) = self.asked.iter().position(|(asked, _)| *asked == number) else { return };
@@ -352,4 +359,57 @@ fn is_of(ask: &Ask, name: &str) -> bool {
 /// Whether something is in use, or is about to be.
 pub fn is_on(state: ConnectionState) -> bool {
     matches!(state, ConnectionState::Connected | ConnectionState::Connecting)
+}
+
+// The first change is already on the bus. Only the last request for each switch after it matters.
+pub(crate) fn enqueue<T>(queue: &mut std::collections::VecDeque<T>, change: T) {
+    if let Some(waiting) = queue.iter_mut().skip(1).find(|other| discriminant(*other) == discriminant(&change)) {
+        *waiting = change;
+    } else {
+        queue.push_back(change);
+    }
+}
+
+pub(crate) struct Changed(bool);
+
+impl dwerg_services::bus::Inbox for Changed {
+    fn put(&mut self, _: &zbus::Message) {
+        self.0 = true;
+    }
+}
+
+pub(crate) async fn changes(
+    bus: &zbus::Connection,
+    service: &str,
+    path: &str,
+) -> zbus::Result<dwerg_services::bus::Heard<Changed>> {
+    let rule =
+        zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).sender(service)?.path_namespace(path)?.build();
+    dwerg_services::bus::hear(bus, [rule], Changed(false)).await
+}
+
+pub(crate) fn listen<T: 'static>(
+    weak: nd::prelude::WeakEntity<T>,
+    mut changes: dwerg_services::bus::Heard<Changed>,
+    closed: Receiver<()>,
+    refresh: fn(&mut T, &mut nd::prelude::Context<T>),
+) {
+    nd::system::spawn(
+        async move {
+            futures_lite::future::or(
+                async { closed.recv().await.ok() },
+                changes.next_of(|dirty| std::mem::take(&mut dirty.0).then_some(())),
+            )
+            .await?;
+            Some((changes, closed))
+        },
+        move |next, cx| {
+            if let Some((changes, closed)) = next {
+                let _ = weak.update(cx, |page, cx| {
+                    refresh(page, cx);
+                    listen(cx.weak_entity(), changes, closed, refresh);
+                });
+            }
+        },
+    );
 }

@@ -71,6 +71,10 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         backgrounds: Some(PathBuf::from(dwerg_settings::BACKGROUNDS)),
         settings: dwerg_settings::user_file(variable),
         kept: dwerg_settings::kept_file(variable),
+        // The windows of one in a window are not those of the user's session.
+        session: dwerg_settings::kept_file(variable)
+            .filter(|_| matches!(backend, Backend::Tty))
+            .map(|kept| dwerg_settings::session_beside(&kept)),
         wallpapers: dwerg_settings::cache_folder(variable).map(|folder| folder.join("wallpapers")),
         // One in a window is a guest of a session that has its own look.
         curtain: matches!(backend, Backend::Tty).then(dwerg_curtain::socket),

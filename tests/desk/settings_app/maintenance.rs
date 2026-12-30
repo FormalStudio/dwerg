@@ -9,7 +9,11 @@ fn maintenance_pictures() {
         ("power", "fixed", "420x840", "light"),
         ("power", "adjustable", "1040x900", "dark"),
         ("power", "sleep", "1040x980", "light"),
+        ("headphones", "connected", "1040x760", "light"),
+        ("about", "partial", "1040x820", "dark"),
+        ("about", "offline", "420x920", "light"),
         ("about", "current", "1040x760", "light"),
+        ("about", "refused", "1040x760", "dark"),
         ("about", "list", "1040x820", "light"),
         ("about", "updating", "420x820", "dark"),
         ("about", "restart", "1040x760", "dark"),
@@ -27,12 +31,25 @@ fn maintenance_pictures() {
         };
         let wanted = format!("maintenance:{page}:{scene}");
         let app = Settings::with(desk, folder, Fprintd::start("", 0, &[]), 0, &wanted, style, file);
-        let group = if page == "power" { "settings/power" } else { "settings/about" };
+        let group = match page {
+            "power" => "settings/power",
+            "headphones" => "settings/headphones",
+            _ => "settings/about",
+        };
         let picture = app.picture();
         golden!(group, scene, picture);
+        if scene == "refused" {
+            app.press([514., 272.]);
+            app.desk.until("refusal opens", |_| app.desk.capture(1).pixels != picture.pixels);
+            golden!(group, "reason", app.picture());
+        }
         if scene == "list" {
-            app.press([893., 396.]);
-            app.desk.until("the release notes open", |_| app.desk.capture(1).pixels != picture.pixels);
+            app.press([514., 272.]);
+            let details = app.picture();
+            assert!(details.pixels != picture.pixels, "update details open");
+            golden!(group, "details", details);
+            app.press([893., 503.]);
+            app.desk.until("the release notes open", |_| app.desk.capture(1).pixels != details.pixels);
             golden!(group, "notes", app.picture());
         }
     }
@@ -64,7 +81,7 @@ fn maintenance_reopens_the_same_process_during_a_firmware_install() {
         Settings::with(Desk::start(&[DESKTOP]), folder, fprintd, 0, "about", "light", "motion.reduced = true");
     let action = |image: &Image| {
         let blue = |[red, _, blue, _]: [u8; 4]| red < 85 && blue > 170;
-        let rows: Vec<_> = (130..320).filter(|&y| (760..960).filter(|&x| blue(image.at(x, y))).count() > 60).collect();
+        let rows: Vec<_> = (260..390).filter(|&y| (760..960).filter(|&x| blue(image.at(x, y))).count() > 60).collect();
         Some([880., (*rows.first()? + *rows.last()?) as f64 * 0.5])
     };
     app.desk.until("Update All", |_| action(&app.desk.capture(1)).is_some());
@@ -93,19 +110,26 @@ fn maintenance_power_mode_follows_the_quick_settings_tile_both_ways() {
     let shell = quick::Desk::open(Scene::default(), laptop());
     shell.show();
     let (app, _pipewire) = Settings::open_on_machine(DESKTOP, &shell.machine, "power", "light");
-    // All three profiles arrive on the first read of the daemon.
-    let modes = |picture: Image| picture.part((330, 112, 610, 148)).pixels;
+    // The height of the history card depends on which readings the battery has.
+    let checked = |picture: Image| {
+        (390..670).find(|&y| {
+            (864..920).any(|x| {
+                let [r, _, b, _] = picture.at(x, y);
+                b.saturating_sub(r) > 90
+            })
+        })
+    };
     let [x, y, ..] = quick::rect(&shell.stage);
     let tile = || shell.stage.desk.capture(1).part(((x + 207) as u32, (y + 209) as u32, 180, 48)).pixels;
     let balanced = tile();
-    std::thread::sleep(Duration::from_millis(700));
-    let before = modes(app.picture());
-    app.press([490., 134.]);
+    app.desk.until("Balanced below the battery history", |_| checked(app.desk.capture(1)).is_some());
+    let before = checked(app.picture()).unwrap();
+    app.press([490., f64::from(before - 54)]);
     assert_eq!(shell.machine.next(), "ActiveProfile performance");
     shell.stage.desk.until("Performance on the tile", |_| tile() != balanced);
-    assert!(before != modes(app.picture()), "the page did not switch to Performance");
+    app.desk.until("Performance on the Power page", |_| checked(app.desk.capture(1)).is_some_and(|y| y < before));
     shell.stage.point(x as f64 + 267., y as f64 + 233.);
     shell.stage.click(LEFT);
     assert_eq!(shell.machine.next(), "ActiveProfile balanced");
-    app.desk.until("Balanced on the Power page", |_| modes(app.desk.capture(1)) == before);
+    app.desk.until("Balanced on the Power page", |_| checked(app.desk.capture(1)) == Some(before));
 }

@@ -1,6 +1,7 @@
 //! Material colors for the shell. The caller supplies the accent or a thumbnail of the wallpaper.
 #![warn(missing_docs)]
 
+pub mod qt;
 pub mod wallpaper;
 
 pub use material_colors::dynamic_color::Variant;

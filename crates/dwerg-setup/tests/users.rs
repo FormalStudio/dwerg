@@ -697,6 +697,37 @@ fn users_switch_to_a_login_screen_that_is_there_already() {
         sessions.switch_user("2").await.unwrap();
         assert_eq!((logind.take(), logind.seen()), (vec!["lock 2".into(), "activate c3".into()], "c3"));
         assert!(screens.asked.lock().unwrap().is_empty());
+
+        // The session of a second user ends while the first is at work, and theirs is one login screen too many.
+        logind.opens(&screens.machine, One::greeter("c7")).await;
+        let open = sessions.open().await.unwrap();
+        sessions.return_to(open.iter().find(|session| session.login == "kyan").unwrap()).await.unwrap();
+        logind.take();
+        assert!(sessions.go_to_another_login_screen("c7").await.unwrap());
+        assert_eq!((logind.take(), logind.seen()), (vec![], "2"));
+    });
+}
+
+#[test]
+fn users_get_the_displays_back_from_a_login_screen_that_took_them() {
+    let bus = Bus::start();
+    block_on(async {
+        let (screens, _served, sessions) = logged_in(&bus, "dwerg-login").await;
+        let logind = &screens.logind;
+        assert!(!sessions.give_back().await.unwrap(), "it is seen");
+        logind.opens(&screens.machine, One::greeter("c7")).await;
+        assert_eq!(logind.seen(), "c7");
+        assert!(sessions.give_back().await.unwrap());
+        assert_eq!((logind.take(), logind.seen()), (vec!["lock 2".into(), "activate 2".into()], "2"));
+
+        // This one was asked for.
+        logind.opens(&screens.machine, One::greeter("c8")).await;
+        assert!(!sessions.give_back().await.unwrap());
+        assert_eq!((logind.take(), logind.seen()), (vec![], "c8"));
+
+        logind.change("2", |one| (one.is_locked, one.locks) = (false, false));
+        assert!(matches!(sessions.give_back().await, Err(Error::NotLocked)));
+        assert_eq!((logind.take(), logind.seen()), (vec!["lock 2".into()], "c8"), "it is seen without its lock");
     });
 }
 

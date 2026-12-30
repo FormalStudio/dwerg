@@ -1,25 +1,29 @@
 //! What the shell has done for the machine while nobody looks: the battery stays as full as the settings say, and the user
-//! hears of what is printed.
+//! hears of what is printed. Whoever keeps house hears which apps play.
 
 use dwerg_services::{
     bus,
     power_care::{Keeper, PowerCare, Sleep, Wants},
     printers::{self, Cups},
+    sounding::{self, Sounding},
 };
 use dwerg_settings::Settings;
-use dwerg_ui::gpui::{App, AppContext, Global, Task};
+use dwerg_ui::gpui::{App, AppContext, Entity, Global, Subscription, Task};
+
+use crate::sound::Sound;
 
 struct Upkeep {
     wants: Wants,
     keeper: Keeper,
     sleep: Sleep,
-    _keeps: [Task<()>; 2],
+    _keeps: [Task<()>; 3],
+    _hears: Subscription,
 }
 
 impl Global for Upkeep {}
 
 /// Does it for as long as the shell runs.
-pub fn start(settings: &Settings, cx: &mut App) {
+pub fn start(settings: &Settings, sound: &Entity<Sound>, cx: &mut App) {
     let (keeper, hears) = Keeper::new();
     let wants = Wants::of(settings);
     keeper.set(wants);
@@ -34,7 +38,23 @@ pub fn start(settings: &Settings, cx: &mut App) {
             tracing::debug!("nothing is told of what is printed: {error}");
         }
     });
-    cx.set_global(Upkeep { wants, keeper, sleep: Sleep::usual(settings), _keeps: [power, prints] });
+    let (sounding, heard) = Sounding::new();
+    let sounds = cx.background_spawn(sounding::tell(heard));
+    let mut before = None;
+    let hears = cx.observe(sound, move |sound, cx| {
+        let from = Some(sound.read(cx).known().at_work());
+        if from != before {
+            from.iter().for_each(|from| sounding.set(from.clone()));
+            before = from;
+        }
+    });
+    cx.set_global(Upkeep {
+        wants,
+        keeper,
+        sleep: Sleep::usual(settings),
+        _keeps: [power, prints, sounds],
+        _hears: hears,
+    });
 }
 
 /// The settings are these now.

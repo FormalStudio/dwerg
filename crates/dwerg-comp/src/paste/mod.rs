@@ -4,7 +4,7 @@
 
 use std::{io::IoSlice, os::fd::OwnedFd};
 
-use dwerg_protocol::server::dwerg_input_method_v1::Way;
+use dwerg_protocol::server::dwerg_input_method_v1::{DwergInputMethodV1, Way};
 use rustix::io::{Errno, ReadWriteFlags, pwritev2};
 use smithay::{
     input::keyboard::{Keysym, SerializedMods},
@@ -81,25 +81,27 @@ fn types() -> Vec<String> {
 }
 
 impl State {
-    /// Puts text into the focused app by its clipboard, or by keys where it would paste a copy of its own.
-    pub(crate) fn paste_text(&mut self, text: &str) -> Way {
+    /// Puts text into the focused app by its clipboard, or by keys where it would paste a copy of its own. None when it is on
+    /// its way into an X11 app, and then the popup is told later.
+    pub(crate) fn paste_text(&mut self, text: &str, popup: &DwergInputMethodV1) -> Option<Way> {
         let Some((focus, keyboard)) = self.keyboard_focus().zip(self.seats.keyboard_handle()) else {
-            return Way::NotDelivered;
+            return Some(Way::NotDelivered);
         };
         if is_shells(&focus) {
-            return Way::NotDelivered;
+            return Some(Way::NotDelivered);
         }
         if focus.client().is_some_and(|client| self.x11.is_server(&client.id())) {
-            return self.type_into_x11(&focus, text);
+            self.type_into_x11(focus, text, popup);
+            return None;
         }
         self.reads_by_seat();
         if !offer_data_device_paste(&self.display, self.seats.seat(), types(), Copied::Text(text.into())) {
             let letters: Vec<_> = text.chars().map(Keysym::from_char).collect();
             let time = self.input_time();
             keyboard.inject_text_keysyms(self, &letters, time);
-            return Way::Typed;
+            return Some(Way::Typed);
         }
-        self.paste_clipboard()
+        Some(self.paste_clipboard())
     }
 
     /// The history has already replaced the selection, including for Xwayland.

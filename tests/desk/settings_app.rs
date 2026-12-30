@@ -1,8 +1,8 @@
 //! The Settings app in a window on the desktop.
 
 mod maintenance;
-mod printing;
 mod network;
+mod printing;
 pub(crate) mod users;
 
 use std::{
@@ -379,6 +379,13 @@ impl RegionalLanguage {
     }
 }
 
+fn key(app: &Settings, code: u32) {
+    for pressed in [true, false] {
+        app.desk.control(&control::Command::Key { code, pressed });
+    }
+    app.desk.settle();
+}
+
 #[test]
 fn region_pictures() {
     let (read, ready) = std::sync::mpsc::channel();
@@ -403,6 +410,56 @@ fn region_pictures() {
     page.desk.until("Settings read the system clock and language", |_| ready.try_recv().is_ok());
     page.desk.settle();
     golden!("settings/region", "page", page.without_its_scroll_bar());
+    page.press([528., 190.]);
+    // Leave out the clock below the map, which shows the current minute.
+    golden!("settings/region", "in-settings", page.without_its_scroll_bar().part((244, 0, 796, 448)));
+    key(&page, crate::stage::TAB);
+    golden!("settings/region", "map-focus", page.without_its_scroll_bar().part((244, 0, 796, 448)));
+}
+
+#[test]
+fn unavailable_settings_services() {
+    for (page, group) in [("region", "settings/region"), ("users", "settings/users")] {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("dwerg")).unwrap();
+        let desk = Desk::start(&["1040x960"]);
+        let toml = "[[windows.rule]]\napp = 'org.dwerg.Settings'\nstate = 'maximised'";
+        desk.control(&control::Command::Settings { toml: toml.into() });
+        let app = Settings::with(desk, folder, Fprintd::start("", 0, &[]), 0, page, "light", "motion.reduced = true");
+        std::thread::sleep(Duration::from_millis(650));
+        golden!(group, "unavailable", app.without_its_scroll_bar());
+    }
+}
+
+#[test]
+fn sidebar_at_760() {
+    let page = Settings::open_at("1040x760", "about", "light", "motion.reduced = true");
+    golden!("settings/about", "sidebar", page.picture().part((0, 0, 244, 760)));
+    // A real Tab walk must move the scroll view back to the first row and then reveal About
+    // again. Look for the long blue edge of the focused row, clear of the pane's own outline.
+    let mut at_top = false;
+    let mut frames = Vec::new();
+    for _ in 0..32 {
+        key(&page, crate::stage::TAB);
+        let image = page.picture().part((0, 0, 244, 760));
+        let edge = |y| {
+            (60..180).step_by(10).all(|x| {
+                let [r, _, b, _] = image.at(x, y);
+                b.saturating_sub(r) > 35
+            })
+        };
+        if !at_top && (56..98).any(edge) {
+            golden!("settings/about", "sidebar-focus", image.clone());
+            at_top = true;
+        }
+        if at_top && image.at(211, 738)[0] < 225 && (712..754).any(edge) {
+            return;
+        }
+        frames.push(image);
+    }
+    let file = dwerg_test::root().join("artifacts/golden/sidebar-tabs.png");
+    golden::write(&file, &Image::row(&frames)).unwrap();
+    panic!("Tab never revealed the focus outline on both ends of the sidebar (first row seen: {at_top})");
 }
 
 #[test]
@@ -925,14 +982,14 @@ fn the_plugins_page_controls_an_installed_panel_plugin() {
     let switch = |enabled: bool| {
         app.desk.until("the switch reflects the installed plugin", |_| {
             let frame = app.desk.capture(1);
-            let white = |x| frame.at(x, 233)[0] > 170;
+            let white = |x| frame.at(x, 148)[0] > 170;
             white(853) == enabled && white(832) != enabled
         });
     };
     switch(false);
     assert!(!active.exists());
     for enabled in [true, false] {
-        app.press([841., 233.]);
+        app.press([841., 148.]);
         app.desk.until("the plugin marker changes", |_| active.exists() == enabled);
         switch(enabled);
     }
@@ -957,10 +1014,10 @@ fn the_plugins_page_selects_a_layout_and_restores_the_builtin() {
     let app = Settings::with(Desk::start(&[DESKTOP]), folder, Fprintd::start("", 0, &[]), 0, "plugins", "dark", "");
     app.desk.until("the enabled Balanced plugin is listed", |_| {
         let frame = app.desk.capture(1);
-        frame.at(853, 300)[0] > 170 && frame.at(832, 300)[0] < 170
+        frame.at(853, 148)[0] > 170 && frame.at(832, 148)[0] < 170
     });
     for (arrow, chosen) in [(DOWN, true), (crate::stage::UP, false)] {
-        app.press([864., 165.]);
+        app.press([864., 239.]);
         app.picture();
         for code in [arrow, ENTER] {
             for pressed in [true, false] {

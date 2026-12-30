@@ -36,6 +36,7 @@ use super::{
     client::{X11App, x11_app},
     faults::{signal, xwayland},
     open,
+    stall::Drawn,
 };
 use crate::{
     protocols::clipboard::{TEXT, offered, source, with_clipboard},
@@ -325,6 +326,36 @@ fn what_an_x11_app_copied_is_pasted_in_a_wayland_app() {
         x11.sync();
         told(&mut second, "it is gone", |app| offered(app, &device).is_none());
     }
+}
+
+#[test]
+fn a_paste_from_an_x11_app_waits_for_no_xwayland() {
+    let desk = Desk::start(&["640x480"]);
+    let (x11, window) = with_window(&desk);
+    let mut drawn = Drawn::open(&desk);
+    let (mut second, _, device) = clicked(&desk, "second");
+    let enough = AtomicBool::new(false);
+    x11.copy(window, "CLIPBOARD");
+    let kinds = [x11.atom("image/png")];
+    let pasted = scope(|scope| {
+        scope.spawn(|| x11.serve(&kinds, b"one", &enough));
+        told(&mut second, "it is offered", |app| offered(app, &device).is_some());
+        let Some(Made::Offer(offer)) = second.made(&device).pop() else { panic!() };
+        let server = xwayland(&desk).unwrap();
+        let (mut out, into) = pipe().unwrap();
+        signal(server, Signal::STOP);
+        drawn.goes_on(&desk, server, "something is pasted", || {
+            offer.receive("image/png".into(), into.as_fd());
+            drop(into);
+            second.sync();
+        });
+        signal(server, Signal::CONT);
+        let mut content = Vec::new();
+        out.read_to_end(&mut content).unwrap();
+        enough.store(true, Ordering::Relaxed);
+        content
+    });
+    assert_eq!(pasted, b"one");
 }
 
 /// It puts all of it into one property, and the next thing over it before that is read.

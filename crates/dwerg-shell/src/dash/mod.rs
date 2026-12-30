@@ -269,19 +269,6 @@ impl Dash {
         self.refresh(cx);
     }
 
-    /// The display it is on.
-    pub fn display(&self) -> DisplayId {
-        self.display
-    }
-
-    /// Takes it off its display.
-    pub fn remove(&mut self, cx: &mut App) {
-        let Some(surface) = self.surface.take() else { return };
-        if let Err(error) = surface.window().update(cx, |_, window, _| window.remove_window()) {
-            tracing::debug!("the dash went with its display: {error}");
-        }
-    }
-
     /// Takes the keyboard and begins at the first item. Escape lets go of it.
     pub fn take_keyboard(&mut self, cx: &mut Context<Self>) {
         let first = self.items.first().and_then(|item| self.focus.get(item)).cloned();
@@ -393,7 +380,7 @@ impl Dash {
     /// Does what a click on the item does. With `another` it opens one more window of the app.
     fn press(&self, item: &Item, another: bool, cx: &mut App) {
         match item {
-            Item::App(id) => self.apps.update(cx, |apps, cx| apps.press(id, another, cx)),
+            Item::App(id) => self.apps.update(cx, |apps, cx| apps.press(id, another, self.display, cx)),
             Item::Grid => {
                 let desktop = self.desktop.read(cx);
                 desktop.show(if desktop.overview == Overview::Apps { Overview::Windows } else { Overview::Apps });

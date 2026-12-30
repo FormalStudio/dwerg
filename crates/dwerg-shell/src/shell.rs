@@ -49,6 +49,14 @@ struct First {
     deadline: Task<()>,
 }
 
+/// What every display has beside its bar, which is there before all else. It comes and goes with the display as a whole.
+struct OnDisplay {
+    /// The labels of the windows in the overview.
+    previews: Option<Entity<Previews>>,
+    osd: Option<Entity<Osd>>,
+    dash: Option<Entity<Dash>>,
+}
+
 /// The shell with all of its surfaces.
 pub struct Shell {
     settings: Settings,
@@ -56,10 +64,9 @@ pub struct Shell {
     apps: Entity<Apps>,
     bars: HashMap<DisplayId, Entity<Panel>>,
     first: Option<First>,
-    /// The labels of the windows in the overview.
-    previews: HashMap<DisplayId, Entity<Previews>>,
-    /// Of the primary display.
-    dash: Option<Entity<Dash>>,
+    on_display: HashMap<DisplayId, OnDisplay>,
+    /// The display that has the search entry and the banner.
+    primary: Option<DisplayId>,
     search: Option<Entity<Search>>,
     banner: Option<Entity<Banner>>,
     calendar: Option<Entity<Calendar>>,
@@ -76,7 +83,6 @@ pub struct Shell {
     game_power: crate::game_panel::Power,
     clipboard: Option<Entity<Clipboard>>,
     run: Option<Entity<Run>>,
-    osds: HashMap<DisplayId, Entity<Osd>>,
     _playing: Entity<now_playing::Views>,
     _hanging: Entity<Hanging>,
     access: crate::a11y::Access,
@@ -86,6 +92,10 @@ impl Shell {
     /// Opens the shell on the displays there are, and on those that come later. What the user changes in it goes to
     /// `file`.
     pub fn start(settings: Settings, file: Option<PathBuf>, shown: Shown, cx: &mut App) -> Entity<Self> {
+        shown.machine.update(cx, |machine, cx| {
+            machine.auto_connect.clone_from(&settings.bluetooth.auto_connect);
+            machine.connect_paired(cx);
+        });
         Look::set(&settings, cx);
         providers::set(&settings, cx);
         let desktop = shown.desktop.clone();
@@ -129,8 +139,8 @@ impl Shell {
                     shell.update(cx, Self::finish_start).ok();
                 }),
             }),
-            previews: HashMap::new(),
-            dash: None,
+            on_display: HashMap::new(),
+            primary: None,
             search: None,
             banner: None,
             calendar: None,
@@ -147,7 +157,6 @@ impl Shell {
             game_power: crate::game_panel::Power::default(),
             clipboard: None,
             run: None,
-            osds: HashMap::new(),
             _playing: playing,
             _hanging: hanging,
         });
@@ -189,7 +198,7 @@ impl Shell {
                 }),
                 Event::Zoom(output, level) => {
                     let display = desktop.read(cx).outputs.get(&output).and_then(|o| desktop.read(cx).display(o, cx));
-                    if let Some(osd) = display.and_then(|id| shell.osds.get(&id)) {
+                    if let Some(osd) = display.and_then(|id| shell.osd(id)) {
                         osd.update(cx, |osd, cx| osd.zoom(level, cx));
                     }
                 }
@@ -319,6 +328,11 @@ impl Shell {
     pub fn set_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.settings, settings);
         let settings = &self.settings;
+        if before.bluetooth != settings.bluetooth {
+            self.shown
+                .machine
+                .update(cx, |machine, _| machine.auto_connect.clone_from(&settings.bluetooth.auto_connect));
+        }
         self.game_power.follow(self.shown.desktop.read(cx), settings, cx);
         let is_other = Look::set(settings, cx);
         self.access.set(&self.shown.desktop, &before, settings, cx);
@@ -352,13 +366,16 @@ impl Shell {
         if is_other || before.bar != settings.bar || before.workspaces.names != settings.workspaces.names {
             self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set(settings, cx)));
         }
-        if let Some(dash) = self.dash.as_ref().filter(|_| is_other || before.dock.icon_size != settings.dock.icon_size)
-        {
-            dash.update(cx, |dash, cx| dash.set_largest(settings.dock.icon_size, cx));
+        if is_other || before.dock.icon_size != settings.dock.icon_size {
+            for dash in self.on_display.values().filter_map(|on| on.dash.as_ref()) {
+                dash.update(cx, |dash, cx| dash.set_largest(settings.dock.icon_size, cx));
+            }
         }
         if is_other {
-            self.previews.values().for_each(|previews| previews.update(cx, Previews::measure));
-            self.osds.values().for_each(|osd| osd.update(cx, Osd::measure));
+            for OnDisplay { previews, osd, .. } in self.on_display.values() {
+                previews.iter().for_each(|previews| previews.update(cx, Previews::measure));
+                osd.iter().for_each(|osd| osd.update(cx, Osd::measure));
+            }
             if let Some(search) = &self.search {
                 search.update(cx, |search, cx| search.measure(cx));
             }
@@ -439,7 +456,7 @@ impl Shell {
                 })
                 .collect::<Vec<_>>();
             for (display, builtin, name) in targets {
-                let osd = self.osds.get(&display);
+                let osd = self.osd(display);
                 if builtin {
                     if let Some(level) = self.shown.light.update(cx, |light, cx| light.step(up, cx))
                         && let Some(osd) = osd
@@ -455,7 +472,13 @@ impl Shell {
         }
         let Some(picture) = key.press(&self.shown, &self.settings.sound, cx) else { return };
         let picture = if self.shown.desktop.read(cx).locked { picture.for_anybody() } else { picture };
-        self.osds.values().for_each(|osd| osd.update(cx, |osd, cx| osd.show(picture.clone(), cx)));
+        for osd in self.on_display.values().filter_map(|on| on.osd.as_ref()) {
+            osd.update(cx, |osd, cx| osd.show(picture.clone(), cx));
+        }
+    }
+
+    fn osd(&self, display: DisplayId) -> Option<&Entity<Osd>> {
+        self.on_display.get(&display)?.osd.as_ref()
     }
 
     /// Makes what the compositor is to open and does not find.
@@ -492,24 +515,22 @@ impl Shell {
         }
     }
 
-    /// Gives the keyboard to the dash.
+    /// Gives the keyboard to the dash of the primary display, which is beside the search entry.
     pub fn focus_dash(&self, cx: &mut App) {
-        if let Some(dash) = &self.dash {
+        let primary = self.shown.desktop.read(cx).primary(cx).and_then(|display| self.on_display.get(&display));
+        if let Some(dash) = primary.or_else(|| self.on_display.values().next()).and_then(|on| on.dash.as_ref()) {
             dash.update(cx, Dash::take_keyboard);
         }
     }
 
-    /// Has the dash, the search entry and the banner on the primary display.
+    /// Has what there is one of on the primary display: the search entry and the banner.
     fn cover_primary(&mut self, cx: &mut Context<Self>) {
         if self.first.is_some() {
             return;
         }
         let Some(primary) = self.shown.desktop.read(cx).primary(cx) else { return };
-        if self.dash.as_ref().is_some_and(|dash| dash.read(cx).display() == primary) {
+        if self.primary.replace(primary) == Some(primary) {
             return;
-        }
-        if let Some(dash) = self.dash.take() {
-            dash.update(cx, |dash, cx| dash.remove(cx));
         }
         if let Some(search) = self.search.take() {
             search.update(cx, |search, cx| search.remove(cx));
@@ -520,18 +541,6 @@ impl Shell {
         match notifications::open(primary, self.shown.notices.clone(), self.shown.clock.clone(), cx) {
             Ok(banner) => self.banner = Some(banner),
             Err(error) => tracing::error!("no banner for notifications: {error:#}"),
-        }
-        let (desktop, apps) = (self.shown.desktop.clone(), self.apps.clone());
-        match dash::open(primary, desktop, apps, self.settings.dock.icon_size, cx) {
-            Ok(dash) => {
-                let typed = |shell: &mut Self, _, Typed(text): &Typed, cx: &mut Context<Self>| {
-                    let field = shell.search.as_ref().map(|search| search.read(cx).field().clone());
-                    field.iter().for_each(|field| field.update(cx, |field, cx| field.write(text, cx)));
-                };
-                cx.subscribe(&dash, typed).detach();
-                self.dash = Some(dash);
-            }
-            Err(error) => tracing::error!("no dash: {error:#}"),
         }
         match search::open(primary, self.shown.desktop.clone(), self.apps.clone(), self.shown.machine.clone(), cx) {
             Ok(search) => {
@@ -546,8 +555,9 @@ impl Shell {
     fn cover(&mut self, cx: &mut Context<Self>) {
         let displays: Vec<_> = cx.displays().iter().map(|display| display.id()).collect();
         self.bars.retain(|display, _| displays.contains(display));
-        self.previews.retain(|display, _| displays.contains(display));
-        self.osds.retain(|display, _| displays.contains(display));
+        self.on_display.retain(|display, _| displays.contains(display));
+        // The next display can get the number of the one that is gone.
+        self.primary.take_if(|primary| !displays.contains(primary));
         self.shown.notices.update(cx, |notices, _| notices.seats.keep(&displays));
         self.shown.status.update(cx, |status, _| status.seats.keep(&displays));
         for &display in &displays {
@@ -570,16 +580,9 @@ impl Shell {
             return;
         }
         for display in displays {
-            if self.previews.contains_key(&display) {
-                continue;
-            }
-            match previews::open(display, self.shown.desktop.clone(), self.apps.clone(), cx) {
-                Ok(previews) => drop(self.previews.insert(display, previews)),
-                Err(error) => tracing::error!("no labels for windows: {error:#}"),
-            }
-            match osd::open(display, cx) {
-                Ok(osd) => drop(self.osds.insert(display, osd)),
-                Err(error) => tracing::error!("no display of the volume: {error:#}"),
+            if !self.on_display.contains_key(&display) {
+                let on = self.open_on(display, cx);
+                self.on_display.insert(display, on);
             }
         }
         if self.question.is_none() {
@@ -638,6 +641,25 @@ impl Shell {
         }
     }
 
+    fn open_on(&self, display: DisplayId, cx: &mut Context<Self>) -> OnDisplay {
+        let (desktop, apps) = (&self.shown.desktop, &self.apps);
+        let previews = previews::open(display, desktop.clone(), apps.clone(), cx);
+        let osd = osd::open(display, cx);
+        let dash = dash::open(display, desktop.clone(), apps.clone(), self.settings.dock.icon_size, cx);
+        if let Ok(dash) = &dash {
+            let typed = |shell: &mut Self, _, Typed(text): &Typed, cx: &mut Context<Self>| {
+                let field = shell.search.as_ref().map(|search| search.read(cx).field().clone());
+                field.iter().for_each(|field| field.update(cx, |field, cx| field.write(text, cx)));
+            };
+            cx.subscribe(dash, typed).detach();
+        }
+        OnDisplay {
+            previews: made(previews, "labels for windows"),
+            osd: made(osd, "display of the volume"),
+            dash: made(dash, "dash"),
+        }
+    }
+
     fn panel_drawn(&mut self, display: DisplayId, cx: &mut Context<Self>) {
         let Some(first) = &mut self.first else { return };
         first.panels.retain(|id| *id != display);
@@ -678,6 +700,10 @@ impl Shell {
         }
         Ok(bar)
     }
+}
+
+fn made<T>(part: anyhow::Result<T>, what: &str) -> Option<T> {
+    part.inspect_err(|error| tracing::error!("no {what}: {error:#}")).ok()
 }
 
 fn make_row<C: Choices>(row: &mut Option<Entity<Row<C>>>, desktop: &Entity<Desktop>, cx: &mut App) {

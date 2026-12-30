@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="dwerg_saved_session_v1">
+  <interface name="dwerg_saved_session_v1" version="1">
+    <description summary="what the compositor keeps for the next login">
+      The compositor keeps the places of windows for the next login and
+      writes them whenever they change. A program that took the file away
+      by itself could do that just before the next write. Not announced
+      to apps in a sandbox.
+    </description>
+    <request name="destroy" type="destructor">
+      <description summary="wishes that were made go on"/>
+    </request>
+    <request name="forget">
+      <description summary="throw it away">
+        Windows that are waited for are waited for no longer, and what was
+        written goes after all writes that were asked for before.
+        Windows that are open are kept again from their next change on.
+      </description>
+      <arg name="id" type="new_id" interface="dwerg_forgetting_v1"/>
+    </request>
+  </interface>
+  <interface name="dwerg_forgetting_v1" version="1">
+    <description summary="what comes of a wish to forget"/>
+    <event name="done" type="destructor">
+      <description summary="neither memory nor disk has it"/>
+    </event>
+    <event name="failed" type="destructor">
+      <description summary="it may still be on the disk">
+        Also sent by a compositor that keeps no session.
+      </description>
+    </event>
+  </interface>
+</protocol>

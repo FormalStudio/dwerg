@@ -317,18 +317,11 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 }
             }
             Request::CaptureTargets { output } => {
-                let layout = state.desktop.layout();
                 if !state.is_locked()
-                    && let Some(area) = OutputId::new(output).and_then(|id| state.outputs.rect(id))
+                    && let Some(id) = OutputId::new(output)
                 {
-                    let visible = |w: &dwerg_layout::Window| {
-                        w.standing.is_listed() && layout.is_visible(w.id) && w.rect.meets(area)
-                    };
-                    for id in layout.stacked_among(visible).into_iter().rev() {
-                        if let Some(w) = layout.window(id) {
-                            let r = w.rect;
-                            object.capture_target(id.raw(), r.x - area.x, r.y - area.y, r.width, r.height);
-                        }
+                    for (window, r) in state.capture_targets(id) {
+                        object.capture_target(window, r.x, r.y, r.width, r.height);
                     }
                 }
                 object.capture_ready(output);

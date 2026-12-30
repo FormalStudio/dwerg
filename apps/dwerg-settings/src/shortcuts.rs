@@ -357,6 +357,7 @@ fn opens(id: String, name: String, keys: Option<String>, help: Vec<String>, at: 
     let spoken = keys.as_ref().map_or_else(|| name.clone(), |keys| format!("{name}, {keys}"));
     let button = icon_button(id.clone(), Icon::ChevronRight)
         .tooltip(spoken)
+        .tab_stop(!disabled)
         .disabled(disabled)
         .on_click(move |_: &ClickEvent, window, cx| _ = cx.dispatch_action(window.id(), &EditCommand(at)));
     let row = prefs::row(format!("{id}-row"), name).help(help).note(keys).dimmed(disabled).control(button);
@@ -406,7 +407,7 @@ fn field(
     state: &Entity<TextFieldState>,
     is_locked: bool,
 ) -> TextField {
-    text_field(id).bind(state).label(label).placeholder(hint).disabled(is_locked)
+    text_field(id).bind(state).label(label).placeholder(hint).tab_stop(!is_locked).disabled(is_locked)
 }
 
 /// The page of an action: its shortcuts, and a field for another one.
@@ -427,6 +428,7 @@ pub fn page(
             let take = TakeAway(shortcut.to_string().into());
             let button = icon_button(format!("take-{at}"), Icon::Trash)
                 .tooltip(format!("Remove {keys}"))
+                .tab_stop(!is_locked)
                 .disabled(is_locked)
                 .on_click(move |_: &ClickEvent, window, cx| _ = cx.dispatch_action(window.id(), &take));
             let lost = state.bindings().lost(&record.key).filter(|(one, _)| one == shortcut);
@@ -444,12 +446,13 @@ pub fn page(
     let (help, is_right) = judged(typing, None, Owner::Action(action), state, cx);
     let input = field("typed-shortcut", "New Shortcut", HINT, typing, is_locked).w(px(160.));
     let (model, typing) = (model.clone(), typing.clone());
-    let add =
-        button("add-shortcut", "Add").disabled(!is_right || is_locked).on_click(move |_: &ClickEvent, window, cx| {
+    let add = button("add-shortcut", "Add").tab_stop(is_right && !is_locked).disabled(!is_right || is_locked).on_click(
+        move |_: &ClickEvent, window, cx| {
             let Ok(shortcut) = typed(typing.read(cx).text()) else { return };
             model.update(cx, |model, cx| give(model, shortcut, Owner::Action(action), cx));
             typing.update(cx, |field, cx| field.set_text("", window, cx));
-        });
+        },
+    );
     let row = prefs::row("typed-shortcut-row".into(), "New Shortcut").help(help);
     let row = row.control(h_flex().flex_none().gap(px(8.)).items_center().child(input).child(add));
     parts.push(prefs::group(None).rows([row.build(cx)]).build(cx));
@@ -562,6 +565,7 @@ impl Draft {
             let model = model.clone();
             let button = button("remove-command", "Remove Shortcut")
                 .variant(ButtonVariant::Destructive)
+                .tab_stop(!is_locked)
                 .disabled(is_locked)
                 .on_click(move |_: &ClickEvent, window, cx| {
                     model.update(cx, |model, cx| model.set_entries(COMMANDS, left.clone(), cx));

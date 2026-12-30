@@ -770,9 +770,8 @@ impl Quick {
         let machine = self.shown.machine.read(cx);
         let known = machine.known();
         let ask = match row.does {
-            Does::Network(name) => {
-                let mut networks = known.network.iter().flat_map(|network| &network.networks);
-                let Some(network) = networks.find(|one| one.ssid == name).cloned() else { return };
+            Does::Network(name, security) => {
+                let Some(network) = menu::network_of(known, &name, security).cloned() else { return };
                 return self.choose_network(network, is_free, cx);
             }
             Does::More => {
@@ -825,9 +824,11 @@ impl Quick {
             }
             Does::SwitchUser => {
                 self.close();
-                cx.background_spawn(async {
-                    if let Err(error) = switch_user().await {
+                let notices = self.shown.notices.clone();
+                cx.spawn(async move |_, cx| {
+                    if let Err(error) = cx.background_spawn(switch_user()).await {
                         tracing::warn!(%error, "could not switch users");
+                        notices.update(cx, |notices, cx| notices.switch_failed(cx));
                     }
                 })
                 .detach();

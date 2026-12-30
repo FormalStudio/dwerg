@@ -24,6 +24,9 @@ use dwerg_protocol::items::client::{
 use dwerg_protocol::origin::client::{
     dwerg_open_origin_manager_v1::DwergOpenOriginManagerV1, dwerg_open_origin_v1::DwergOpenOriginV1,
 };
+use dwerg_protocol::saved::client::{
+    dwerg_forgetting_v1::DwergForgettingV1, dwerg_saved_session_v1::DwergSavedSessionV1,
+};
 use dwerg_protocol::session::client::{
     xdg_session_manager_v1::XdgSessionManagerV1, xdg_session_v1::XdgSessionV1,
     xdg_toplevel_session_v1::XdgToplevelSessionV1,
@@ -879,6 +882,8 @@ keep! {
     DwergDragItemsManagerV1,
     DwergOpenOriginManagerV1,
     DwergOpenOriginV1,
+    DwergForgettingV1,
+    DwergSavedSessionV1,
     DwergDragV1,
     DwergLockV1,
     DwergInputMethodV1,

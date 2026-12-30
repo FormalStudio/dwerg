@@ -45,7 +45,7 @@ use smithay::{
             control::{AtomicCommitFlags, Device as _, Mode, connector, crtc, dumbbuffer::DumbBuffer, framebuffer},
         },
     },
-    utils::{Clock, DeviceFd, Monotonic, Rectangle, Transform},
+    utils::{Clock, Monotonic, Rectangle, Transform},
 };
 
 use crate::{
@@ -90,6 +90,7 @@ pub enum Work {
         card: DrmDeviceFd,
         known: Vec<connector::Handle>,
         asked: Vec<connector::Handle>,
+        short: Vec<connector::Handle>,
         wishes: Vec<(String, Wish)>,
     },
     /// Asks the driver whether it would have these displays together, unless something else speaks against them.
@@ -124,7 +125,7 @@ pub enum Work {
         restore: Option<Panel>,
     },
     /// Makes a card ready to draw and show on.
-    Open { fd: DeviceFd },
+    Open { fd: DrmDeviceFd },
     /// Lets go of a card.
     Close(Box<Closing>),
 }
@@ -187,9 +188,10 @@ pub enum Done {
         unrestored: Option<Panel>,
         result: Result<(), Refusal>,
     },
-    Opened(Result<Box<Opened>, (DeviceFd, BackendError)>),
+    Opened(Result<Box<Opened>, BackendError>),
     Closed {
-        fd: Result<OwnedFd, DeviceFd>,
+        /// Nothing has it any more.
+        is_free: bool,
     },
     /// A frame of a display that stays was handed over by its `flip` thread.
     Flipped {
@@ -329,8 +331,8 @@ impl Work {
                 let ((), result, _) = rested((), |()| answer(&card, free));
                 Done::Freed { result }
             }
-            Self::Look { card, known, asked, wishes } => {
-                let (_, found) = with_parts((), |()| Ok(look(&card, &known, &asked, &wishes)));
+            Self::Look { card, known, asked, short, wishes } => {
+                let (_, found) = with_parts((), |()| Ok(look(&card, &known, &asked, &short, &wishes)));
                 let (found, others) = found.unwrap_or_default();
                 Done::Looked { found, others }
             }
@@ -410,12 +412,11 @@ impl Work {
                 Done::PutOut { result, unrestored }
             }
             Self::Open { fd } => {
-                let kept = fd.clone();
                 let opened = catch_unwind(AssertUnwindSafe(|| gpus::open(fd).map(Box::new)));
-                let broken = |_| Err((kept, BackendError::Unavailable("the thread for it has broken off".into())));
+                let broken = |_| Err(BackendError::Unavailable("the thread for it has broken off".into()));
                 Done::Opened(opened.unwrap_or_else(broken))
             }
-            Self::Close(card) => Done::Closed { fd: card.finish() },
+            Self::Close(card) => Done::Closed { is_free: card.finish() },
         }
     }
 }
@@ -625,6 +626,7 @@ fn look(
     card: &DrmDeviceFd,
     known: &[connector::Handle],
     asked: &[connector::Handle],
+    short: &[connector::Handle],
     wishes: &[(String, Wish)],
 ) -> (Vec<(connector::Handle, Found, Duration)>, bool) {
     let now = match monitor::connected(card) {
@@ -639,7 +641,7 @@ fn look(
     let wish = |name: &str| wishes.iter().find(|(other, _)| other == name).map(|(_, wish)| *wish);
     let probe = |connector| {
         let began = self::now();
-        let found = monitor::probe(card, connector, wish);
+        let found = monitor::probe(card, connector, wish, short.contains(&connector));
         #[cfg(feature = "test-control")]
         let found = trouble::hidden(found);
         (connector, found, self::now() - began)
@@ -653,7 +655,7 @@ pub fn would_light(card: &std::path::Path) -> std::io::Result<Vec<String>> {
     let file = std::fs::File::options().read(true).write(true).open(card)?;
     let card = DrmDeviceFd::new(smithay::utils::DeviceFd::from(std::os::fd::OwnedFd::from(file)));
     let name = |(_, found, _)| if let Found::Monitor(monitor) = found { Some(monitor.name) } else { None };
-    Ok(look(&card, &[], &[], &[]).0.into_iter().filter_map(name).collect())
+    Ok(look(&card, &[], &[], &[], &[]).0.into_iter().filter_map(name).collect())
 }
 
 fn prepare(from: &mut Preparation) -> Result<Box<Ready>, Refusal> {

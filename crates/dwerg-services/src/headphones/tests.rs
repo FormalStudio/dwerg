@@ -4,6 +4,17 @@ use async_io::{Timer, block_on};
 use std::time::Duration;
 use zbus::connection::Builder;
 
+mod replay;
+
+#[test]
+fn the_packaged_monitor_leaves_fast_pair_and_telephony_to_their_owners() {
+    let service = include_str!("../../../../packaging/system/bluetooth.conf");
+    let commands = service.lines().filter_map(|line| line.strip_prefix("ExecStart=")).collect::<Vec<_>>();
+    let plugins = "fastpair,hfp,asha,vcp,mcp,csip,tmap,gmap,bap,bass,micp,rap,admin";
+    let start = format!("/usr/lib/bluetooth/bluetoothd --experimental --noplugin={plugins}");
+    assert_eq!(commands, ["", &start]);
+}
+
 #[test]
 fn disconnected_and_unpaired_devices_start_no_accessory_channel() {
     use crate::machine::bluetooth::Device;
@@ -25,7 +36,7 @@ fn disconnected_and_unpaired_devices_start_no_accessory_channel() {
     assert_eq!(connected(&list), Devices::from([("/dev1".into(), "01:02:03:04:05:06".into())]));
 }
 
-fn private_bus(test: impl AsyncFnOnce(&str)) {
+pub(super) fn private_bus(test: impl AsyncFnOnce(&str)) {
     use std::{
         io::{BufRead, BufReader},
         process::{Command, Stdio},
@@ -88,7 +99,11 @@ fn settings_hears_the_active_desktop_and_uses_its_channel_across_handover() {
         let switches = tempfile::tempdir().unwrap();
         let settings = Machine::new(switches.path().into(), Some(open().await.unwrap()));
         let (tx, rx) = async_channel::unbounded();
+        let available = std::cell::Cell::new(false);
         let listen = settings.follow(|told| {
+            if let Told::HeadphoneMonitor(active) = &told {
+                available.set(*active);
+            }
             if let Told::Headphones(items) = told {
                 tx.try_send(items).unwrap();
             }
@@ -116,7 +131,7 @@ fn settings_hears_the_active_desktop_and_uses_its_channel_across_handover() {
                         modes: vec![Noise::Off, Noise::Cancelling],
                         ..Default::default()
                     };
-                    send.send(vec![device.clone()]).await.unwrap();
+                    send.send((vec![device.clone()], true)).await.unwrap();
                     let devices = loop {
                         let found = rx.recv().await.unwrap();
                         if !found.is_empty() {
@@ -124,6 +139,7 @@ fn settings_hears_the_active_desktop_and_uses_its_channel_across_handover() {
                         }
                     };
                     assert_eq!(devices, [device.clone()]);
+                    assert!(available.get());
                     assert!(settings.run(Ask::Noise(path.clone(), Noise::Adaptive)).await.is_err());
                     settings.run(Ask::Noise(path.clone(), Noise::Cancelling)).await.unwrap();
                     assert_eq!(modes.recv().await.unwrap(), Command::Noise(Noise::Cancelling));
@@ -139,7 +155,7 @@ fn settings_hears_the_active_desktop_and_uses_its_channel_across_handover() {
                     settings.run(Ask::RetryHeadphones).await.unwrap();
                     again.recv().await.unwrap();
                     device.mode = Some(Noise::Cancelling);
-                    send.send(vec![device.clone()]).await.unwrap();
+                    send.send((vec![device.clone()], true)).await.unwrap();
                     loop {
                         if rx.recv().await.unwrap() == [device.clone()] {
                             break;
@@ -149,6 +165,7 @@ fn settings_hears_the_active_desktop_and_uses_its_channel_across_handover() {
                 or(run, server.serve(&owner, &control, changes)).await;
                 drop(owner);
                 assert!(rx.recv().await.unwrap().is_empty());
+                assert!(!available.get());
                 assert!(settings.run(Ask::Noise(path, Noise::Off)).await.is_err());
             }
         };

@@ -8,7 +8,6 @@ publish.workspace = true
 
 [dependencies]
 async-io.workspace = true
-async-lock.workspace = true
 chrono.workspace = true
 dwerg-settings.workspace = true
 fs-network.workspace = true

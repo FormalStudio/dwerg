@@ -11,7 +11,8 @@ use crate::{
     surface::{self, Role, State, Surface, SurfaceEvent, SurfaceOptions},
 };
 use dwerg_ui::gpui::{
-    App, AppContext, Bounds, Context, DisplayId, Entity, FocusHandle, Pixels, Point, RenderImage, point, px, size,
+    App, AppContext, Bounds, Context, DispatchPhase, DisplayId, Entity, FocusHandle, HitboxBehavior, IntoElement,
+    Pixels, Point, RenderImage, Styled, TouchDragEvent, TouchPhase, canvas, point, px, size,
 };
 pub(crate) use freeze::Source;
 use image::{Frame, RgbaImage};
@@ -137,6 +138,10 @@ impl Tool {
         if let Some((stop, _)) = &self.stop {
             stop.store(true, std::sync::atomic::Ordering::Release);
             return;
+        }
+        // The last one only fades. Its windows are left out of the frozen picture.
+        if self.closing {
+            self.remove(cx);
         }
         let model = self.desktop.read(cx);
         if self.reading || !self.waiting.is_empty() || !self.shots.is_empty() || model.locked {
@@ -485,6 +490,35 @@ impl Frozen {
             surface.window().update(cx, |_, window, _| window.remove_window()).ok();
         }
     }
+}
+
+/// Hears the fingers on what it lies in. GPUI makes a scroll of a finger that nothing claims, and never a drag of the
+/// pointer.
+fn touches<F: Fn(&mut Tool, &TouchDragEvent, &mut Context<Tool>) + 'static>(
+    cx: &Context<Tool>,
+    hear: F,
+) -> impl IntoElement + use<F> {
+    let tool = cx.weak_entity();
+    canvas(
+        |area, window, _| window.insert_hitbox(area, HitboxBehavior::Normal),
+        move |_, area, window, _| {
+            window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                let begins = event.phase == TouchPhase::Started;
+                // The buttons above it keep their taps.
+                if phase != DispatchPhase::Bubble || begins && !area.is_hovered_at(event.position, window) {
+                    return;
+                }
+                if begins {
+                    window.prevent_default();
+                }
+                tool.update(cx, |tool, cx| hear(tool, event, cx)).ok();
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 fn drawable(mut pixels: RgbaImage) -> Arc<RenderImage> {

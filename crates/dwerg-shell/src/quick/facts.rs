@@ -3,6 +3,7 @@
 
 use std::time::Instant;
 
+use dwerg_protocol::client::dwerg_desktop_v1::NightLight;
 use dwerg_services::{
     audio::{self, Choice, Device, Playing, Way},
     machine::{Known, network::Failure},
@@ -42,6 +43,7 @@ pub(super) struct Facts {
     pub is_recording: bool,
     /// How bright the built-in display is.
     pub light: Option<f64>,
+    pub night: Option<NightLight>,
     pub extra: Option<bool>,
     /// See [`Desktop::awake`](crate::model::Desktop::awake), with the same in words.
     pub awake: Option<Option<Instant>>,
@@ -78,6 +80,7 @@ impl Facts {
             apps: sound.playing(),
             is_recording: known.is_recording(),
             light: shown.light.read(cx).level(),
+            night: shown.desktop.read(cx).night,
             extra: shown.light.read(cx).extra(),
             awake: shown.desktop.read(cx).awake,
             awake_until: shown.awake_until(cx),

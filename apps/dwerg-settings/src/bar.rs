@@ -25,12 +25,13 @@ pub const PINNED: &str = "dock.pinned";
 pub const TILES: &str = "quick-settings.tiles";
 
 /// What the tiles of the shell are called.
-const NAMES: [(&str, &str); 10] = [
+const NAMES: [(&str, &str); 11] = [
     ("wired", "Wired"),
     ("wi-fi", "Wi-Fi"),
     ("vpn", "VPN"),
     ("bluetooth", "Bluetooth"),
     ("power-mode", "Power Mode"),
+    ("night-light", "Night Light"),
     ("dark-style", "Dark Style"),
     ("do-not-disturb", "Do Not Disturb"),
     ("keep-awake", "Keep Awake"),
@@ -39,7 +40,7 @@ const NAMES: [(&str, &str); 10] = [
 ];
 
 /// Tiles that the shell has not yet. They keep their places in the list.
-const WAITING: [&str; 2] = ["night-light", "window-layout"];
+const WAITING: [&str; 1] = ["window-layout"];
 
 /// Moves a pinned app by one place, or takes it away.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -152,6 +153,51 @@ pub fn edges(now: &Now<'_>, is_narrow: bool, set: &Set, model: &Entity<Model>, c
     })
 }
 
+/// One of a list that has an order and of which each can be off, with the list as each of its buttons makes it.
+pub struct Ordered {
+    pub key: &'static str,
+    pub id: String,
+    pub label: String,
+    pub picture: Option<AnyElement>,
+    pub is_on: bool,
+    /// One place up, and one down.
+    pub ways: [Option<Vec<String>>; 2],
+    pub turned: Vec<String>,
+}
+
+impl Ordered {
+    pub fn row(self, is_locked: bool, model: &Entity<Model>, cx: &App) -> AnyElement {
+        let Self { key, id, label, picture, is_on, ways: [up, down], turned } = self;
+        let put = |names: Vec<String>| {
+            let model = model.clone();
+            move |cx: &mut App| model.update(cx, |model, cx| put(key, names.clone(), model, cx))
+        };
+        let step = |way: &str, icon: Icon, names: Option<Vec<String>>| {
+            let is_end = names.is_none();
+            let put = put(names.unwrap_or_default());
+            icon_button(format!("{id}-{}", way.to_lowercase()), icon)
+                .tooltip(format!("Move {label} {way}"))
+                .tab_stop(!(is_locked || is_end))
+                .disabled(is_locked || is_end)
+                .on_click(move |_: &ClickEvent, _, cx| put(cx))
+        };
+        let up = step("Up", Icon::symbolic("go-up-symbolic", Icon::ChevronUp), up);
+        let down = step("Down", Icon::symbolic("go-down-symbolic", Icon::ChevronDown), down);
+        let turn = Rc::new(put(turned));
+        let press = turn.clone();
+        let control = switch(id.clone())
+            .label(format!("Show {label}"))
+            .checked(is_on)
+            .tab_stop(!is_locked)
+            .disabled(is_locked)
+            .on_toggle(move |_: &Toggled, _, cx| turn(cx));
+        let row = prefs::row(format!("{id}-row"), label)
+            .before(picture)
+            .control(h_flex().flex_none().gap(px(6.)).items_center().child(up).child(down).child(control));
+        if is_locked { row } else { row.on_change(move |cx| press(cx)) }.build(cx)
+    }
+}
+
 /// A row for each tile, those that are shown first and in their order.
 pub fn tiles(record: &Record, is_locked: bool, model: &Entity<Model>, cx: &App) -> Vec<AnyElement> {
     let state = model.read(cx);
@@ -159,45 +205,26 @@ pub fn tiles(record: &Record, is_locked: bool, model: &Entity<Model>, cx: &App) 
     let on: Vec<_> = written.iter().filter(|id| !WAITING.contains(&&***id)).cloned().collect();
     let off = NAMES.iter().map(|(id, _)| (*id).to_owned()).filter(|id| !on.contains(id));
     let all: Vec<_> = on.iter().cloned().chain(off).collect();
-    let put = |names: Vec<String>| {
-        let model = model.clone();
-        move |cx: &mut App| model.update(cx, |model, cx| put(TILES, names.clone(), model, cx))
-    };
     let row = |(at, id): (usize, &String)| {
         // A plugin can bring one that has no name here.
         let label = NAMES.iter().find(|(name, _)| name == id).map_or(&**id, |(_, label)| label).to_owned();
         let is_on = at < on.len();
-        let step = |way: &str, icon: Icon, to: Option<usize>| {
-            let to = to.filter(|to| is_on && *to < on.len());
+        let step = |to: Option<usize>| {
+            let to = to.filter(|to| is_on && *to < on.len())?;
             let mut names = written.clone();
             let place = |id: &String| written.iter().position(|name| name == id);
-            if let Some((from, to)) = to.and_then(|to| Some((place(id)?, place(&on[to])?))) {
-                names.swap(from, to);
-            }
-            let put = put(names);
-            icon_button(format!("tile-{id}-{}", way.to_lowercase()), icon)
-                .tooltip(format!("Move {label} {way}"))
-                .disabled(is_locked || to.is_none())
-                .on_click(move |_: &ClickEvent, _, cx| put(cx))
+            names.swap(place(id)?, place(&on[to])?);
+            Some(names)
         };
-        let up = step("Up", Icon::symbolic("go-up-symbolic", Icon::ChevronUp), at.checked_sub(1));
-        let down = step("Down", Icon::symbolic("go-down-symbolic", Icon::ChevronDown), Some(at + 1));
-        let mut names = written.clone();
+        let mut turned = written.clone();
         if is_on {
-            names.retain(|name| name != id);
+            turned.retain(|name| name != id);
         } else {
-            names.push(id.clone());
+            turned.push(id.clone());
         }
-        let turn = Rc::new(put(names));
-        let press = turn.clone();
-        let control = switch(format!("tile-{id}"))
-            .label(format!("Show {label}"))
-            .checked(is_on)
-            .disabled(is_locked)
-            .on_toggle(move |_: &Toggled, _, cx| turn(cx));
-        let row = prefs::row(format!("tile-{id}-row"), label)
-            .control(h_flex().flex_none().gap(px(6.)).items_center().child(up).child(down).child(control));
-        if is_locked { row } else { row.on_press(move |_, cx| press(cx)) }.build(cx)
+        let ways = [step(at.checked_sub(1)), step(Some(at + 1))];
+        Ordered { key: TILES, id: format!("tile-{id}"), label, picture: None, is_on, ways, turned }
+            .row(is_locked, model, cx)
     };
     let rows: Vec<_> = all.iter().enumerate().map(row).collect();
     let mut parts: Vec<_> = trouble(TILES, model, cx).into_iter().collect();
@@ -256,6 +283,7 @@ pub fn pins(
                 .entry(MenuItem::action("Remove", Pin::Take(of.clone())))
         };
         let button = prefs::menu_button(format!("pin-{at}"), format!("{label}, options"), Icon::Ellipsis, menu)
+            .tab_stop(!is_locked)
             .disabled(is_locked);
         let is_missing = programs.is_some() && program.is_none();
         prefs::row(format!("pin-{at}-row"), label)
@@ -288,6 +316,7 @@ pub fn others(
         let (model, id) = (model.clone(), app.id.clone());
         let add = icon_button(format!("add-pin-{id}"), Icon::Plus)
             .tooltip(format!("Add {}", app.name))
+            .tab_stop(!is_locked)
             .disabled(is_locked)
             .on_click(move |_: &ClickEvent, _, cx| {
                 let pin = PinChange::Put { id: id.clone(), before: None };

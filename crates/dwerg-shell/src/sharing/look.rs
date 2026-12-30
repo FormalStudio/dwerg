@@ -49,10 +49,19 @@ impl Faces {
     }
 }
 
-/// As high as all of it is, with as many whole rows as the display has room for.
-pub fn height(texts: &Texts, rows: usize, has_switch: bool, display: Pixels, style: &Style, window: &Window) -> Pixels {
+/// As high as all of it is, with as many whole rows as the display has room for. `rows` is nothing where there is no list.
+pub fn height(
+    texts: &Texts,
+    rows: Option<usize>,
+    has_switch: bool,
+    display: Pixels,
+    style: &Style,
+    window: &Window,
+) -> Pixels {
     let switch = if has_switch { SWITCH + SPACING } else { px(0.) };
-    let texts = dialog::height(texts, style, window) + SPACING + switch;
+    let texts = dialog::height(texts, style, window) + switch;
+    let Some(rows) = rows else { return texts };
+    let texts = texts + SPACING;
     let room = ((display - PADDING * 2. - texts + GAP) / (ROW + GAP)).floor();
     let rows = (rows.min(MOST) as f32).min(room).max(1.);
     texts + ROW * rows + GAP * (rows - 1.)
@@ -60,7 +69,7 @@ pub fn height(texts: &Texts, rows: usize, has_switch: bool, display: Pixels, sty
 
 pub fn card(
     [title, name, text]: Texts,
-    list: Stateful<Div>,
+    list: Option<Stateful<Div>>,
     remember: Option<Stateful<Div>>,
     buttons: [Stateful<Div>; 2],
     style: &Style,
@@ -81,7 +90,7 @@ pub fn card(
         .child(style.text(div(), Type::Title).flex_none().child(title))
         .child(style.text(div(), Type::Title).flex_none().truncate().child(name))
         .child(style.text(div(), Type::Body).flex_none().child(text))
-        .child(list)
+        .children(list)
         .children(remember)
         .child(style.row().flex_none().gap(BUTTON_GAP).children(buttons))
 }

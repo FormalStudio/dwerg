@@ -3,17 +3,17 @@
 use std::{
     env,
     fs::{self, File},
-    io::{self, Seek, Write},
+    io::{self, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
+    sync::Arc,
 };
 
-use anyhow::{Context as _, ensure};
+use anyhow::Context as _;
 use dwerg_ui::gpui::{AppContext, AsyncApp};
 use image::{ImageEncoder as _, RgbaImage, codecs::png::PngEncoder};
-use rustix::fs::{MemfdFlags, memfd_create};
+
+use crate::surface;
 
 pub(super) struct Saved {
     pub(super) path: PathBuf,
@@ -22,13 +22,11 @@ pub(super) struct Saved {
 
 pub(super) async fn deliver(image: RgbaImage, cx: &mut AsyncApp) -> anyhow::Result<Saved> {
     let name = dwerg_services::clock::now().format("Screenshot %Y-%m-%d at %H.%M.%S").to_string();
-    cx.background_spawn(async move {
-        // GPUI's Wayland clipboard only offers text. wl-copy makes its own connection.
-        let mut copy = Command::new("wl-copy");
-        copy.env_remove("WAYLAND_SOCKET").args(["--type", "image/png"]);
-        output(image, folder("PICTURES", "Pictures", "Screenshots"), &name, &mut copy)
-    })
-    .await
+    let png: Arc<[u8]> = cx.background_spawn(async move { encoded(image) }).await?.into();
+    // GPUI's Wayland clipboard only offers text.
+    let copied = cx.update(|cx| surface::clipboard::copy(cx, png.clone(), &["image/png"]));
+    let folder = folder("PICTURES", "Pictures", "Screenshots");
+    cx.background_spawn(async move { output(&png, folder, &name, copied) }).await
 }
 
 pub(super) fn folder(kind: &str, fallback: &str, sub: &str) -> anyhow::Result<PathBuf> {
@@ -65,18 +63,20 @@ fn directory_in(dirs: &str, home: &Path, kind: &str) -> Option<PathBuf> {
     })
 }
 
-fn output(image: RgbaImage, folder: anyhow::Result<PathBuf>, name: &str, copy: &mut Command) -> anyhow::Result<Saved> {
+fn encoded(image: RgbaImage) -> image::ImageResult<Vec<u8>> {
     let mut png = Vec::new();
     PngEncoder::new(&mut png).write_image(&image, image.width(), image.height(), image::ExtendedColorType::Rgba8)?;
-    drop(image);
-    let saved = folder.and_then(|folder| Ok(save(&folder, name, &png)?));
-    let copied = match clipboard(copy, &png) {
-        Ok(()) => true,
-        Err(error) => {
-            tracing::warn!("the screenshot could not be copied: {error:#}");
-            false
-        }
-    };
+    Ok(png)
+}
+
+fn output(
+    png: &[u8],
+    folder: anyhow::Result<PathBuf>,
+    name: &str,
+    copied: anyhow::Result<()>,
+) -> anyhow::Result<Saved> {
+    let saved = folder.and_then(|folder| Ok(save(&folder, name, png)?));
+    let copied = copied.inspect_err(|error| tracing::warn!("the screenshot could not be copied: {error:#}")).is_ok();
     let path =
         saved.context(if copied { "screenshot copied but not saved" } else { "screenshot not saved or copied" })?;
     Ok(Saved { path, copied })
@@ -100,28 +100,6 @@ fn save(folder: &Path, name: &str, png: &[u8]) -> io::Result<PathBuf> {
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-fn clipboard(command: &mut Command, png: &[u8]) -> anyhow::Result<()> {
-    // A helper waiting for Wayland must not block a worker on a full pipe. Its copy also
-    // stays the same when the user edits or deletes the file in Pictures.
-    let mut input = File::from(memfd_create("dwerg-screenshot", MemfdFlags::CLOEXEC)?);
-    input.write_all(png)?;
-    input.rewind()?;
-    let mut child = command.stdin(input).stdout(Stdio::null()).spawn()?;
-    let limit = Instant::now() + Duration::from_secs(3);
-    loop {
-        if let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "clipboard helper exited with {status}");
-            return Ok(());
-        }
-        if Instant::now() >= limit {
-            child.kill().ok();
-            child.wait().ok();
-            anyhow::bail!("clipboard helper did not answer");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -143,31 +121,34 @@ mod tests {
     }
 
     #[test]
-    fn file_and_selection_get_the_same_pixels_and_an_existing_file_is_left_alone() -> anyhow::Result<()> {
+    fn the_file_has_the_pixels_and_an_existing_one_is_left_alone() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let folder = dir.path().join("Screenshots");
-        let selection = dir.path().join("clipboard");
-        let saved = output(picture(), Ok(folder.clone()), "Shot", Command::new("tee").arg(&selection))?;
+        let png = encoded(picture())?;
+        let saved = output(&png, Ok(folder.clone()), "Shot", Ok(()))?;
         assert!(saved.copied);
-        assert_eq!(fs::read(&selection)?, fs::read(&saved.path)?);
+        assert_eq!(fs::read(&saved.path)?, png);
         assert_eq!(image::open(&saved.path)?.into_rgba8(), picture());
         assert_eq!(folder.metadata()?.permissions().mode() & 0o077, 0);
         assert_eq!(saved.path.metadata()?.permissions().mode() & 0o077, 0);
         symlink(&saved.path, folder.join("Shot (2).png"))?;
         assert_eq!(save(&folder, "Shot", b"another")?, folder.join("Shot (3).png"));
-        assert_eq!(fs::read(selection)?, fs::read(&saved.path)?);
+        assert_eq!(fs::read(&saved.path)?, png);
         Ok(())
     }
 
     #[test]
-    fn either_destination_can_survive_the_other_failing() -> anyhow::Result<()> {
+    fn a_picture_that_was_not_copied_is_saved_and_says_so() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let mut missing = Command::new(dir.path().join("missing"));
-        let saved = output(picture(), Ok(dir.path().to_owned()), "Shot", &mut missing)?;
+        let failed = || Err(anyhow::anyhow!("no clipboard"));
+        let saved = output(b"png", Ok(dir.path().to_owned()), "Shot", failed())?;
         assert!(!saved.copied);
-        let selection = dir.path().join("clipboard");
-        assert!(output(picture(), Ok(saved.path.clone()), "Shot", Command::new("tee").arg(&selection)).is_err());
-        assert_eq!(fs::read(selection)?, fs::read(saved.path)?);
+        for (copied, says) in
+            [(Ok(()), "screenshot copied but not saved"), (failed(), "screenshot not saved or copied")]
+        {
+            let error = output(b"png", Ok(saved.path.clone()), "Shot", copied).err().unwrap();
+            assert_eq!(error.to_string(), says);
+        }
         Ok(())
     }
 }

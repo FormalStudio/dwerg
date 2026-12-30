@@ -1,12 +1,13 @@
 //! The lock is another process. Only the already filtered rows cross that boundary.
 use super::{Kind, Progress, Store};
+use crate::bus::{Again, hear, owners};
 use futures_lite::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{Arc, Mutex},
     time::{Instant, SystemTime},
 };
-use zbus::{Connection, interface};
+use zbus::{Connection, MatchRule, interface, message::Type};
 
 const PATH: &str = "/org/dwerg/Live";
 const INTERFACE: &str = "org.dwerg.Live";
@@ -94,18 +95,47 @@ impl Screen {
 }
 
 /// Watches the shell's filtered view, including the first frame after locking.
-pub async fn follow_lock(mut hear: impl FnMut(Rows)) -> zbus::Result<()> {
-    let bus = crate::bus::session().await?;
-    let proxy = zbus::Proxy::new(&bus, fs_notifd::BUS_NAME, PATH, INTERFACE).await?;
-    let mut changes = proxy.receive_signal("Changed").await?;
-    let mut owners = proxy.receive_owner_changed().await?;
+pub async fn follow_lock(hear: impl FnMut(Rows)) -> zbus::Result<()> {
+    follow_on(&crate::bus::session().await?, hear).await
+}
+
+async fn follow_on(bus: &Connection, mut tell: impl FnMut(Rows)) -> zbus::Result<()> {
+    let proxy = zbus::Proxy::new(bus, fs_notifd::BUS_NAME, PATH, INTERFACE).await?;
+    let changes = MatchRule::builder().msg_type(Type::Signal).sender(fs_notifd::BUS_NAME)?.path(PATH)?;
+    let changes = changes.interface(INTERFACE)?.member("Changed")?.build();
+    let mut changes = hear(bus, [changes, owners(fs_notifd::BUS_NAME)?], Again::when(|_| true)).await?;
     loop {
         let text: zbus::Result<String> = proxy.call("Rows", &()).await;
-        hear(text.ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default());
-        if !futures_lite::future::or(async { changes.next().await.is_some() }, async { owners.next().await.is_some() })
-            .await
-        {
+        tell(text.ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default());
+        if changes.next().await.is_none() {
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bus::tests::{answer, flooded};
+
+    #[test]
+    fn many_changes_hold_up_no_rows() {
+        let name = fs_notifd::BUS_NAME;
+        let row = LockRow {
+            kind: Kind::Task,
+            title: "Files".into(),
+            detail: String::new(),
+            progress: Progress::Unknown,
+            paused: None,
+        };
+        let there = Rows { rows: vec![row], more: 2 };
+        let answers = |call: &zbus::Message| answer(call, &serde_json::to_string(&there).unwrap_or_default());
+        flooded(name, [PATH, INTERFACE, "Changed"], &(), answers, async |bus| {
+            let (tells, told) = async_channel::unbounded();
+            let follows = follow_on(bus, |rows| _ = tells.try_send(rows));
+            let ends = async { follows.await.ok().and(None) };
+            let rows = futures_lite::future::or(ends, async { told.recv().await.ok() }).await;
+            assert_eq!(rows.as_ref(), Some(&there));
+        });
     }
 }

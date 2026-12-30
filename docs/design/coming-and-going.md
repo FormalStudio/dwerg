@@ -61,7 +61,7 @@ back with its input. A session that was locked or asked to lock stays locked.
 ## The lock stays the lock
 
 * The session gets no input from the first frame of leaving on.
-* **The session is not shown as locked** while a window can still be seen. `LockedHint`, and the answer to whoever asks whether every display shows the lock, come with the last frame of the motion.
+* **The session is not shown as locked** while a window can still be seen. `LockedHint`, and the answer to whoever asks whether every display shows the lock, come with the last frame of the motion. While another session has the displays nothing can be shown, so `LockedHint` comes at once: what they get back first is a new picture, with the lock.
 * From the last frame on nothing of the session is drawn, as now.
 * On unlocking the session is drawn from the first frame after the inherited socket said yes, and never earlier, also not to prepare it on the screen.
 

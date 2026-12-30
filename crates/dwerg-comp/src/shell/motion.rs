@@ -10,7 +10,7 @@ use dwerg_protocol::server::{
     dwerg_shell_v1::Role,
     dwerg_surface_v1::{self, DwergSurfaceV1, Placement, Reason},
 };
-use dwerg_scene::{Color, Content, Node, Value};
+use dwerg_scene::{Color, Content, Node, NodeId, Value};
 use dwerg_settings::Appears;
 use smithay::{
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
@@ -21,7 +21,12 @@ use super::{
     RoleSurface, marks, opens,
     place::{self, Spot},
 };
-use crate::{State, TimerId, desktop::Layer, strip::choice, wm::displays};
+use crate::{
+    State, TimerId,
+    desktop::{Hand, Layer},
+    strip::choice,
+    wm::displays,
+};
 
 /// How long the OSD of a key waits for the picture that answers it.
 const OSD_WAITS: Duration = Duration::from_millis(100);
@@ -203,6 +208,11 @@ impl State {
         window.and_then(|window| self.window_output(window))
     }
 
+    /// What the dialogs of a name are drawn with, also while they close.
+    pub(crate) fn dialog_nodes(&self, name: &str) -> Vec<NodeId> {
+        self.shell.surfaces.iter().filter(|s| s.role == Role::Dialog && s.name == name).filter_map(|s| s.node).collect()
+    }
+
     /// Opens or closes a surface now, or opens it with its first picture when it has none yet.
     pub(super) fn set_open(&mut self, i: usize, open: bool, reason: Reason) {
         self.open_with_transfer(i, open, reason, None);
@@ -266,6 +276,9 @@ impl State {
         if self.shell.surfaces[i].role == Role::Dialog {
             if open {
                 self.empty_hands();
+                // Lifted over the dialog, the button would close the overview below it.
+                self.overview_press_cancelled(|hand| hand != Hand::Touchpad);
+                self.forget_picker();
             }
             self.dim();
         }

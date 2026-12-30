@@ -203,6 +203,7 @@ pub struct Desktop {
     recent: Vec<u32>,
     /// The focused window.
     pub focus: Option<u32>,
+    turns: u64,
     /// All that can be done with the window whose menu was asked for last.
     pub can: Option<WindowAction>,
     /// The keyboard layouts, in the order they are switched in.
@@ -269,6 +270,11 @@ impl EventEmitter<ExtraBrightness> for Desktop {}
 pub struct Wanted(pub String);
 
 impl EventEmitter<Wanted> for Desktop {}
+
+/// A text did not reach the clipboard.
+pub(crate) struct CopyFailed;
+
+impl EventEmitter<CopyFailed> for Desktop {}
 
 /// The menu of a window is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -424,6 +430,7 @@ impl Desktop {
                     cx.emit(MenuOf(window));
                 }
                 DesktopEvent::Switcher { window, windows, counts, mode: WEnum::Value(mode) } => {
+                    desktop.turns += 1;
                     let numbers = |bytes: &[u8]| bytes.as_chunks().0.iter().copied().map(u32::from_ne_bytes).collect();
                     cx.emit(Switching { window, windows: numbers(&windows), counts: numbers(&counts), mode });
                 }
@@ -468,7 +475,9 @@ impl Desktop {
             }
             DesktopEvent::Workspace { workspace, output, index, number, active } => {
                 let number = Some(number).filter(|number| *number != 0);
-                self.workspaces.insert(workspace, Workspace { output, index, number, active: active != 0 });
+                let now = Workspace { output, index, number, active: active != 0 };
+                let before = self.workspaces.insert(workspace, now);
+                self.turns += u64::from(before.is_some_and(|before| before.active != now.active));
             }
             DesktopEvent::WorkspaceRemoved { workspace } => {
                 self.workspaces.remove(&workspace);
@@ -508,7 +517,8 @@ impl Desktop {
             }
             DesktopEvent::Preview { window, width, height } => drop(self.previews.insert(window, (width, height))),
             DesktopEvent::Focus { window } => {
-                self.focus = (window != 0).then_some(window);
+                let before = std::mem::replace(&mut self.focus, (window != 0).then_some(window));
+                self.turns += u64::from(before != self.focus);
                 if self.recent.contains(&window) {
                     self.recent.retain(|known| *known != window);
                     self.recent.push(window);
@@ -546,6 +556,7 @@ impl Desktop {
                     _ => Overview::Closed,
                 };
                 let before = (self.overview, self.moving);
+                self.turns += u64::from(before.0 == Overview::Closed && going != Overview::Closed);
                 (self.overview, self.moving) = (going, moves);
                 return before != (going, moves);
             }
@@ -683,6 +694,12 @@ impl Desktop {
     /// The game that is played: it covers a display and has the keyboard.
     pub fn game(&self) -> Option<u32> {
         self.focus.filter(|focus| self.windows.get(focus).is_some_and(|window| window.game && window.fullscreen))
+    }
+
+    /// Another number once the user has gone elsewhere: to a window or a workspace, into the switcher or the overview.
+    /// That the overview closes is no such thing.
+    pub(crate) fn turns(&self) -> u64 {
+        self.turns
     }
 
     /// The keyboard layout in use.
@@ -1025,6 +1042,30 @@ pub(crate) mod tests {
         assert_eq!((recent(&desktop), desktop.focus), (vec![4, 2, 3, 1], None));
         desktop.apply(DesktopEvent::WindowRemoved { window: 2 });
         assert_eq!(recent(&desktop), [4, 3, 1]);
+    }
+
+    #[test]
+    fn the_user_goes_elsewhere_with_the_focus_a_workspace_and_the_overview_that_opens() {
+        let mut desktop = with_windows(&["a", "b"]);
+        let overview = |state| DesktopEvent::Overview { state: WEnum::Value(state) };
+        let settled = |state| DesktopEvent::OverviewSettled { state: WEnum::Value(state) };
+        let workspace = |active| DesktopEvent::Workspace { workspace: 1, output: 7, index: 0, number: 1, active };
+        for (event, goes) in [
+            (overview(OverviewState::Windows), true),
+            (settled(OverviewState::Windows), false),
+            (overview(OverviewState::Closed), false),
+            (settled(OverviewState::Closed), false),
+            (DesktopEvent::Focus { window: 2 }, false),
+            (DesktopEvent::Focus { window: 1 }, true),
+            (window(3, "c"), false),
+            (workspace(1), false),
+            (workspace(1), false),
+            (workspace(0), true),
+        ] {
+            let (before, said) = (desktop.turns(), format!("{event:?}"));
+            desktop.apply(event);
+            assert_eq!(desktop.turns() != before, goes, "{said}");
+        }
     }
 
     #[test]

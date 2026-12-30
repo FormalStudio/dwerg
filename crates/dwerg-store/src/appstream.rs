@@ -11,6 +11,7 @@ use quick_xml::{
     Reader, XmlVersion,
     events::{BytesStart, Event},
 };
+use url::Url;
 
 use crate::{App, AppId, Block, Error, Icon, Image, Kind, Link, Release, Screenshot, archive::Bounded};
 
@@ -250,23 +251,26 @@ fn component(it: &Element, origin: &str, base: Option<&str>, icons: &Icons, lang
         let groups = it.named(group).flat_map(|group| group.named(name));
         groups.map(Element::text).filter(|word| !word.is_empty()).collect()
     };
-    // Whoever shows a picture opens what stands here, and a path would be a file of the user.
-    let address = |url: String| {
-        let url = match base {
-            Some(base) if !url.contains("://") => format!("{}/{url}", base.trim_end_matches('/')),
-            _ => url,
-        };
-        if is_web(&url) {
-            return Some(url);
+    // Whoever shows a picture opens what stands here, and a path would be a file of the user. The base names a folder, with
+    // or without a slash at its end.
+    let folder = base.and_then(|base| Url::parse(&format!("{}/", base.trim().trim_end_matches('/'))).ok());
+    let address = |text: String| {
+        if text.is_empty() {
+            return None;
         }
-        let host = url::Url::parse(&url).ok().and_then(|url| url.host_str().map(str::to_owned));
-        tracing::trace!("a picture is left out: {}", host.as_deref().unwrap_or("not a web address"));
+        let url = folder.as_ref().map_or_else(|| Url::parse(&text), |folder| folder.join(&text)).ok();
+        let host = url.as_ref().and_then(Url::host_str);
+        if let Some(url) = url.as_ref().filter(|url| matches!(url.scheme(), "https" | "http") && host.is_some()) {
+            return Some(url.to_string());
+        }
+        tracing::trace!("a picture is left out: {}", host.unwrap_or("not a web address"));
         None
     };
     let developer = it.named("developer").next().and_then(|it| it.best("name", languages)).map(Element::text);
     let link = |url: &Element| {
+        let is_web = |url: &String| url.starts_with("https://") || url.starts_with("http://");
         let kind = url.attribute("type").unwrap_or("homepage").to_owned();
-        Some(Link { kind, url: Some(url.text()).filter(|url| is_web(url))? })
+        Some(Link { kind, url: Some(url.text()).filter(is_web)? })
     };
     let provides: Vec<_> = it.named("provides").collect();
     let flatpak = it.named("bundle").find(|bundle| bundle.attribute("type") == Some("flatpak"));
@@ -322,10 +326,6 @@ fn component(it: &Element, origin: &str, base: Option<&str>, icons: &Icons, lang
             .filter(|value| value.attribute("key") == Some("flathub::verification::verified"))
             .any(|value| value.text() == "true"),
     })
-}
-
-fn is_web(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
 }
 
 /// The largest picture that is on the disk, else one of the web, else the name in the theme.
@@ -541,21 +541,44 @@ mod tests {
         let left_out = (Some(Icon::Named("a".into())), Vec::new());
         let local =
             ["/dev/zero", "file:///etc/hostname", "data:image/png;base64,iVBORw0KGgo=", "../x.png", "x.png", ""];
-        for address in local.into_iter().chain(["ftp://example.org/x.png", "https:/x.png"]) {
+        for address in local.into_iter().chain(["ftp://example.org/x.png", "file:/etc/hostname", "https://"]) {
             assert_eq!(shown("", address), left_out, "{address:?}");
         }
-        for base in ["/dev", "file:///etc", "data:image/png"] {
+        for base in ["/dev", "file:///etc", "data:image/png", ""] {
             assert_eq!(shown(&format!(r#" media_baseurl="{base}""#), "zero"), left_out, "{base}");
         }
         let base = r#" media_baseurl="https://media.example.org/x/""#;
-        assert_eq!(shown(base, "file:///etc/hostname"), left_out, "one with a scheme is not of the base");
+        for address in ["file:///etc/hostname", "file:/etc/hostname", "data:image/png;base64,iVBORw0KGgo=", "", "  "] {
+            assert_eq!(shown(base, address), left_out, "{address:?} is not of the base");
+        }
         for (base, address, url) in [
             (base, "a/1.png", "https://media.example.org/x/a/1.png"),
+            (base, "../one.png", "https://media.example.org/one.png"),
+            (base, " a b.png ", "https://media.example.org/x/a%20b.png"),
+            (base, "HTTP://example.org/1.png", "http://example.org/1.png"),
+            (r#" media_baseurl=" HTTPS://media.example.org/x ""#, "1.png", "https://media.example.org/x/1.png"),
+            ("", "HTTPS://example.org/1.png", "https://example.org/1.png"),
             ("", "https://example.org/1.png", "https://example.org/1.png"),
             ("", "http://example.org/1.png", "http://example.org/1.png"),
         ] {
             assert_eq!(shown(base, address), (Some(Icon::Web(url.into())), vec![url.to_owned()]));
         }
+    }
+
+    #[test]
+    fn the_sizes_of_a_picture_that_are_on_the_web_stay_without_the_others() {
+        let text = r#"<components><component type="desktop"><id>a</id>
+            <icon type="remote" width="128">/dev/zero</icon>
+            <icon type="remote" width="64">https://example.org/64.png</icon>
+            <screenshots><screenshot type="default"><image width="9">/dev/zero</image></screenshot>
+            <screenshot><image width="1600">file:///etc/hostname</image>
+            <image width="752">https://example.org/752.png</image><image width="100">x.png</image></screenshot>
+            </screenshots></component></components>"#;
+        let app = read_as(text, &[]).remove(0).app;
+        assert_eq!(app.icon, Some(Icon::Web("https://example.org/64.png".into())));
+        let [shot] = &app.screenshots[..] else { unreachable!("one has nothing to show: {:?}", app.screenshots) };
+        let url = "https://example.org/752.png".to_owned();
+        assert_eq!(shot.images, [Image { url, width: 752, height: 0 }]);
     }
 
     #[test]

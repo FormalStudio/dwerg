@@ -1,5 +1,8 @@
 //! A network editor lives until the user returns to the list. Only a join started here can be cancelled here.
 
+mod connection;
+use super::Target;
+
 #[path = "../proxy.rs"]
 mod proxy;
 
@@ -23,6 +26,7 @@ type Back = Rc<dyn Fn(&mut Window, &mut App)>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
     Proxy,
+    Connection(Target),
     Hidden,
     Enterprise(Box<WifiNetwork>),
 }
@@ -30,6 +34,7 @@ pub enum Edit {
 impl Edit {
     pub fn title(&self) -> &'static str {
         match self {
+            Self::Connection(_) => "Network Details",
             Self::Proxy => "Network Proxy",
             Self::Hidden => "Join a Hidden Network",
             Self::Enterprise(n) if n.known => "Network Details",
@@ -142,8 +147,12 @@ impl Request {
         cancel: async_channel::Receiver<()>,
     ) -> Result<(), &'static str> {
         let profile = if let Some(what) = self.enterprise {
-            let strong = self.security == Security::Wpa3SuiteB192;
-            let path = network::save(bus, &what, strong, self.path.as_ref()).await.map_err(problem)?;
+            let saves = match &self.path {
+                // Only who edits a profile changes one that is not theirs alone.
+                Some(made) if !self.edit => network::save_again(bus, &what, self.security, made).await,
+                path => network::save(bus, &what, self.security, path.as_ref()).await,
+            };
+            let path = saves.map_err(problem)?;
             if self.edit {
                 return Ok(());
             }
@@ -158,7 +167,7 @@ impl Request {
         };
         let attempt = async {
             if let Some(path) = profile {
-                wifi.join_saved(&path, tell).await
+                wifi.join_saved(&path, &self.name, self.security, tell).await
             } else {
                 wifi.join_hidden(&self.name, self.security, self.password.as_ref().map(|p| p.as_str()), tell).await
             }
@@ -189,11 +198,14 @@ enum Event {
 
 pub struct Details {
     target: Edit,
+    link: Option<connection::Link>,
+    model: Option<Entity<crate::Model>>,
     password: Entity<TextFieldState>,
     saved: Option<Saved>,
     made: Option<(String, OwnedObjectPath)>,
     form: Option<Entity<Form>>,
     proxy: Option<Entity<proxy::Draft>>,
+    focus_proxy: bool,
     step: Option<Step>,
     error: Option<&'static str>,
     cancel: Option<async_channel::Sender<()>>,
@@ -204,11 +216,14 @@ impl Details {
     pub fn new(target: Edit, password: Entity<TextFieldState>, cx: &mut App) -> Entity<Self> {
         let entity = cx.new(|_| Self {
             target,
+            link: None,
+            model: None,
             password,
             saved: None,
             made: None,
             form: None,
             proxy: None,
+            focus_proxy: false,
             step: None,
             error: None,
             cancel: None,
@@ -222,6 +237,7 @@ impl Details {
         self.error = None;
         let weak = cx.weak_entity();
         match &self.target {
+            Edit::Connection(target) => self.load_link(target.clone(), None, cx),
             Edit::Proxy => {
                 let store = ProxyStore::default();
                 nd::system::spawn(
@@ -237,6 +253,7 @@ impl Details {
                                     })
                                     .detach();
                                     this.proxy = Some(draft);
+                                    this.focus_proxy = true;
                                 }
                                 Err(_) => this.error = Some("Couldn’t read the proxy settings."),
                             }
@@ -290,6 +307,27 @@ impl Details {
         let path = self.made.as_ref().filter(|(name, _)| name == form.read(cx).name(cx)).map(|(_, path)| path.clone());
         let request = Request::new(form.read(cx), &self.target, self.saved.as_ref(), path, cx);
         form.update(cx, |form, cx| form.clear_password(window, cx));
+        if !request.edit && self.model.as_ref().is_some_and(|m| super::changing_wifi(m.read(cx))) {
+            let weak = cx.weak_entity();
+            window.confirm(
+                cx,
+                "Switch Wi-Fi networks?",
+                Some("This disconnects the current Wi-Fi network.".into()),
+                "Switch",
+                move |yes, cx| {
+                    if yes {
+                        cx.defer(move |cx| {
+                            let _ = weak.update(cx, |page, cx| page.start(request, cx));
+                        });
+                    }
+                },
+            );
+        } else {
+            self.start(request, cx);
+        }
+    }
+
+    fn start(&mut self, request: Request, cx: &mut Context<Self>) {
         self.error = None;
         self.step = Some(Step::Preparing);
         let (send, events) = async_channel::unbounded();
@@ -309,9 +347,20 @@ impl Details {
         cx.notify();
     }
 
-    pub fn page(&self, narrow: bool, reduced: bool, back: Back, cx: &mut Context<Self>) -> AnyElement {
+    pub fn page(&mut self, narrow: bool, reduced: bool, back: Back, cx: &mut Context<Self>) -> AnyElement {
+        if let (Edit::Connection(target), Some(link)) = (&self.target, &self.link) {
+            return link.page(target, narrow, self.error, self.model.as_ref(), cx);
+        }
         if let Some(proxy) = &self.proxy {
-            return proxy.update(cx, |draft, cx| draft.page(narrow, cx));
+            let focus = std::mem::take(&mut self.focus_proxy);
+            let proxy = proxy.clone();
+            return deferred(move |window, cx| {
+                if focus {
+                    window.focus_if_lost("proxy-mode");
+                }
+                proxy.update(cx, |draft, cx| draft.page(narrow, cx))
+            })
+            .into_any_element();
         }
         let mut parts = Vec::new();
         if let Edit::Enterprise(n) = &self.target {
@@ -322,7 +371,7 @@ impl Details {
             );
         }
         if let Some(step) = self.step {
-            parts.push(join::progress(step, reduced));
+            parts.push(join::progress(step, reduced, move |window, cx| back(window, cx)));
         } else if let Some(form) = &self.form {
             let weak = cx.weak_entity();
             let act: join::Act = Rc::new(move |submit, window, cx| {
@@ -337,6 +386,7 @@ impl Details {
             parts.push(text(why).into_any_element());
             parts.push(
                 button("network-reload", "Try Again")
+                    .focusable()
                     .on_click(cx.listener(|this, _, _, cx| this.load(cx)))
                     .into_any_element(),
             );
@@ -398,6 +448,95 @@ mod tests {
         block_on(Builder::address(&*machine.address).unwrap().build()).unwrap()
     }
 
+    /// What the form asks for once more, by the profile that the last try has made.
+    fn hidden(security: Security, path: Option<OwnedObjectPath>) -> Request {
+        let secret = Zeroizing::new("office secret".to_owned());
+        let enterprise = security.is_enterprise().then(|| Enterprise {
+            network: "Campus".into(),
+            identity: "mira".into(),
+            anonymous: String::new(),
+            method: Method::Peap,
+            authority: Authority::Unchecked,
+            server: String::new(),
+            secret: Some(secret.clone()),
+            keeps: Keeps::Keyring,
+            hidden: true,
+        });
+        let password = enterprise.is_none().then_some(secret);
+        Request { name: "Campus".into(), security, enterprise, password, path, edit: false }
+    }
+
+    fn tries(bus: &Connection, request: Request) -> (Result<(), &'static str>, Option<OwnedObjectPath>) {
+        let (send, events) = async_channel::unbounded();
+        let (_stop, cancel) = async_channel::bounded(1);
+        let result = block_on(request.run(bus, &send, cancel));
+        let saved = std::iter::from_fn(|| events.try_recv().ok());
+        let mut saved = saved.filter_map(|event| if let Event::Saved(_, path) = event { Some(path) } else { None });
+        (result, saved.next())
+    }
+
+    fn protocols(machine: &Fake, at: &str) -> Vec<String> {
+        let all = machine.profile(at).unwrap();
+        Vec::<String>::try_from(all["802-11-wireless-security"]["proto"].try_clone().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_retry_with_an_identity_leaves_a_profile_that_was_changed_since() {
+        let machine = Fake::start();
+        machine.wifi();
+        let bus = bus(&machine);
+        let point = machine.network("Campus", 80, 0, false);
+        machine.ages(&point, 0x200);
+        let far = Err(join::failure(JoinError::OutOfReach));
+        let (first, made) = tries(&bus, hidden(Security::Wpa2Eap, None));
+        let made = made.unwrap();
+        assert_eq!((first, protocols(&machine, made.as_str())), (far, vec!["rsn".to_owned()]));
+        // Nobody has changed it.
+        assert_eq!(tries(&bus, hidden(Security::Wpa2Eap, Some(made.clone()))), (far, Some(made.clone())));
+        assert_eq!(machine.saved().len(), 1);
+
+        machine.protects(made.as_str(), &["wpa", "rsn"]);
+        let before = machine.profile(made.as_str());
+        let (second, next) = tries(&bus, hidden(Security::Wpa2Eap, Some(made.clone())));
+        let next = next.unwrap();
+        assert_eq!((second, machine.runs()), (far, None));
+        assert!(next != made && protocols(&machine, next.as_str()) == ["rsn"]);
+        assert!(machine.profile(made.as_str()) == before && machine.saved().len() == 2);
+
+        machine.secure(&point, 0x200);
+        assert_eq!(tries(&bus, hidden(Security::Wpa2Eap, Some(next.clone()))), (Ok(()), Some(next.clone())));
+        assert_eq!(machine.runs().as_deref(), Some(next.as_str()));
+        assert!(machine.profile(made.as_str()) == before && machine.saved().len() == 2);
+
+        // One that somebody has deleted is made again.
+        let gone = OwnedObjectPath::try_from("/org/freedesktop/NetworkManager/Settings/999").unwrap();
+        let (third, again) = tries(&bus, hidden(Security::Wpa2Eap, Some(gone.clone())));
+        assert!(third.is_ok() && again.is_some_and(|again| again != gone));
+    }
+
+    #[test]
+    fn a_retry_with_a_password_leaves_a_profile_that_was_changed_since() {
+        let machine = Fake::start();
+        machine.wifi();
+        let bus = bus(&machine);
+        let point = machine.network("Campus", 80, 0, false);
+        machine.ages(&point, 0x100);
+        let saved = machine.saves_with("Campus", "its password");
+        machine.protects(&saved, &["rsn"]);
+        let far = (Err(join::failure(JoinError::OutOfReach)), None);
+        assert_eq!(tries(&bus, hidden(Security::Wpa2Psk, None)), far);
+        machine.protects(&saved, &["wpa", "rsn"]);
+        let before = machine.profile(&saved);
+        assert_eq!(tries(&bus, hidden(Security::Wpa2Psk, None)), far);
+        assert!(machine.runs().is_none() && machine.profile(&saved) == before && machine.saved().len() == 1);
+
+        machine.secure(&point, 0x100);
+        assert_eq!(tries(&bus, hidden(Security::Wpa2Psk, None)), (Ok(()), None));
+        let made = machine.runs().unwrap();
+        assert!(made != saved && protocols(&machine, &made) == ["rsn"]);
+        assert!(machine.profile(&saved) == before && machine.saved().len() == 2);
+    }
+
     #[nd::test]
     fn hidden_join_failure_retry_and_enterprise_profile_use_the_form(cx: &mut TestApp) {
         let machine = Fake::start();
@@ -454,6 +593,9 @@ mod tests {
         assert!(saved.hidden && saved.method == Method::Peap && saved.authority == Authority::System);
         assert!(saved.identity == "mira" && saved.secret.is_none());
         assert_eq!(profile(&saved).server, "campus.example.org");
+        let kept = machine.profile(profiles[0].path.as_str()).unwrap();
+        let protocols = kept["802-11-wireless-security"]["proto"].try_clone().unwrap();
+        assert_eq!(Vec::<String>::try_from(protocols).unwrap(), ["rsn"], "it was chosen as WPA2");
 
         machine.network("Campus", 80, 0x200, false);
         let manager = block_on(dwerg_services::machine::network::NetworkManager::connect(&bus, None)).unwrap();
@@ -546,7 +688,35 @@ mod tests {
     }
 
     #[nd::test]
+    fn first_switch_starts_a_hotspot_without_a_second_press(cx: &mut TestApp) {
+        let machine = Fake::start();
+        machine.wifi();
+        machine.wifi_can(0x40);
+        let connection = bus(&machine);
+        let state = cx.new(|_| Sharing { bus: Some(connection.clone()), checked: true, ..Sharing::default() });
+        let window = cx.open_window_with(WindowOptions::main("sharing"), move |_, cx| {
+            cx.new(|cx| {
+                cx.observe(&state, |_, _, cx| cx.notify()).detach();
+                HotspotPage(state)
+            })
+        });
+        cx.run_until_idle();
+        click(cx, window.id(), "hotspot");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !machine.asked().iter().any(|call| call == "join Dwerg Hotspot") {
+            assert!(Instant::now() < deadline, "the switch did not start sharing");
+            nd::system::run_pending(cx);
+            cx.run_until_idle();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let saved = block_on(hotspot::last(&connection)).unwrap().unwrap();
+        assert_eq!(saved.name, "Dwerg");
+        assert!(saved.check().is_ok());
+    }
+
+    #[nd::test]
     fn hotspot_controls_start_and_stop_networkmanager(cx: &mut TestApp) {
+        cx.set_global(nd::components::services::Chrome(Rc::new(super::yes::Yes)));
         let machine = Fake::start();
         machine.wifi();
         machine.wifi_can(0x40);
@@ -602,3 +772,9 @@ mod tests {
         wait("leave Dwerg Hotspot");
     }
 }
+
+#[cfg(test)]
+mod device_tests;
+#[cfg(test)]
+#[path = "../../tests/yes/mod.rs"]
+mod yes;

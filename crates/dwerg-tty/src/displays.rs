@@ -891,19 +891,33 @@ impl<S: Pipe> Displays<S> {
     pub fn pause(&mut self) {
         (self.paused, self.has_begun) = (true, true);
         self.opening.clear();
-        for card in self.cards.values_mut() {
-            (card.foreign, card.takes_over) = (!card.gone, false);
-            card.left.clear();
+        for device in self.cards.keys().copied().collect::<Vec<_>>() {
+            self.taken(device);
         }
-        for screen in self.pipes_mut() {
-            screen.first = First::Unasked;
-            screen.own.forget_first();
+    }
+
+    /// Another session has a card, which the kernel can say before the seat does, or when the seat says nothing.
+    pub fn taken(&mut self, device: DeviceId) {
+        let Some(card) = self.cards.get_mut(&device) else { return };
+        (card.foreign, card.takes_over) = (!card.gone, false);
+        card.left.clear();
+        for (_, entry) in self.entries.range_mut((device, 0)..=(device, u32::MAX)) {
+            if let Place::Screen(screen) = &mut entry.place {
+                screen.first = First::Unasked;
+                screen.own.forget_first();
+            }
         }
     }
 
     /// The session begins before the seat has given it the displays.
     pub fn wait(&mut self) {
         self.paused = true;
+    }
+
+    /// The connectors with a monitor whose modes are not all there, and that was waited for.
+    pub fn short(&self, device: DeviceId) -> Vec<connector::Handle> {
+        let own = self.entries.range((device, 0)..=(device, u32::MAX));
+        own.filter(|(_, entry)| entry.monitor.lacks_own_size).map(|(_, entry)| entry.connector).collect()
     }
 
     /// The displays are this session's, or again.
@@ -1122,6 +1136,21 @@ impl<S: Pipe> Displays<S> {
         others.find(|(_, entry)| entry.id == Some(had)).map(|((device, _), _)| *device)
     }
 
+    /// Gives the monitors of the last session numbers that they have as soon as they are there.
+    pub fn recall(&mut self, known: &[(OutputId, Identity)]) -> Vec<(OutputId, OutputId)> {
+        let there = self.numbers.clone();
+        let mut new = Vec::new();
+        let numbers = dwerg_comp::renumbered(&there, known, |_, identity| {
+            let is_free = |id: &OutputId| there.iter().chain(&new).all(|(other, _)| other != id);
+            let id = (1..).filter_map(OutputId::new).find(is_free)?;
+            new.push((id, identity.clone()));
+            Some(id)
+        });
+        // Those that were seen in this session are at the end.
+        self.numbers.splice(..0, new);
+        numbers
+    }
+
     /// The number a monitor had before in this session, or a new one.
     fn number(&self, key: Key, identity: &Identity) -> Option<OutputId> {
         let free = self.numbers.iter().filter(|(id, _)| !self.is_of_another(key, *id));
@@ -1136,7 +1165,8 @@ impl<S: Pipe> Displays<S> {
         let Some(card) = self.cards.get_mut(&device) else { return Vec::new() };
         card.at_work = None;
         if let Err(Refusal::Taken) = result {
-            card.foreign = true;
+            // One that is gone refuses everything as well.
+            card.foreign = !card.gone;
         }
         if card.foreign {
             return Vec::new();

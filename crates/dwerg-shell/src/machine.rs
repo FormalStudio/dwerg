@@ -52,6 +52,7 @@ pub struct Machine {
     /// The wireless network that was not joined, by its name, and why.
     refused: Option<(String, Failure)>,
     asked: Asked,
+    pub(crate) auto_connect: Vec<String>,
     // At most one in flight per headset. Wheel events advance the destination
     // even when the previous change has yet to reach the Bluetooth channel.
     noise: HashMap<String, (Noise, Noise)>,
@@ -99,6 +100,7 @@ impl Machine {
             lit: None,
             refused: None,
             asked: Asked::default(),
+            auto_connect: Vec::new(),
             noise: HashMap::new(),
             send: Box::new(send),
             services: None,
@@ -111,19 +113,59 @@ impl Machine {
         cx.spawn(async move |_| services.blockers(end).await)
     }
 
+    /// Has the apps know that the session does not end after all.
+    pub(crate) fn stays(&self, cx: &App) {
+        let Some(services) = self.services.clone() else { return };
+        cx.spawn(async move |_| services.stays().await).detach();
+    }
+
     /// What is known of it.
     pub fn known(&self) -> &Known {
         &self.known
     }
 
+    pub(crate) fn connect_headset(&self, device: services::bluetooth::Device, cx: &mut Context<Self>) -> Task<Done> {
+        (self.send)(Ask::Device(device, true), cx)
+    }
+
     /// Takes in what a service says.
     pub fn hear(&mut self, told: Told, cx: &mut Context<Self>) {
+        let was_ready = self.told.bluetooth.is_on && !self.told.bluetooth.turns;
+        let ready = !was_ready && matches!(&told, Told::Bluetooth(radio) if radio.is_on && !radio.turns);
         let headphones = matches!(told, Told::Headphones(_));
         self.record(told);
+        if ready {
+            self.connect_paired(cx);
+        }
         if headphones {
             self.advance_noise(cx);
         }
         cx.notify();
+    }
+
+    fn paired_targets(&self) -> Vec<services::bluetooth::Device> {
+        let radio = &self.told.bluetooth;
+        if !radio.is_on || radio.turns || self.auto_connect.is_empty() {
+            return Vec::new();
+        }
+        radio
+            .devices
+            .iter()
+            .filter(|d| {
+                d.paired
+                    && d.trusted
+                    && !d.connected
+                    && d.state == services::bluetooth::DeviceState::Disconnected
+                    && self.auto_connect.contains(&d.address.to_string())
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn connect_paired(&mut self, cx: &mut Context<Self>) {
+        for device in self.paired_targets() {
+            self.ask(Ask::Device(device, true), cx);
+        }
     }
 
     fn record(&mut self, told: Told) {
@@ -278,6 +320,25 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_enabled_trusted_devices_connect_when_the_adapter_starts() {
+        use services::bluetooth::{Bluetooth, Device};
+        let mut machine = Machine::new(|_, _| unreachable!());
+        let target = Device { paired: true, trusted: true, ..Default::default() };
+        let mut radio = Bluetooth { is_on: true, devices: vec![target.clone()], ..Default::default() };
+        machine.record(Told::Bluetooth(radio.clone()));
+        assert!(machine.paired_targets().is_empty());
+        machine.auto_connect.push(target.address.to_string());
+        assert_eq!(machine.paired_targets(), [target]);
+        radio.devices[0].trusted = false;
+        machine.record(Told::Bluetooth(radio.clone()));
+        assert!(machine.paired_targets().is_empty());
+        radio.devices[0].trusted = true;
+        radio.devices[0].connected = true;
+        machine.record(Told::Bluetooth(radio));
+        assert!(machine.paired_targets().is_empty());
+    }
 
     #[test]
     fn a_late_failure_keeps_the_newer_keyboard_brightness() {

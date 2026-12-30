@@ -14,8 +14,12 @@ use smithay::{
         x11rb::{
             self,
             connection::Connection as _,
-            errors::{ConnectionError, ReplyError},
-            protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, InputFocus, PropMode},
+            connection::RequestConnection as _,
+            errors::{ConnectionError, ReplyOrIdError},
+            protocol::{
+                render, res,
+                xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, InputFocus, PropMode},
+            },
             wrapper::ConnectionExt as _,
         },
     },
@@ -33,13 +37,15 @@ use smithay::{
 #[cfg(feature = "test-control")]
 use crate::control::X11Fault;
 #[cfg(feature = "test-control")]
-use smithay::wayland::compositor::with_states;
+use smithay::{reexports::x11rb::errors::ReplyError, wayland::compositor::with_states};
 
 use super::{
+    asks::Asks,
     drag::is_picture,
     place::reachable,
     said::{Said, said_by},
     screen::Screen,
+    tray::has_icon,
     typing::Bound,
 };
 use crate::{
@@ -61,6 +67,8 @@ x11rb::atom_manager! {
         _GTK_WORKAREAS_D0,
         _NET_SUPPORTED,
         _NET_FRAME_EXTENTS,
+        _DWERG_TRAY,
+        _DWERG_ANSWERED,
     }
 }
 
@@ -68,6 +76,9 @@ x11rb::atom_manager! {
 pub(super) struct Manager {
     pub wm: X11Wm,
     pub atoms: Atoms,
+    pub asks: Asks,
+    /// Its clients have been let in.
+    pub is_open: bool,
     windows: BTreeMap<u32, Window>,
     /// The window that got the keyboard last.
     focused: Option<u32>,
@@ -92,21 +103,34 @@ struct Window {
     bar: Option<u32>,
     /// It has said that it answers when it is asked whether it lives.
     answers: bool,
-    /// The number of the process at the other end of its connection, and that process. Held from its first opening on, since
-    /// the number of one that has ended can be that of another later.
-    peer: Option<(u32, OwnedFd)>,
+    /// It has said that the user did not ask for it, by when it opened last.
+    silent: bool,
+    /// The number of the process at the other end of its connection.
+    number: Option<u32>,
+    /// That process. Held from its first opening on, since the number of one that has ended can be that of another later.
+    process: Option<OwnedFd>,
 }
 
-fn peer(window: &X11Surface) -> Option<(u32, OwnedFd)> {
-    let number = window.get_client_pid().ok()?;
-    Some((number, pidfd_open(Pid::from_raw(number.try_into().ok()?)?, PidfdFlags::empty()).ok()?))
+impl Window {
+    fn hold_process(&mut self) {
+        let Some(number) = self.number.filter(|_| self.id.is_some() && self.process.is_none()) else { return };
+        let number = number.try_into().ok().and_then(Pid::from_raw);
+        self.process = number.and_then(|number| pidfd_open(number, PidfdFlags::empty()).ok());
+    }
 }
 
 impl Manager {
-    pub fn new(wm: X11Wm) -> Result<Self, ReplyError> {
-        let atoms = Atoms::new(wm.connection())?.reply()?;
+    /// It waits for answers, which only the start does.
+    pub fn new(wm: X11Wm) -> Result<Self, ReplyOrIdError> {
+        let connection = wm.connection();
+        // x11rb waits for this at the first request to each, and here it comes with the answer below.
+        connection.prefetch_extension_information(res::X11_EXTENSION_NAME)?;
+        connection.prefetch_extension_information(render::X11_EXTENSION_NAME)?;
+        let atoms = Atoms::new(connection)?.reply()?;
+        let root = connection.setup().roots.first().map_or(x11rb::NONE, |screen| screen.root);
+        let asks = Asks::new(connection, root, atoms._DWERG_ANSWERED)?;
         let (windows, screen, bound) = Default::default();
-        let manager = Self { wm, atoms, windows, focused: None, screen, bound };
+        let manager = Self { wm, atoms, asks, is_open: false, windows, focused: None, screen, bound };
         manager.support()?;
         Ok(manager)
     }
@@ -115,31 +139,27 @@ impl Manager {
         self.wm.connection().setup().roots.first().map_or(x11rb::NONE, |screen| screen.root)
     }
 
-    /// The process of a window's app, which is that at the other end of its connection if the window says so. For an app on
-    /// another machine that is `ssh`, with which the session there would end, and the numbers can be the same by chance.
+    /// The process of a window's app, which is that at the other end of its connection if the window says so.
     fn process(&mut self, window: u32) -> Option<OwnedFd> {
         let known = self.windows.get_mut(&window)?;
-        known.peer.as_ref().filter(|(number, _)| known.surface.pid() == Some(*number))?;
-        let name = AtomEnum::WM_CLIENT_MACHINE;
-        let machine =
-            self.wm.connection().get_property(false, window, name, AtomEnum::ANY, 0, 64).ok()?.reply().ok()?;
-        let is_here = machine.value == uname().nodename().to_bytes();
-        known.peer.take_if(|_| is_here).map(|(_, process)| process)
+        known.number.filter(|number| known.surface.pid() == Some(*number))?;
+        known.process.take()
     }
 
-    /// Whether an app says that the user did not ask for this window.
-    fn is_silent(&self, window: u32) -> Result<bool, ReplyError> {
-        let property = self.atoms._NET_WM_USER_TIME;
-        let time = self.wm.connection().get_property(false, window, property, AtomEnum::CARDINAL, 0, 1)?.reply()?;
-        Ok(time.value32().and_then(|mut time| time.next()) == Some(0))
+    /// The X11 client that a window is of. Each has a range of numbers to itself.
+    fn client(&self, window: u32) -> u32 {
+        window & !self.wm.connection().setup().resource_id_mask
     }
 
-    /// Whether a window is of the X11 client whose window fills a display in the output for games. Each client has a range of
-    /// numbers to itself.
+    /// Whether a window is of the X11 client whose window fills a display in the output for games.
     fn plays(&self, window: &X11Surface, on: Option<OutputId>) -> bool {
-        let of = |window: u32| window & !self.wm.connection().setup().resource_id_mask;
-        let client = of(window.window_id());
-        self.windows.iter().any(|(number, known)| known.plays_on == on && of(*number) == client)
+        let client = self.client(window.window_id());
+        self.windows.iter().any(|(number, known)| known.plays_on == on && self.client(*number) == client)
+    }
+
+    /// Whether the client of a window has the keyboard, in whichever of its windows.
+    pub fn has_keyboard(&self, window: u32) -> bool {
+        self.focused.is_some_and(|focused| self.client(focused) == self.client(window))
     }
 
     pub fn window(&self, number: u32) -> Option<&X11Surface> {
@@ -279,8 +299,7 @@ impl State {
     fn say_x11_window(&mut self, window: &X11Surface) -> (Said, f64) {
         let whole = window.last_configure();
         let rect = without_shadow(window, whole);
-        let asked = self.x11_window(window).is_some_and(|known| known.asked);
-        let silent = self.x11.manager().is_some_and(|manager| manager.is_silent(window.window_id()).unwrap_or(false));
+        let (asked, silent) = self.x11_window(window).map_or((false, false), |known| (known.asked, known.silent));
         let used = said_by(window, Point::default(), false, false).standing.takes_focus();
         let (own, scale) = self.place_of_x11(window, rect, used);
         let mut said = said_by(window, Point::new(own.x, own.y), asked, silent);
@@ -389,7 +408,7 @@ impl State {
     pub(crate) fn x11_process_number(&mut self, window: WindowId) -> Option<u32> {
         let window = self.xdg.x11_window(window)?;
         let known = self.x11.manager()?.windows.get(&window)?;
-        known.peer.as_ref().map(|(number, _)| *number)
+        known.number
     }
 
     /// Asks a window whether its app lives, if that is one that answers.
@@ -409,17 +428,55 @@ impl State {
         self.x11.manager().and_then(|manager| manager.windows.get(&number)).is_some_and(|known| known.answers)
     }
 
-    /// Ends the connection of a window's app, and all of its windows with that. Gives the app's process, if that is known.
-    pub(crate) fn end_x11_client(&mut self, window: u32) -> Option<OwnedFd> {
-        let (process, ended) = self.in_x11(|state| {
-            let manager = state.x11.manager()?;
-            let process = manager.process(window);
-            // Without the answer the window's number could be that of another app by the time Xwayland gets to it.
-            let sent = manager.wm.connection().kill_client(window).map_err(ReplyError::from);
-            Some((process, sent.and_then(|sent| sent.check())))
-        })??;
-        note(Some(ended));
-        process
+    /// Ends the connection of a window's app, and all of its windows with that. Then the app's process can go, if that is known.
+    pub(crate) fn end_x11_client(&mut self, window: u32, then: impl FnOnce(Option<OwnedFd>) + 'static) {
+        let process = self.x11.manager().and_then(|manager| manager.process(window));
+        let name = AtomEnum::WM_CLIENT_MACHINE;
+        self.ask_x11(
+            move |connection, _| connection.get_property(false, window, name, AtomEnum::ANY, 0, 64),
+            move |state, machine| {
+                // For an app on another machine it is `ssh`, with which the session there would end, and the numbers can be
+                // the same by chance.
+                let process = process.filter(|_| machine.is_some_and(|it| it.value == uname().nodename().to_bytes()));
+                let ended = state.in_x11(|state| {
+                    let manager = state.x11.manager();
+                    manager.map_or(Ok(()), |manager| manager.wm.connection().kill_client(window).map(drop))
+                });
+                note(ended);
+                // Before that the window's number could be that of another app by the time Xwayland gets to it.
+                state.after_x11(move |_| then(process));
+            },
+        );
+    }
+
+    /// Asks for the process at the other end of a window's connection.
+    fn ask_for_x11_process(&mut self, window: u32) {
+        let of = res::ClientIdSpec { client: window, mask: res::ClientIdMask::LOCAL_CLIENT_PID };
+        self.ask_x11(
+            move |connection, _| res::query_client_ids(connection, &[of]),
+            move |state, answer: Option<res::QueryClientIdsReply>| {
+                let number = answer.and_then(|answer| answer.ids.first()?.value.first().copied());
+                if let Some(known) = state.x11.manager().and_then(|manager| manager.windows.get_mut(&window)) {
+                    known.number = number;
+                    known.hold_process();
+                }
+            },
+        );
+    }
+
+    /// Asks whether an app says that the user did not ask for this window. Xwayland answers before it tells that the window
+    /// has its surface, if it is asked before the window is mapped.
+    fn ask_for_silence(&mut self, window: u32) {
+        let Some(name) = self.x11.manager().map(|manager| manager.atoms._NET_WM_USER_TIME) else { return };
+        self.ask_x11(
+            move |connection, _| connection.get_property(false, window, name, AtomEnum::CARDINAL, 0, 1),
+            move |state, time| {
+                let time = time.and_then(|time| time.value32()?.next());
+                if let Some(known) = state.x11.manager().and_then(|manager| manager.windows.get_mut(&window)) {
+                    known.silent = time == Some(0);
+                }
+            },
+        );
     }
 
     /// The free parts of all outputs.
@@ -489,7 +546,7 @@ fn shadow(window: &X11Surface) -> [i32; 4] {
 }
 
 /// The place of a window without its shadow.
-fn without_shadow(window: &X11Surface, mut rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+pub(super) fn without_shadow(window: &X11Surface, mut rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
     let [left, top, right, below] = shadow(window);
     rect.loc += (left, top).into();
     rect.size.w = (rect.size.w - left - right).max(1);
@@ -507,15 +564,23 @@ impl XWaylandShellHandler for State {
 
     fn surface_associated(&mut self, _: XwmId, surface: WlSurface, window: X11Surface) {
         self.unmap_x11_window(&window);
+        if has_icon(&window) {
+            return;
+        }
         if is_picture(&window) && self.wants_x11_picture() {
             return self.hang_x11_picture(&window, surface);
         }
-        let (said, scale) = self.say_x11_window(&window);
+        let hangs = self.hang_x11_menu(&window);
+        let (mut said, scale) = self.say_x11_window(&window);
+        said.place = hangs.or(said.place);
         let of = OfX11 { scale, limits: Manager::limits(&window) };
         let id = self.xdg.add_x11_window(surface.clone(), window.window_id(), said, of);
         if let Some(known) = self.x11_window(&window) {
             known.id = id;
-            known.peer = known.peer.take().or_else(|| peer(&window));
+            known.hold_process();
+        }
+        if hangs.is_some() {
+            self.x11_menu_hangs(id);
         }
         // It can have a picture already.
         self.commit_window(&surface);
@@ -539,7 +604,7 @@ impl XwmHandler for State {
     }
 
     fn new_window(&mut self, _: XwmId, window: X11Surface) {
-        if let Some(manager) = self.x11.manager() {
+        if let Some(manager) = self.x11.manager().filter(|manager| !manager.asks.is_its(window.window_id())) {
             let known = Window {
                 surface: window.clone(),
                 id: None,
@@ -550,9 +615,12 @@ impl XwmHandler for State {
                 covers: false,
                 bar: None,
                 answers: false,
-                peer: None,
+                silent: false,
+                number: None,
+                process: None,
             };
             manager.windows.insert(window.window_id(), known);
+            self.ask_for_x11_process(window.window_id());
         }
     }
 
@@ -586,7 +654,11 @@ impl XwmHandler for State {
     }
 
     fn map_window_request(&mut self, _: XwmId, window: X11Surface) {
-        note(Some(window.set_mapped(true)));
+        // X11 itself shows the icons again when the tray that had them is gone.
+        if !has_icon(&window) {
+            self.ask_for_silence(window.window_id());
+            note(Some(window.set_mapped(true)));
+        }
     }
 
     /// It is there with its surface.
@@ -686,6 +758,9 @@ impl XwmHandler for State {
     }
 
     fn property_notify(&mut self, _: XwmId, window: X11Surface, property: WmWindowProperty) {
+        if self.x11.manager().is_some_and(|manager| manager.asks.is_its(window.window_id())) {
+            return self.x11_answers();
+        }
         let Some(id) = self.x11_window(&window).and_then(|known| known.id) else { return };
         match property {
             WmWindowProperty::Title | WmWindowProperty::Class => {
@@ -805,15 +880,18 @@ impl XwmHandler for State {
     fn active_window_request(&mut self, _: XwmId, window: X11Surface, _: u32, _: Option<X11Surface>) {
         let Some(id) = self.laid_x11_window(&window) else { return };
         let used = self.desktop.layout().focus();
-        if used.is_none_or(|used| self.xdg.x11_window(used).is_some()) {
+        // A click on its icon in the bar says that the user wants it.
+        if self.x11.tray.is_used() || used.is_none_or(|used| self.xdg.x11_window(used).is_some()) {
             self.apply_for_an_app(Command::ActivateWindow(id));
         } else {
             self.ask_for_attention(id);
         }
     }
 
-    fn randr_primary_output_change(&mut self, _: XwmId, _: Option<String>) {
-        self.x11_screen_changed();
+    fn randr_primary_output_change(&mut self, _: XwmId, primary: Option<String>) {
+        if self.x11.manager().is_some_and(|manager| !manager.screen.has_primary(primary.as_deref())) {
+            self.x11_screen_changed();
+        }
     }
 
     fn disconnected(&mut self, _: XwmId) {
@@ -870,7 +948,8 @@ impl State {
         let surface = id.and_then(|id| self.xdg.surface(id)).cloned();
         self.in_x11(|state| {
             if how == X11Fault::Hang {
-                state.x11.manager().map(|manager| manager.is_silent(manager.root()));
+                let answer = state.x11.manager().map(|manager| manager.wm.connection().get_input_focus()?.reply());
+                note(answer.map(|answer: Result<_, ReplyError>| answer.map(drop)));
             } else if let Some(surface) = surface {
                 #[expect(clippy::panic, reason = "it is planted")]
                 with_states(&surface, |_| panic!("planted by a test"));

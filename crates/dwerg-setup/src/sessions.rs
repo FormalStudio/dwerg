@@ -33,8 +33,10 @@ const OURS: &str = "dwerg-login";
 const MOST: u32 = 4;
 /// How long a session may take to lock.
 const LOCKS: Duration = Duration::from_secs(5);
-/// How long a login screen may take to be seen. With [`LOCKS`] it is less than a caller on the bus waits for an answer.
+/// How long a login screen may take to be seen.
 const COMES: Duration = Duration::from_secs(12);
+/// The bus caller waits 25 seconds, including time spent behind another switch.
+const SWITCH: Duration = Duration::from_secs(23);
 
 /// A desktop that somebody has open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +110,19 @@ impl Sessions {
     /// Locks this session, and then brings a login screen beside it. Everything in it goes on. Nothing changes on the
     /// displays unless the session has said that it is locked. It returns once the login screen is seen.
     pub async fn switch_user(&self, own: &str) -> Result<(), Error> {
+        self.switch_within(own, SWITCH).await
+    }
+
+    async fn switch_within(&self, own: &str, limit: Duration) -> Result<(), Error> {
+        let deadline = Timer::after(limit);
+        or(self.switch(own), async {
+            deadline.await;
+            Err(Error::NotSeen)
+        })
+        .await
+    }
+
+    async fn switch(&self, own: &str) -> Result<(), Error> {
         // The shell and lock run in separate processes. Keep the inode in place so waiters always lock the same file.
         let dir = match std::env::var_os("XDG_RUNTIME_DIR") {
             Some(dir) => PathBuf::from(dir),
@@ -120,13 +135,11 @@ impl Sessions {
         };
         let name = format!("dwerg-switch-{}-{SEAT}.lock", self.0.server_guid().as_str());
         let guard = File::options().write(true).create(true).truncate(false).mode(0o600).open(dir.join(name))?;
-        let until = std::time::Instant::now() + LOCKS + COMES;
         let mut waited = false;
         loop {
             match guard.try_lock() {
                 Ok(()) => break,
                 Err(TryLockError::Error(error)) => return Err(error.into()),
-                Err(TryLockError::WouldBlock) if std::time::Instant::now() >= until => return Err(Error::NotSeen),
                 Err(TryLockError::WouldBlock) => {
                     waited = true;
                     Timer::after(Duration::from_millis(25)).await;
@@ -438,6 +451,26 @@ mod tests {
             assert_eq!(logind.take(), ["lock 2", "activate 3"]);
             systemd.0.lock().unwrap().clone()
         })
+    }
+
+    #[test]
+    fn the_switch_deadline_includes_waiting_for_another_caller() {
+        let bus = Bus::start();
+        block_on(async {
+            let logind = Logind::default();
+            let machine = logind.on(bus.address()).await;
+            logind.opens(&machine, One::greeter("3")).await;
+            logind.opens(&machine, One::desktop("2", 1000, "own")).await;
+            logind.keeps_silent(1);
+            let sessions = Sessions::new(&bus.connect().await);
+            let first = sessions.switch_user("2");
+            let second = sessions.switch_within("2", Duration::from_millis(150));
+            let (one, other) = zip(first, second).await;
+            one.unwrap();
+            assert!(matches!(other, Err(crate::Error::NotSeen)));
+            assert_eq!(logind.take(), ["lock 2", "activate 3"]);
+            assert!(super::SWITCH < Duration::from_secs(25));
+        });
     }
 
     #[test]
