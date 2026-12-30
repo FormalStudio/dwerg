@@ -41,8 +41,12 @@ impl Dwerg {
     }
 
     fn start() -> Self {
+        Self::start_with(|command| command)
+    }
+
+    fn start_with(more: impl FnOnce(&mut Command) -> &mut Command) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let child = Self::command(&dir).spawn().unwrap();
+        let child = more(&mut Self::command(&dir)).spawn().unwrap();
         Self::wait(dir, child)
     }
 
@@ -92,12 +96,26 @@ fn it_takes_no_more_memory_than_the_one_that_is_tested() {
     let first = Dwerg::start();
     probe::settle(PATIENCE);
     drop(first);
-    let dwerg = Dwerg::start();
+    budget!("core", "shipped-compositor-memory", memory_with_a_window(&Dwerg::start()));
+}
+
+/// The cache is full after about three starts, and until then shaders are compiled that a machine with a full one has.
+#[test]
+fn it_gives_back_what_compiling_its_shaders_took() {
+    let cache = tempfile::tempdir().unwrap();
+    let start = || Dwerg::start_with(|command| command.env("MESA_SHADER_CACHE_DIR", cache.path()));
+    let first = start();
+    probe::settle(PATIENCE);
+    drop(first);
+    budget!("core", "compositor-memory-after-compiling", memory_with_a_window(&start()));
+}
+
+fn memory_with_a_window(dwerg: &Dwerg) -> f64 {
     let mut app = ScriptedClient::connect(&dwerg.socket());
     app.window("org.example.App", (640, 32), 0xff00_0000);
     std::thread::sleep(Duration::from_secs(1));
     probe::settle(PATIENCE);
-    budget!("core", "shipped-compositor-memory", probe::memory(dwerg.child.id()));
+    probe::memory(dwerg.child.id())
 }
 
 /// What the displays have when a program first hears of them.

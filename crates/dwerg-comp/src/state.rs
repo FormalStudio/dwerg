@@ -190,6 +190,7 @@ pub struct State {
     pub(crate) ready: Ready,
     pub(crate) restore: Restore,
     pub(crate) a11y: crate::a11y::A11y,
+    pub(crate) memory: crate::memory::Memory,
 }
 
 impl State {
@@ -425,6 +426,7 @@ impl Compositor {
             access,
             ready: Ready::of_this_unit(),
             a11y: crate::a11y::A11y::default(),
+            memory: crate::memory::Memory::default(),
             backend,
             signal: event_loop.get_signal(),
             handle,
@@ -459,6 +461,7 @@ impl Compositor {
         state.come(options.curtain)?;
         state.start_shell(&options.shell, &name)?;
         state.be_ready_soon();
+        state.give_memory_back_soon();
         Ok(Self { event_loop, state, socket: name, _settings: watch })
     }
 

@@ -632,6 +632,7 @@ impl State {
                 self.shell.surfaces[i].backdrop = self.scene.insert(node, behind);
             }
             self.show_tree(&root, node);
+            self.give_memory_back_soon();
             self.remove_ghosts(i);
             if role == Role::Panel {
                 self.raise(Role::BarItem, on);

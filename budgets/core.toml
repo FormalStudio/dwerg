@@ -22,6 +22,11 @@ limit = 45
 unit = "MB, anonymous, of `dwerg` itself, with one window"
 slack = 5
 
+[compositor-memory-after-compiling]
+limit = 42
+unit = "MB, the same, when Mesa's shader cache does not have every shader yet"
+slack = 5
+
 [damage-of-a-cursor-in-memory]
 limit = 200
 unit = "pixels drawn for 10x20 that change in a window of 1600x1000, from ordinary memory"

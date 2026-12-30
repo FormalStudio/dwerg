@@ -257,6 +257,11 @@ impl State {
         moving.map(|progress| progress.shown_at).min().unwrap_or_default().max(self.now())
     }
 
+    /// Whether the last frame of a display said that its next one looks different.
+    pub(crate) fn is_moving(&self) -> bool {
+        self.frames.outputs.values().any(|progress| progress.moving)
+    }
+
     /// Has an output drawn again. Call it after every change of the scene; several before the same frame are one.
     pub fn redraw(&mut self, output: OutputId) {
         self.look_soon(output);

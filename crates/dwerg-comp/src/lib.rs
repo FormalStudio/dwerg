@@ -59,6 +59,7 @@ pub mod input;
 pub mod latch;
 pub mod layers;
 pub mod lock;
+mod memory;
 pub mod output;
 mod paste;
 mod preview;

@@ -651,6 +651,7 @@ impl State {
             self.apply(Command::ActivateWindow(id));
         }
         self.window_opens(id);
+        self.give_memory_back_soon();
         self.tow_opened(id);
         match opens {
             Opens::Later(by) if allowed && before.is_none() => self.waits_for_front(id, by),
