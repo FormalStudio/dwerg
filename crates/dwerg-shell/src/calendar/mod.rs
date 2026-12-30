@@ -6,6 +6,7 @@
 mod list;
 mod month;
 mod motion;
+mod world;
 
 use std::collections::{HashMap, HashSet};
 
@@ -119,6 +120,8 @@ pub(crate) struct Calendar {
     surface: Option<Surface>,
     locale: Locale,
     week_numbers: bool,
+    first_day: Option<dwerg_services::calendar::Weekday>,
+    world: world::Clocks,
     /// GPUI draws a view again for whatever it has read, and the clock can go every second.
     now: Moment,
     today: NaiveDate,
@@ -152,9 +155,10 @@ pub(crate) fn open(
     notices: Entity<Notifications>,
     clock: Entity<Clock>,
     desktop: Entity<Desktop>,
-    week_numbers: bool,
+    wanted: &dwerg_settings::Clock,
     cx: &mut App,
 ) -> anyhow::Result<Entity<Calendar>> {
+    let week_numbers = wanted.week_numbers;
     let calendar = cx.new(|cx| {
         cx.observe(&notices, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&notices, |calendar: &mut Calendar, _, Moved, cx| calendar.hang(cx)).detach();
@@ -168,6 +172,8 @@ pub(crate) fn open(
             surface: None,
             locale: locale(|name| std::env::var(name).ok()),
             week_numbers,
+            first_day: world::first(wanted.first_day),
+            world: world::Clocks::new(wanted, now),
             now,
             today,
             month: Month::of(today),
@@ -189,7 +195,8 @@ pub(crate) fn open(
         }
     });
     let style = &Look::of(cx).desktop;
-    let first = size(style.em(LINE) + month::wide(week_numbers, style), style.em(month::HIGH));
+    let height = month::HIGH + calendar.read(cx).world.height();
+    let first = size(style.em(LINE) + month::wide(week_numbers, style), style.em(height));
     let options = SurfaceOptions { role: Role::Popup, name: LIST.into(), display: None, size: first };
     let (view, heard) = (calendar.clone(), calendar.downgrade());
     let listener = move |event, cx: &mut App| {
@@ -244,15 +251,19 @@ impl Calendar {
         self.notices.update(cx, |notices, _| notices.seats.hang(surface));
     }
 
-    /// Has the numbers of the weeks or not.
-    pub fn set_week_numbers(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.week_numbers = on;
+    pub fn configure(&mut self, wanted: &dwerg_settings::Clock, cx: &mut Context<Self>) {
+        self.week_numbers = wanted.week_numbers;
+        self.first_day = world::first(wanted.first_day);
+        self.world = world::Clocks::new(wanted, self.now);
         cx.notify();
     }
 
     /// Shows the time that it is, when that makes a difference.
     fn read_clock(&mut self, cx: &mut Context<Self>) {
         let now = self.clock.read(cx).now();
+        if self.world.update(now) {
+            cx.notify();
+        }
         self.now = now;
         let today = now.date_naive();
         if self.today != today {
@@ -346,7 +357,9 @@ impl Calendar {
     fn style(&self, window: &Window, cx: &App) -> Style {
         let style = Look::of(cx).desktop.on(window);
         let wide = self.wide(&style);
-        style.fitted(wide, self.most.width)
+        let style = style.fitted(wide, self.most.width);
+        let minimum = style.em(month::HIGH + self.world.height().min(88.));
+        style.fitted(minimum, self.most.height)
     }
 
     fn is_open_app(&self, name: &SharedString, count: usize) -> bool {
@@ -497,7 +510,8 @@ impl Render for Calendar {
         self.hands.keep(|(number, ..)| motion.has(&Thing::Card(*number)));
 
         let [around, under] = [AROUND, UNDER].map(|length| style.em(length));
-        let wanted = style.em(month::HIGH).max(around + list_high + under).min(self.most.height.max(px(1.)));
+        let month_height = style.em(month::HIGH + self.world.height());
+        let wanted = month_height.max(around + list_high + under).min(self.most.height.max(px(1.)));
         let is_empty = piles.is_empty() && !self.motion.is_leaving();
         let high = self.whole.sample(Whole::Popup, wanted, time);
         let list_now = self.whole.sample(Whole::List, list_high, time);
@@ -626,6 +640,7 @@ impl Render for Calendar {
             .child(at(line, whole, &style).bg(style.calendar().line))
             .child(column)
             .children(self.month(style.em(LINE), whole, &style, window, cx))
+            .children(self.world.draw(whole, month_wide, high, &style, cx))
             .child(cut.absolute().size_0())
     }
 }

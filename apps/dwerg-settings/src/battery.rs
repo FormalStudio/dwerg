@@ -1,14 +1,213 @@
 //! Charge, battery wear and measured power over time.
+use dwerg_services::{
+    machine::Ask,
+    power_care::{ChargeLimit, Hibernation, PowerCare, Profile},
+};
+use dwerg_settings::Origin;
 use nd::{native::Role, prelude::*};
 use nd_ui::canvas;
+use toml::Value;
 
 use crate::{
-    View,
+    Model, View,
     battery_data::{Battery, Sample, State, local},
-    prefs,
+    control::Now,
+    prefs, row,
 };
 
 const DAY: i64 = 86_400;
+
+pub const LIMIT: &str = "power.charge-limit";
+const DELAY: &str = "power.hibernate-after";
+
+#[derive(Default)]
+pub(crate) struct Care {
+    service: Option<PowerCare>,
+    limit: Option<ChargeLimit>,
+    pub sleep: Hibernation,
+    pending: Vec<&'static str>,
+    last: Option<u32>,
+}
+
+impl Care {
+    pub fn supports(&self, key: &str) -> bool {
+        match key {
+            LIMIT => matches!(self.limit, Some(ChargeLimit::Any { .. } | ChargeLimit::Fixed { .. })),
+            DELAY => self.sleep.after_suspend,
+            _ => true,
+        }
+    }
+
+    pub fn pending(&self, key: &str) -> bool {
+        self.pending.contains(&key)
+    }
+}
+
+impl Model {
+    pub(crate) fn read_power(&mut self, cx: &mut Context<Self>) {
+        let model = cx.weak_entity();
+        nd::system::spawn(
+            async {
+                let service = PowerCare::of_machine().await.ok()?;
+                Some((service.charge_limit().await, service.hibernation().await, service))
+            },
+            move |answer, cx| {
+                if let Some((limit, sleep, service)) = answer {
+                    let _ = model.update(cx, |model, cx| model.offer_power(Some(service), limit, sleep, cx));
+                }
+            },
+        );
+    }
+
+    /// What this machine can do, and who changes it when the session does not do that alone.
+    pub fn offer_power(
+        &mut self,
+        service: Option<PowerCare>,
+        limit: ChargeLimit,
+        sleep: Hibernation,
+        cx: &mut Context<Self>,
+    ) {
+        self.care.service = service;
+        self.care.limit = Some(limit);
+        self.care.sleep = sleep;
+        cx.notify();
+    }
+
+    // The session keeps these settings across boots. Ask first so a refused polkit prompt leaves the file alone.
+    pub(crate) fn apply_power(&mut self, key: &str, value: Option<&Value>, cx: &mut Context<Self>) -> bool {
+        let key = match key {
+            LIMIT => LIMIT,
+            DELAY => DELAY,
+            _ => return false,
+        };
+        let Some(service) = self.care.service.clone().filter(|_| self.care.supports(key)) else { return false };
+        if self.care.pending(key) {
+            return true;
+        }
+        let Some(record) = dwerg_settings::records().iter().find(|r| r.key == key) else { return false };
+        let target = value.or_else(|| self.beneath(record, key).1).and_then(Value::as_integer);
+        let Some(target) = target.and_then(|number| u32::try_from(number).ok()) else { return false };
+        let value = value.cloned();
+        let model = cx.weak_entity();
+        self.care.pending.push(key);
+        cx.notify();
+        nd::system::spawn(
+            async move {
+                if key == LIMIT {
+                    service.set_charge_limit(target).await
+                } else {
+                    service.set_hibernate_after(target).await
+                }
+            },
+            move |answer, cx| {
+                let _ = model.update(cx, |model, cx| {
+                    model.care.pending.retain(|pending| *pending != key);
+                    if let Err(error) = answer {
+                        model.power_refused(key, error.to_string(), value, cx);
+                        return;
+                    }
+                    if key == LIMIT {
+                        match &mut model.care.limit {
+                            Some(ChargeLimit::Any { now }) => {
+                                if *now < 100 {
+                                    model.care.last = Some(*now);
+                                }
+                                *now = target;
+                            }
+                            Some(ChargeLimit::Fixed { on, .. }) => *on = target < 100,
+                            _ => {}
+                        }
+                    }
+                    model.write_value(key, value, cx);
+                });
+            },
+        );
+        true
+    }
+}
+
+pub fn limit(mut row: prefs::Row, now: &Now<'_>, model: &Entity<Model>, cx: &App) -> AnyElement {
+    let state = model.read(cx);
+    let configured = (*state.origin(LIMIT) != Origin::Default)
+        .then(|| now.value.and_then(Value::as_integer).map(|v| v as u32))
+        .flatten();
+    let (at, on, fixed) = match state.care.limit {
+        Some(ChargeLimit::Fixed { at, on }) => (at, configured.map_or(on, |n| n < 100), true),
+        Some(ChargeLimit::Any { now }) => {
+            let level = configured.unwrap_or(now);
+            let at = if level < 100 { level } else { state.care.last.unwrap_or(80) };
+            (at.clamp(50, 99), level < 100, false)
+        }
+        _ => return div().into_any_element(),
+    };
+    let set = row::set(LIMIT, model);
+    let toggle = set.clone();
+    let button =
+        switch(LIMIT).label("Charge Limit").checked(on).disabled(now.disabled).tab_stop(!now.disabled).on_toggle(
+            move |change: &Toggled, _, cx| toggle(Ok(Some(if change.checked { at } else { 100 }.into())), cx),
+        );
+    if !now.disabled {
+        row = row.on_press(move |_, cx| set(Ok(Some(if on { 100 } else { at }.into())), cx));
+    }
+    if fixed {
+        row = row.note(Some(format!("{at}%")));
+    }
+    let first = row.control(row::with_retry(button, LIMIT, model, cx)).build(cx);
+    if fixed || !on {
+        return first;
+    }
+    let set = row::set(LIMIT, model);
+    let level = stepper("charge-level", at.into())
+        .range(50.0..=99.0)
+        .step(1.)
+        .with_field(0)
+        .label("Stop charging at (%)")
+        .disabled(now.disabled)
+        .on_change(move |change: &StepperChanged, _, cx| set(Ok(Some((change.value.round() as i64).into())), cx));
+    let level = h_flex().items_center().gap_2().child(level).child(text("%").text_color(cx.theme().text.secondary));
+    let second = prefs::row("charge-level-row".into(), "Stop Charging At").control(level).build(cx);
+    let divider = div().h(px(1.)).mx(px(16.)).flex_none().bg(cx.theme().separator.opacity(0.50));
+    v_flex().w_full().child(first).child(divider).child(second).into_any_element()
+}
+
+pub fn modes(model: &Entity<Model>, cx: &App) -> Option<prefs::Group> {
+    let machine = model.read(cx).machine();
+    let profiles = machine.known().profiles.as_ref()?;
+    let rows = [
+        (Profile::Performance, "Performance", "Uses more power for demanding tasks."),
+        (Profile::Balanced, "Balanced", "Balances performance and power use."),
+        (Profile::PowerSaver, "Power Saver", "Reduces performance to save power."),
+    ]
+    .into_iter()
+    .filter(|(profile, ..)| profiles.available.contains(profile))
+    .map(|(profile, title, detail)| {
+        let id = profile.to_wire();
+        let icon = match profile {
+            Profile::Performance => "power-profile-performance-symbolic",
+            Profile::Balanced => "power-profile-balanced-symbolic",
+            Profile::PowerSaver => "power-profile-power-saver-symbolic",
+        };
+        let selected = profiles.active == profile;
+        let refused = machine.refused(|ask| ask == &Ask::Profile(profile)).is_some();
+        let help = if refused { "Couldn’t switch power mode." } else { detail };
+        let ask = model.clone();
+        let choose = move |cx: &mut App| ask.update(cx, |model, cx| model.ask(Ask::Profile(profile), cx));
+        let click = choose.clone();
+        let button = if refused {
+            button(format!("mode-{id}"), "Try Again")
+        } else {
+            icon_button(format!("mode-{id}"), if selected { Icon::Check } else { Icon::Circle }).checked(selected)
+        };
+        let button = button.tooltip(title).on_click(move |_: &ClickEvent, _, cx| click(cx));
+        prefs::row(format!("mode-{id}-row"), title)
+            .icon(Icon::symbolic(icon, Icon::Settings))
+            .help([help.to_owned()])
+            .control(button)
+            .on_press(move |_, cx| choose(cx))
+            .build(cx)
+    });
+    Some(prefs::group(Some("Power Mode".into())).rows(rows))
+}
 
 fn estimate(seconds: u64) -> String {
     let minutes = seconds.div_ceil(60);

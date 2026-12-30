@@ -99,6 +99,25 @@ impl Startups {
         Ok(id)
     }
 
+    /// Turns a startup entry on or off. A system entry gets a private copy on the first change.
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> io::Result<()> {
+        if id.contains('/') {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let own = self.file(id);
+        let (file, before) = match fs::symlink_metadata(&own) {
+            Ok(_) => (fs::canonicalize(&own)?, text(&own)?),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let mut files = self.system.iter().map(|dir| dir.join(format!("{id}.desktop")));
+                let source = files.find(|path| path.exists()).ok_or(ErrorKind::NotFound)?;
+                (own, text(&source)?)
+            }
+            Err(error) => return Err(error),
+        };
+        startup(id.into(), &before).ok_or(ErrorKind::NotFound)?;
+        put(&file, &with_key(&before, ON, if enabled { "true" } else { "false" }))
+    }
+
     /// Has one of the user's start so many seconds after the desktop.
     pub fn delay(&self, id: &str, seconds: u32) -> io::Result<()> {
         // In a folder of dotfiles there may be a link to it.
@@ -247,6 +266,26 @@ mod tests {
         assert_eq!(said, [("Mail", "mail %U", 7), ("sync", "/opt/x/sync --at 50%%", 0), ("sync", "sync -v", 0)]);
         startups.remove("sync").unwrap();
         assert_eq!(ids(startups.own().unwrap()), ["org.example.Mail", "sync-2"]);
+    }
+
+    #[test]
+    fn switching_a_system_entry_keeps_the_command_and_the_original() -> io::Result<()> {
+        let (dir, startups) = folders();
+        let system = dir.path().join("system/autostart/mail.desktop");
+        let source = "[Desktop Entry]\nName=Mail\nExec=mail --hidden\n[Desktop Action new]\nExec=mail --compose\n";
+        put(&system, source)?;
+        for enabled in [false, true] {
+            startups.set_enabled("mail", enabled)?;
+            let entry = &startups.all()[0];
+            assert_eq!(entry.on, enabled);
+            assert_eq!(entry.command, "mail --hidden");
+            assert_eq!(fs::read_to_string(&system)?, source);
+            assert!(text(&startups.file("mail"))?.contains("Exec=mail --compose"));
+        }
+        startups.remove("mail")?;
+        assert!(startups.set_enabled("mail", true).is_err());
+        assert!(startups.set_enabled("../mail", true).is_err());
+        Ok(())
     }
 
     #[test]

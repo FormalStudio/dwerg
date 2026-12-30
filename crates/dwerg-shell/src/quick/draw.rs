@@ -27,7 +27,6 @@ use super::{
 };
 use crate::{
     calendar::at,
-    face,
     held::{follow, held},
     icon::AppIcon,
     words,
@@ -520,10 +519,10 @@ impl Draw<'_, '_> {
         let round = round.flex().items_center().justify_center();
         let user = self.quick.user.as_ref().filter(|_| menu == Menu::Power);
         let round = match user {
-            Some((picture, _)) => round.child(face::draw(Some(picture.clone()), self.em(circle), ink)),
+            Some(profile) => round.child(profile.draw(self.em(circle), ink)),
             None => round.child(self.changing(icon, side, ink)),
         };
-        let name = user.map_or_else(|| menu.title().into(), |(_, name)| name.clone());
+        let name = user.map_or_else(|| menu.title().into(), |profile| profile.name.clone());
         let place = Bounds {
             origin: point(around + self.em(TITLE), around),
             size: size(wide - around * 2. - self.em(TITLE), self.em(circle)),

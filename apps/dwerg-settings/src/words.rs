@@ -16,6 +16,7 @@ pub fn short(record: &Record, model: &Model) -> &'static str {
         "power.screensaver" => "Start After",
         "power.suspend-battery" => "On Battery",
         "power.suspend-plugged" => "When Plugged In",
+        "updates.check" => "Automatic Checks",
         "switcher.alt-tab" => "Alt+Tab",
         "switcher.super-tab" => "Super+Tab",
         _ => found(record, model),
@@ -43,6 +44,7 @@ pub fn under(record: &Record, trouble: Option<String>, model: &Model) -> Vec<Str
     let is = |value: Option<&str>| model.now(&record.key).and_then(Value::as_str) == value;
     let has_modifier = || model.now("windows.modifier").and_then(Value::as_str) != Some("none");
     let note = match &*record.key {
+        "headphones.auto-connect" if !has_effect(&record.key, model) => "Bluetooth can’t detect nearby charging cases.",
         "appearance.matugen-style" if is(Some("off")) => "Tint windows using the accent color or wallpaper.",
         "appearance.matugen-style" if model.now("appearance.accent").and_then(Value::as_str) == Some("wallpaper") => {
             "Window colors follow the current wallpaper."
@@ -80,6 +82,10 @@ pub fn is_shown(record: &Record, model: &Model) -> bool {
         }
         "tiling.column-width" => windows::has_columns(model),
         "keyboard.layout-per-window" => keyboard::has_two(model),
+        "power.automatic-brightness" => {
+            model.outputs().iter().any(|output| crate::displays::is_built_in(&output.monitor))
+        }
+        "power.automatic-keyboard-light" => model.machine().known().keys.is_some(),
         key => workspaces::needs(key, model).is_empty() || !model.entries(key).is_empty(),
     }
 }
@@ -87,6 +93,7 @@ pub fn is_shown(record: &Record, model: &Model) -> bool {
 /// Whether it does something with what else is set.
 pub fn has_effect(key: &str, model: &Model) -> bool {
     match key {
+        "headphones.auto-connect" => model.machine().known().headphone_monitor,
         "power.dim" => model.now("power.screen-off").and_then(Value::as_integer) != Some(0),
         // Three fingers drag then.
         key if key.starts_with("gestures.three-") => {

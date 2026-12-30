@@ -1,0 +1,441 @@
+//! Wireless network selection and credentials for setup and Settings. The host owns the connection and the visit.
+
+use std::{cmp::Reverse, path::PathBuf, rc::Rc};
+
+use dwerg_setup::wifi::{JoinError, Security, Step, WifiNetwork, can_be_password};
+use nd::{components::spinner, prelude::*};
+
+use crate::user_form::password_entry;
+
+pub const PASSWORD: &str = "network-password";
+pub const HIDDEN: &str = "network-hidden-join";
+pub const IDENTITY: &str = "network-identity";
+
+pub fn networks(all: &[WifiNetwork]) -> Vec<&WifiNetwork> {
+    let mut heard: Vec<_> = all.iter().filter(|n| n.visible && !n.ssid.is_empty()).collect();
+    heard.sort_by_key(|n| (!n.connected(), Reverse(n.signal), n.ssid.to_lowercase()));
+    heard
+}
+
+pub fn signal(network: &WifiNetwork) -> Icon {
+    let strength = network.signal.to_percent().as_percent();
+    let level = [20., 40., 50., 80.].into_iter().filter(|n| strength >= *n).count();
+    let names = [
+        "network-wireless-signal-none-symbolic",
+        "network-wireless-signal-weak-symbolic",
+        "network-wireless-signal-ok-symbolic",
+        "network-wireless-signal-good-symbolic",
+        "network-wireless-signal-excellent-symbolic",
+    ];
+    Icon::symbolic(names[level], Icon::Globe)
+}
+
+pub fn marks(network: &WifiNetwork, cx: &App) -> Option<AnyElement> {
+    let band = network.frequency.and_then(|mhz| mhz.band());
+    let lock = network.security.is_secured().then(|| icon(Icon::symbolic("changes-prevent-symbolic", Icon::Lock), 14.));
+    (lock.is_some() || band.is_some()).then(|| {
+        h_flex()
+            .ml(px(8.))
+            .items_center()
+            .gap(px(6.))
+            .text_color(cx.theme().text.secondary)
+            .children(lock)
+            .children(band.map(|label| text(label).text_size(px(13.))))
+            .into_any_element()
+    })
+}
+
+/// A choice of None opens the form for a hidden network.
+pub fn list(
+    all: &[WifiNetwork],
+    choose: impl Fn(Option<&WifiNetwork>, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let choose = Rc::new(choose);
+    let mut list = v_flex().w_full().rounded(px(12.)).bg(cx.theme().surface.raised);
+    for one in networks(all) {
+        let (select, network) = (choose.clone(), one.clone());
+        let label = if one.connected() { "Connected" } else { "Connect" };
+        let act = button(format!("network-{}", one.ssid), label)
+            .disabled(one.connected() || one.state.is_changing())
+            .tooltip(format!("{label}: {}", one.ssid))
+            .on_click(move |_: &ClickEvent, window, cx| select(Some(&network), window, cx));
+        let row = h_flex()
+            .w_full()
+            .min_h(px(54.))
+            .px(px(16.))
+            .items_center()
+            .gap(px(12.))
+            .child(icon(signal(one), 16.))
+            .child(
+                h_flex()
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .child(text(one.ssid.clone()).truncate())
+                    .children(marks(one, cx)),
+            )
+            .child(act);
+        list = list.child(row).child(div().mx(px(16.)).h(px(1.)).bg(cx.theme().separator.opacity(0.5)));
+    }
+    let hidden = button(HIDDEN, "Join a Hidden Network…")
+        .bezel(Bezel::Borderless)
+        .on_click(move |_: &ClickEvent, window, cx| choose(None, window, cx));
+    list.child(h_flex().min_h(px(54.)).px(px(16.)).items_center().child(hidden)).into_any_element()
+}
+
+pub fn progress(step: Step, reduced: bool) -> AnyElement {
+    let label = match step {
+        Step::Preparing => "Connecting…",
+        Step::Authenticating => "Checking credentials…",
+        Step::Addressing => "Getting a network address…",
+        Step::Checking => "Checking the connection…",
+    };
+    let wheel = (!reduced).then(|| div().size(px(16.)).child(spinner().id("wifi-progress").circular().label(label)));
+    h_flex().items_center().gap(px(12.)).children(wheel).child(text(label)).into_any_element()
+}
+
+pub fn failure(error: JoinError) -> &'static str {
+    match error {
+        JoinError::NeedsPassword => "Enter the password to connect.",
+        JoinError::WrongPassword => "That password didn’t work. Enter it again.",
+        JoinError::NeedsIdentity => "Enter your identity and credentials.",
+        JoinError::OutOfReach => "The network is out of range.",
+        JoinError::NoDevice => "No Wi-Fi adapter is available.",
+        JoinError::NoAddress => "The network didn’t give this computer an address.",
+        JoinError::Timeout => "The network took too long to respond.",
+        JoinError::Refused => "You don’t have permission to join this network.",
+        JoinError::Other => "Couldn’t connect to the network.",
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Method {
+    #[default]
+    Peap,
+    Ttls,
+    Tls,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Trust {
+    #[default]
+    System,
+    File,
+    Unchecked,
+}
+
+/// Paths are kept as paths. A file name shown on a button can be lossy.
+#[derive(Clone, Default)]
+pub struct Profile {
+    pub method: Method,
+    pub inner: usize,
+    pub trust: Trust,
+    pub ca: PathBuf,
+    pub certificate: PathBuf,
+    pub key: PathBuf,
+    pub identity: String,
+    pub server: String,
+}
+
+pub type Act = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+pub struct Form {
+    pub password: Entity<TextFieldState>,
+    name: Entity<TextFieldState>,
+    identity: Entity<TextFieldState>,
+    server: Entity<TextFieldState>,
+    security: Security,
+    hidden: bool,
+    editing: bool,
+    visible: bool,
+    profile: Profile,
+}
+
+const SECURITY: [Security; 4] = [Security::Wpa2Psk, Security::Sae, Security::Wpa2Eap, Security::Open];
+
+impl Form {
+    /// For a saved profile, a blank password keeps the saved one.
+    pub fn new(
+        network: Option<&WifiNetwork>,
+        saved: Option<Profile>,
+        password: Entity<TextFieldState>,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        cx.new(|cx| {
+            let editing = saved.is_some();
+            let profile = saved.unwrap_or_default();
+            let mut field = |value: &str| {
+                let field = cx.new(|_| TextFieldState::default().with_text(value.to_owned()));
+                cx.observe(&field, |_, _, cx| cx.notify()).detach();
+                field
+            };
+            let name = field(network.map_or("", |n| &n.ssid));
+            let identity = field(&profile.identity);
+            let server = field(&profile.server);
+            cx.observe(&password, |_, _, cx| cx.notify()).detach();
+            Self {
+                name,
+                identity,
+                server,
+                password,
+                hidden: network.is_none(),
+                editing,
+                visible: false,
+                security: network.map_or(SECURITY[0], |n| n.security),
+                profile,
+            }
+        })
+    }
+
+    pub fn name<'a>(&'a self, cx: &'a App) -> &'a str {
+        self.name.read(cx).text()
+    }
+
+    pub fn security(&self) -> Security {
+        self.security
+    }
+
+    pub fn profile(&self, cx: &App) -> Option<Profile> {
+        self.security.is_enterprise().then(|| Profile {
+            identity: self.identity.read(cx).text().trim().to_owned(),
+            server: if self.profile.trust == Trust::Unchecked {
+                String::new()
+            } else {
+                self.server.read(cx).text().trim().to_owned()
+            },
+            ..self.profile.clone()
+        })
+    }
+
+    pub fn valid(&self, cx: &App) -> bool {
+        if !(1..=32).contains(&self.name(cx).len()) {
+            return false;
+        }
+        let password = self.password.read(cx).text();
+        let Some(profile) = self.profile(cx) else {
+            return !self.security.is_secured() || can_be_password(self.security, password);
+        };
+        !profile.identity.is_empty()
+            && (profile.trust != Trust::System || !profile.server.is_empty())
+            && (profile.trust != Trust::File || profile.ca.is_absolute())
+            && if profile.method == Method::Tls {
+                profile.certificate.is_absolute() && profile.key.is_absolute()
+            } else {
+                self.editing || !password.is_empty()
+            }
+    }
+
+    fn file(
+        id: &'static str,
+        title: &'static str,
+        path: fn(&mut Profile) -> &mut PathBuf,
+        cx: &mut Context<Self>,
+        profile: &mut Profile,
+    ) -> AnyElement {
+        let name =
+            path(profile).file_name().map_or_else(|| "Choose File…".into(), |name| name.to_string_lossy().into_owned());
+        let pick = button(id, name).on_click(cx.listener(move |_, _, window, cx| {
+            let weak = cx.weak_entity();
+            window.open_dialog(cx, OpenDialog::file().title(title).prompt("Choose"), move |files, cx| {
+                if let Some(chosen) = files.and_then(|files| files.into_iter().next()) {
+                    let _ = weak.update(cx, |form, cx| {
+                        *path(&mut form.profile) = chosen;
+                        cx.notify();
+                    });
+                }
+            });
+        }));
+        form_field(title).w_full().control(pick).into_any_element()
+    }
+
+    pub fn view(&mut self, error: Option<&'static str>, act: Act, cx: &mut Context<Self>) -> AnyElement {
+        let mut fields = v_flex().w_full().gap(px(12.));
+        let input = |id: &'static str, title: &'static str, state: &Entity<TextFieldState>| {
+            form_field(title).w_full().control(text_field(id).w_full().label(title).bind(state))
+        };
+        if self.hidden {
+            let security = select("wifi-security", SECURITY.map(Security::label))
+                .label("Security")
+                .selected(SECURITY.iter().position(|s| *s == self.security).unwrap_or_default())
+                .on_change(cx.listener(|form, event: &SelectChanged, window, cx| {
+                    if let Some(&next) = SECURITY.get(event.index)
+                        && next != form.security
+                    {
+                        form.security = next;
+                        form.clear_password(window, cx);
+                    }
+                }));
+            fields = fields
+                .child(input("wifi-name", "Network Name", &self.name))
+                .child(form_field("Security").w_full().control(security));
+        }
+        let mut password = "Password";
+        if self.security.is_enterprise() {
+            let method = select("wifi-method", ["PEAP", "TTLS", "TLS"])
+                .label("Authentication")
+                .selected(self.profile.method as usize)
+                .on_change(cx.listener(|form, event: &SelectChanged, window, cx| {
+                    form.profile.method = match event.index {
+                        1 => Method::Ttls,
+                        2 => Method::Tls,
+                        _ => Method::Peap,
+                    };
+                    form.clear_password(window, cx);
+                }));
+            fields = fields.child(form_field("Authentication").w_full().control(method));
+            if self.profile.method == Method::Ttls {
+                let inner = select("wifi-inner", ["PAP", "CHAP", "MSCHAP", "MSCHAPv2"])
+                    .label("Inner Authentication")
+                    .selected(self.profile.inner)
+                    .on_change(cx.listener(|form, event: &SelectChanged, _, cx| {
+                        form.profile.inner = event.index;
+                        cx.notify();
+                    }));
+                fields = fields.child(form_field("Inner Authentication").w_full().control(inner));
+            }
+            fields = fields.child(input(IDENTITY, "Identity", &self.identity));
+            if self.profile.method == Method::Tls {
+                fields = fields
+                    .child(Self::file(
+                        "wifi-certificate",
+                        "User Certificate",
+                        |p| &mut p.certificate,
+                        cx,
+                        &mut self.profile,
+                    ))
+                    .child(Self::file("wifi-key", "Private Key", |p| &mut p.key, cx, &mut self.profile));
+                password = "Private Key Password (Optional)";
+            } else if self.editing {
+                password = "New Password (Optional)";
+            }
+            let ca = select("wifi-trust", ["System Certificates", "From File", "No CA certificate"])
+                .label("CA Certificate")
+                .selected(self.profile.trust as usize)
+                .on_change(cx.listener(|form, event: &SelectChanged, _, cx| {
+                    form.profile.trust = match event.index {
+                        1 => Trust::File,
+                        2 => Trust::Unchecked,
+                        _ => Trust::System,
+                    };
+                    cx.notify();
+                }));
+            fields = fields.child(form_field("CA Certificate").w_full().control(ca));
+            if self.profile.trust == Trust::File {
+                fields =
+                    fields.child(Self::file("wifi-ca", "CA Certificate File", |p| &mut p.ca, cx, &mut self.profile));
+            }
+            if self.profile.trust != Trust::Unchecked {
+                let title =
+                    if self.profile.trust == Trust::System { "Server Domain" } else { "Server Domain (Optional)" };
+                fields = fields.child(input("wifi-server", title, &self.server));
+            }
+        }
+        if self.security.is_secured() {
+            fields = fields.child(password_entry(
+                PASSWORD,
+                password,
+                &self.password,
+                self.visible,
+                false,
+                None,
+                cx.listener(|form, _, _, cx| {
+                    form.visible = !form.visible;
+                    cx.notify();
+                }),
+            ));
+        }
+        let label = if self.editing { "Save" } else { "Connect" };
+        fields.child(actions("wifi-join", label, self.valid(cx), error, act, cx)).into_any_element()
+    }
+
+    pub fn clear_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.password.update(cx, |field, cx| field.set_text("", window, cx));
+        self.visible = false;
+        cx.notify();
+    }
+}
+
+pub fn actions(
+    id: &str,
+    label: &'static str,
+    valid: bool,
+    error: Option<&'static str>,
+    act: Act,
+    cx: &App,
+) -> AnyElement {
+    let cancel = act.clone();
+    let stop = button(format!("{id}-stop"), "Cancel").on_click(move |_: &ClickEvent, w, cx| cancel(false, w, cx));
+    let send = button(id.to_owned(), if error.is_some() { "Try Again" } else { label })
+        .variant(ButtonVariant::Accent)
+        .disabled(!valid)
+        .on_click(move |_: &ClickEvent, w, cx| act(true, w, cx));
+    v_flex()
+        .w_full()
+        .gap(px(8.))
+        .children(error.map(|why| text(why).text_color(cx.theme().text.secondary)))
+        .child(h_flex().w_full().justify_end().items_center().gap(px(8.)).child(stop).child(send))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a missing test control ends the test")]
+    use super::*;
+    use nd::test::{TestApp, click};
+
+    struct Installer(Entity<Form>);
+
+    impl Render for Installer {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.update(cx, |form, cx| form.view(None, Rc::new(|_, _, _| {}), cx))
+        }
+    }
+
+    #[nd::test]
+    fn hidden_network_needs_its_name_and_explicit_trust(cx: &mut TestApp) {
+        let password = cx.new(|_| TextFieldState::default());
+        let form = Form::new(None, None, password, cx);
+        let view = form.clone();
+        let window = cx.open_window_with(WindowOptions::main("installer"), move |_, cx| {
+            cx.new(|cx| {
+                cx.observe(&view, |_, _, cx| cx.notify()).detach();
+                Installer(view)
+            })
+        });
+        cx.run_until_idle();
+        let id = window.id();
+        let write = |cx: &mut TestApp, field: &str, text: &str| {
+            let node = cx.node_with_id(id, field).unwrap().0;
+            cx.emit(node, TextChanged { text: text.to_owned().into() });
+            cx.run_until_idle();
+        };
+        let choose = |cx: &mut TestApp, field: &str, index| {
+            let node = cx.node_with_id(id, field).unwrap().0;
+            cx.emit(node, SelectChanged { index });
+            cx.run_until_idle();
+        };
+        write(cx, PASSWORD, "first secret");
+        assert!(!form.read(cx).valid(cx));
+        write(cx, "wifi-name", "Office");
+        assert!(form.read(cx).valid(cx));
+        click(cx, id, "network-password-reveal");
+        cx.run_until_idle();
+        assert!(form.read(cx).visible);
+        choose(cx, "wifi-security", 2);
+        assert!(form.read(cx).password.read(cx).text().is_empty() && !form.read(cx).visible);
+        write(cx, IDENTITY, "mira");
+        write(cx, PASSWORD, "office secret");
+        assert!(!form.read(cx).valid(cx));
+        write(cx, "wifi-server", "example.org");
+        assert!(form.read(cx).valid(cx));
+        choose(cx, "wifi-trust", 1);
+        assert!(!form.read(cx).valid(cx));
+        choose(cx, "wifi-trust", 2);
+        assert!(form.read(cx).valid(cx) && form.read(cx).profile(cx).unwrap().server.is_empty());
+        choose(cx, "wifi-method", 2);
+        assert!(!form.read(cx).valid(cx));
+        assert!(cx.node_with_id(id, "wifi-certificate").is_some());
+        assert!(cx.node_with_id(id, "wifi-key").is_some());
+    }
+}

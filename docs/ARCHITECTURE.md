@@ -291,7 +291,7 @@ crates/
                                                                    libc
   dwerg-theme      palettes from a picture or a theme, files for toolkits image, jxl-oxide, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
-  dwerg-session    the systemd session, its end, restore, report          settings (which programs start with it), theme (what Qt has), zbus, libc (terminal signals for live)
+  dwerg-session    the systemd session, its end, restore, report, housekeeping   settings (which programs start with it), theme (what Qt has), async-channel, futures-lite, rustix, zbus, libc (terminal signals for live)
   dwerg-store      the app store without windows: sources, engines        settings, async-channel, blocking, flate2, quick-xml, rustix, ruzstd, serde_json, tar, ureq, url
   dwerg-curtain    what outlives the change between login and session      libc, rustix, serde, serde_json, tempfile
   dwerg-portal     the portal backend                                     protocol, settings, theme, async-channel, futures-lite, gbm, image, pipewire, reis, rustix, serde, serde_json, wayland-client, wayland-protocols, xkbcommon, zbus
@@ -300,7 +300,7 @@ crates/
   dwerg-test       virtual clock, scripted clients, golden images, gates  comp, render
   dwerg-wlcs       the compositor as Mir's conformance suite loads it     comp, layout, settings, wlcs
 apps/
-  dwerg-settings   the Settings app, package `dwerg-settings-app`         plugin-api, services, settings, setup, setup-ui, ui, nd, nd-backend-gpui, nd-ui, async-channel, async-executor, chrono, roxmltree, rustix, toml, xkbcommon, zeroize
+  dwerg-settings   the Settings app, package `dwerg-settings-app`         plugin-api, protocol, services, settings, setup, setup-ui, ui, nd, nd-backend-gpui, nd-ui, async-channel, async-executor, chrono, roxmltree, rustix, toml, xkbcommon, zeroize
   dwerg-store      the Store app, package `dwerg-store-app`               store, nd, nd-adwaita, nd-icons, async-channel, async-io, tracing, tracing-subscriber
 ```
 
@@ -1190,6 +1190,8 @@ GDM starts `dwerg-session`, which is **the login for as long as it lives**, and 
 | `dwerg.service` | the compositor. It is ready with the first frame that was seen, and only then the rest starts and GDM puts its login screen away. Without a display it waits for one |
 | `dwerg-leader.service` | waits on a file lock that `dwerg-session` holds, so the kernel tells of the login's end also when that was killed. First to start and last to stop, and its last step cleans up |
 | `dwerg-autostart.target` | the programs that start with the desktop, and `xdg-desktop-portal`, which some apps do not wait for when they ask whether to be dark. Started once the session is complete, so none of them makes the first frame late |
+| `dwerg-housekeeping.service` | the cores that hidden apps run on, and the word about a disk that is almost full. At its end every app has all cores again |
+| `dwerg-clean.timer` | once a day old thumbnails and what a crash left half written |
 
 * **Any end is the end of all:** a logout (`systemctl --user stop graphical-session.target`, which ends the apps before the compositor), a compositor that dies, a login that is ended from outside. `dwerg-session` ends when everything has stopped, and GDM comes back. At a logout a unit of the user's that ignores `SIGTERM` holds that up for its own stop limit, 90 s if it names none.
 * **The machine's services are followed in the shell** (`dwerg-services`, `machine`): UPower, power-profiles-daemon, NetworkManager, BlueZ and logind on the system's bus, and the radios' switches of the kernel in `/dev/rfkill`. Each is told of by its own signals and none is asked again and again, so at rest nothing wakes for them (`budgets/2F.toml`). A service that is missing is a part that the machine does not have, and its tile is not shown. A switch shows at once what it is about to be, and goes back when the service refuses. The log has the name of an error and never its text, since that can hold a network's name or a device's address.
@@ -1221,6 +1223,21 @@ GDM starts `dwerg-session`, which is **the login for as long as it lives**, and 
   `power.hibernate-after`, which is a file of systemd's, are root's, so `dwerg-power-helper` writes both and nothing else, through
   polkit. Hibernation is there only when logind says yes. `printers` speaks IPP with CUPS over its socket, which knows the user from
   the kernel, and goes to `cups-pk-helper` with what CUPS refuses. `default_apps` changes single lines of the user's `mimeapps.list`.
+
+* **Hidden apps run on the efficient cores** of a processor that has two kinds (`dwerg-session housekeeping`, `apps.rs`). Which ones
+  those are is the kernel's word: Intel's `cpu_atom`, else the lowest `cpu_capacity`. The compositor says over the user's bus which
+  units have something in sight, hold the displays or the machine, or are a game (`idle/rest.rs`), and the shell which ones play or
+  record. When nothing of an app was seen for 3 s and heard for 2 s, systemd puts its unit on the efficient cores (`AllowedCPUs`).
+  With the frame that shows its first pixel it gets all of them by name and not an empty list, since the unit then keeps its cpuset
+  and the way back is a single write. A game never goes, for as long as its unit is there. Neither does an app with something in a
+  terminal, since somebody waits for a build that nobody looks at, or one whose cores somebody else has chosen. While either side is
+  not there, nobody goes. The user's systemd can only give out cores with `cpuset` delegated, for which
+  `packaging/system/user-cores.conf` is, from the next start of `user@.service` on. `housekeeping.efficiency-cores` turns it off.
+* **A disk that is almost full** is one with less than 5% and less than 1 GiB free, as in GNOME. It is told of once, again after
+  another 1% and ten minutes, and anew after there was room. What is read only, under 1 GiB or the system's own says nothing. Emptying
+  the trash asks first, follows no link and goes into no other volume.
+* **Cleaning** (`dwerg-session clean`) deletes thumbnails that nobody has looked at for 180 days, then the oldest until 512 MiB are
+  left, and files of Dwerg's own that a crash left half written a day ago. It is niced, and waits while the machine saves power.
 
 * **What starts with it** is in the standard autostart folders, of which `session.autostart` is a view (`dwerg-settings`, `Startups`), so other desktops start the same programs. systemd makes a unit of each file. It knows no delay and no program that is turned off by GNOME's key, so `dwerg-session` adds both to the units for as long as the session lasts.
 * **The compositor's right to `SCHED_RR`** comes from rtkit, over the system's bus, as for GNOME's. It is asked beside the start and nothing waits for it; without it the thread is an ordinary one. The file has no capability: every library that the user has the compositor load, by a variable of EGL's or GBM's, would have it too, and libxkbcommon would not find the user's own layouts.
@@ -1268,9 +1285,11 @@ What makes that rare matters more:
   `~/.local/state/dwerg/session.json`, which is replaced in one step, 3 s after a change and at the logout. The next session begins
   with the whole layout of the last one and room in it for each window: workspaces, orders, shares, widths, stacking and the homes on
   monitors that are away. A window takes its old place when its app opens it, by its name in `xdg-session-management-v1`, or by its app
-  and the order in which the app's windows open. After 60 s nobody is waited for, and a window that comes then is a new one. Apps are not
+  and the order in which the app's windows open. After 60 s nobody is waited for, and a window that comes then is a new one, also one with a name. Apps are not
   started: that is for autostart and for the user. When systemd stops the apps before the compositor, what was there before the first of
   them closed is what is kept, if that was less than 10 s ago. A file that cannot be understood is renamed to `session.json.corrupt`.
+  After the login only the thread `session` touches the file, in the order in which it is asked. The Settings app has the session
+  forgotten through `dwerg-saved-session-v1`, and hears of it once neither memory nor disk has it.
 
 **The lock.** Locked is a state of the compositor, not of a surface. The compositor starts `dwerg-shell --lock` with an
 inherited socket, and only that connection can unlock, not one of an earlier lock and not logind's `Unlock` signal. If the process dies the outputs show a plain screen and it starts

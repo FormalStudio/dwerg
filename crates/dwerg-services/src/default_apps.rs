@@ -227,6 +227,17 @@ impl DefaultApps {
         })
     }
 
+    /// The installed desktop files, including programs that only open files.
+    pub fn installed(&self) -> impl Iterator<Item = &App> {
+        self.apps.iter()
+    }
+
+    /// Whether resetting this type can take back a choice in the user's configuration.
+    pub fn chosen(&self, kind: &str) -> bool {
+        let own = self.own_lists();
+        self.lists.iter().any(|(file, list)| own.contains(file) && list.of(DEFAULT, kind).next().is_some())
+    }
+
     /// Every type that an app opens or a list has something about.
     pub fn types(&self) -> BTreeSet<&str> {
         let of_apps = self.apps.iter().flat_map(|app| &app.types).map(String::as_str);

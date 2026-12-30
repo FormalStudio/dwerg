@@ -239,6 +239,15 @@ fn a_banner_looks_right_in_both_schemes_at_both_scales() {
 }
 
 #[test]
+fn region_pictures_calendar() {
+    let settings =
+        "clock.world-clocks = ['America/New_York', 'Asia/Kathmandu']\nclock.first-day = 'monday'\nclock.format = '24h'";
+    let desk = Desk::open(Scene { settings, ..scene() });
+    desk.open_list();
+    golden!("settings/region", "calendar", desk.list_part(1));
+}
+
+#[test]
 fn a_banner_with_a_picture_is_as_high_as_gnomes() {
     let desk = Desk::open(scene());
     desk.show("Ana Prieto", "See you there!", &[], picture());

@@ -1,6 +1,15 @@
 //! The page of the networks: airplane mode, the wireless networks in reach, the wired ones and the private ones.
 
-use std::{cmp::Reverse, rc::Rc};
+mod details;
+mod sharing;
+mod watch;
+
+use std::rc::Rc;
+
+pub use details::{Details, Edit};
+pub use dwerg_setup_ui::wifi_join::PASSWORD;
+use dwerg_setup_ui::{user_form::password_entry, wifi_join};
+pub use watch::Visit;
 
 use dwerg_services::machine::{
     Ask,
@@ -14,26 +23,20 @@ use crate::{
     prefs,
 };
 
-/// How GNOME calls the steps of its icon, from the weakest.
-const SIGNALS: [&str; 5] = [
-    "network-wireless-signal-none-symbolic",
-    "network-wireless-signal-weak-symbolic",
-    "network-wireless-signal-ok-symbolic",
-    "network-wireless-signal-good-symbolic",
-    "network-wireless-signal-excellent-symbolic",
-];
-
 /// What is done with a wireless network, by its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wish {
-    /// Join it, or be asked for its password first.
-    Join(String),
+    /// Join it, or be asked for its password first. It has to be secured as the user has seen it.
+    Join(String, Security),
     /// Join it with the password that is typed.
     Send(String),
     /// Leave it.
     Leave(String),
     /// Type no password.
     Stop,
+    Reveal,
+    Open(Edit),
+    SignIn(String),
 }
 
 /// Does that.
@@ -43,6 +46,10 @@ pub type Does = Rc<dyn Fn(Wish, &mut Window, &mut App)>;
 pub struct Joining {
     pub to: Option<(String, Security)>,
     pub password: Entity<TextFieldState>,
+    pub visible: bool,
+    pub submitted: bool,
+    pub visit: Option<Entity<Visit>>,
+    pub details: Option<Entity<Details>>,
 }
 
 impl Joining {
@@ -58,14 +65,12 @@ impl Joining {
     }
 }
 
-/// How well a network is received, in the steps of the icon.
-fn signal(network: &WifiNetwork) -> usize {
-    let percent = network.signal.to_percent().as_percent();
-    [20., 40., 50., 80.].into_iter().filter(|from| percent >= *from).count()
-}
-
 /// The groups of the page.
-pub fn groups(joining: &Joining, does: &Does, model: &Entity<Model>, cx: &App) -> Vec<prefs::Group> {
+pub fn groups(joining: &Joining, does: &Does, model: &Entity<Model>, cx: &mut App) -> Vec<prefs::Group> {
+    let hotspot = joining.visit.as_ref().map(|visit| {
+        let sharing = visit.read(cx).sharing.clone();
+        sharing.update(cx, |state, cx| state.row(cx))
+    });
     let machine = model.read(cx).machine();
     let known = machine.known();
     if !machine.has_networks() {
@@ -92,9 +97,7 @@ pub fn groups(joining: &Joining, does: &Does, model: &Entity<Model>, cx: &App) -
     }
     let mut groups = vec![prefs::group(None).rows(switches.into_iter().map(|row| row.build(cx)))];
     if let Some(network) = has_wifi.filter(|network| network.wifi_enabled) {
-        let mut all: Vec<_> = network.networks.iter().filter(|one| one.visible && !one.ssid.is_empty()).collect();
-        // Every scan moves the strength a little, and a row has to stay under the pointer.
-        all.sort_by_key(|one| (!is_on(one.state), Reverse(signal(one)), one.ssid.to_lowercase()));
+        let all = wifi_join::networks(&network.networks);
         if all.is_empty() {
             let row = prefs::row("no-networks-row".into(), "No Networks in Reach").build(cx);
             groups.push(prefs::group(Some("Networks".into())).rows([row]));
@@ -105,12 +108,21 @@ pub fn groups(joining: &Joining, does: &Does, model: &Entity<Model>, cx: &App) -
             groups.push(prefs::group(Some(title.into())).rows(rows));
         }
     }
+    if has_wifi.is_some_and(|n| n.wifi_enabled) {
+        let open = does.clone();
+        let hidden = button(wifi_join::HIDDEN, "Join a Hidden Network…")
+            .bezel(Bezel::Borderless)
+            .on_click(move |_: &ClickEvent, w, cx| open(Wish::Open(Edit::Hidden), w, cx));
+        groups.push(prefs::group(None).above(h_flex().w_full().justify_center().child(hidden).into_any_element()));
+    }
     if let Some(network) = has_wifi {
         let mut saved: Vec<_> = network.networks.iter().filter(|one| one.known && !one.visible).collect();
         saved.sort_by_key(|one| one.ssid.to_lowercase());
         let rows = saved.into_iter().map(|one| {
             let row = prefs::row(format!("network-{}-row", one.ssid), one.ssid.clone());
-            row.help(not_forgotten(one, machine)).control(forget(one, model, cx)).build(cx)
+            let actions =
+                h_flex().items_center().gap(px(8.)).children(details(one, does)).child(forget(one, model, cx));
+            row.help(not_forgotten(one, machine)).control(actions).build(cx)
         });
         groups.push(prefs::group(Some("Not in Reach".into())).rows(rows.collect::<Vec<_>>()));
     }
@@ -130,7 +142,35 @@ pub fn groups(joining: &Joining, does: &Does, model: &Entity<Model>, cx: &App) -
         toggled(row, &id, &name, is_on, false, model, move |on| Ask::Tunnel(tunnel.clone(), on)).build(cx)
     });
     groups.push(prefs::group(Some("VPN".into())).rows(tunnels.collect::<Vec<_>>()));
+    let mode = joining.visit.as_ref().and_then(|v| v.read(cx).mode).map(details::label);
+    let press = does.clone();
+    let open = does.clone();
+    let arrow = icon_button("network-proxy", Icon::symbolic("go-next-symbolic", Icon::ChevronRight))
+        .tooltip("Network Proxy")
+        .on_click(move |_: &ClickEvent, w, cx| open(Wish::Open(Edit::Proxy), w, cx));
+    let proxy = prefs::row("network-proxy-row".into(), "Network Proxy")
+        .note(mode)
+        .control(arrow)
+        .on_press(move |w, cx| press(Wish::Open(Edit::Proxy), w, cx))
+        .build(cx);
+    let hotspot = hotspot.filter(|_| has_wifi.is_some());
+    groups.push(prefs::group(None).rows(hotspot.into_iter().chain([proxy])));
     groups
+}
+
+fn details(network: &WifiNetwork, does: &Does) -> Option<AnyElement> {
+    if !network.known || !network.security.is_enterprise() {
+        return None;
+    }
+    let open = does.clone();
+    let name = network.ssid.clone();
+    let edit = Edit::Enterprise(Box::new(network.clone()));
+    Some(
+        icon_button(format!("network-details-{name}"), Icon::symbolic("emblem-system-symbolic", Icon::Settings))
+            .tooltip(format!("Details for {name}"))
+            .on_click(move |_: &ClickEvent, w, cx| open(Wish::Open(edit.clone()), w, cx))
+            .into_any_element(),
+    )
 }
 
 /// A row with a switch that asks something of the machine.
@@ -205,9 +245,18 @@ fn wireless(network: &WifiNetwork, joining: &Joining, does: &Does, model: &Entit
     let id = format!("network-{name}");
     let is_changing = machine.is_changing(network);
     let is_joined = network.state == ConnectionState::Connected;
-    let asks = !is_changing && !is_joined && joining.asks(network, machine);
+    let asks = !network.security.is_enterprise() && !is_changing && !is_joined && joining.asks(network, machine);
     let mut help = Vec::new();
-    if is_joined {
+    let portal = joining
+        .visit
+        .as_ref()
+        .map(|v| v.read(cx))
+        .filter(|v| is_joined && v.sign_in.as_ref().is_some_and(|p| p.network == name));
+    if let Some(visit) = portal {
+        help.push(
+            if visit.failed { "Couldn’t open the sign-in page." } else { "Sign in to use the internet." }.to_owned(),
+        );
+    } else if is_joined {
         help.push("Connected".to_owned());
     } else if !network.security.is_secured() {
         help.push("Not Secure".to_owned());
@@ -216,7 +265,7 @@ fn wireless(network: &WifiNetwork, joining: &Joining, does: &Does, model: &Entit
         let why = match why {
             Failure::Password => "Enter the password to connect.",
             Failure::WrongPassword => "That password didn’t work. Try again.",
-            Failure::Enterprise => "This network needs to be set up by an administrator.",
+            Failure::Enterprise => "Check your identity and certificate in Network Details.",
             Failure::Other if is_joined => not_changed(network.state),
             // A network has no code, and nobody ends its joining.
             Failure::Other | Failure::WrongCode | Failure::Ended => "The network didn’t respond. Try again.",
@@ -225,63 +274,70 @@ fn wireless(network: &WifiNetwork, joining: &Joining, does: &Does, model: &Entit
     }));
     help.extend(not_forgotten(network, machine));
     let row = prefs::row(format!("{id}-row"), name.clone())
-        .icon(Icon::symbolic(SIGNALS[signal(network)], Icon::Globe))
+        .icon(wifi_join::signal(network))
+        .beside(wifi_join::marks(network, cx))
         .help(help);
     if is_changing {
         let on_its_way = on_its_way(network.state).unwrap_or(changing(!is_joined));
+        if cx.reduce_motion() || model.read(cx).now("motion.reduced").and_then(toml::Value::as_bool) == Some(true) {
+            return row.note(Some(on_its_way)).build(cx);
+        }
         let wheel = spinner().id(format!("{id}-busy")).circular().label(on_its_way);
         return row.note(Some(on_its_way)).control(div().size(px(16.)).child(wheel)).build(cx);
     }
     if asks {
         return row.below(password(network, &id, joining, does, cx)).build(cx);
     }
-    let (label, wish) =
-        if is_joined { ("Disconnect", Wish::Leave(name.clone())) } else { ("Connect", Wish::Join(name.clone())) };
-    let does = does.clone();
+    let retry = machine.not_joined(&name).is_some();
+    let (label, wish) = if is_joined {
+        ("Disconnect", Wish::Leave(name.clone()))
+    } else if network.security.is_enterprise() && (!network.known || retry) {
+        (if retry { "Try Again" } else { "Connect" }, Wish::Open(Edit::Enterprise(Box::new(network.clone()))))
+    } else {
+        (if retry { "Try Again" } else { "Connect" }, Wish::Join(name.clone(), network.security))
+    };
+    let join = does.clone();
     let act = button(id, label)
         .tooltip(format!("{label}: {name}"))
-        .on_click(move |_: &ClickEvent, window, cx| does(wish.clone(), window, cx));
+        .on_click(move |_: &ClickEvent, w, cx| join(wish.clone(), w, cx));
+    let sign_in = portal.map(|_| {
+        let (open, ssid) = (does.clone(), name.clone());
+        button(format!("portal-{name}"), "Sign In")
+            .variant(ButtonVariant::Accent)
+            .on_click(move |_: &ClickEvent, w, cx| open(Wish::SignIn(ssid.clone()), w, cx))
+    });
     let forget = network.known.then(|| forget(network, model, cx));
-    row.control(h_flex().gap(px(8.)).items_center().child(act).children(forget)).build(cx)
-}
-
-/// Where the password of a network is typed.
-fn password(network: &WifiNetwork, id: &str, joining: &Joining, does: &Does, cx: &App) -> AnyElement {
-    let is_right = can_be_password(network.security, joining.password.read(cx).text());
-    let name = network.ssid.clone();
-    let act = |wish: Wish| {
-        let does = does.clone();
-        move |window: &mut Window, cx: &mut App| does(wish.clone(), window, cx)
-    };
-    let (send, submit, stop) = (act(Wish::Send(name.clone())), act(Wish::Send(name.clone())), act(Wish::Stop));
-    let field = secure_field(PASSWORD)
-        .bind(&joining.password)
-        .placeholder("Password")
-        .label(format!("Password for {name}"))
-        .on_submit(move |_: &TextSubmitted, window, cx| {
-            if is_right {
-                submit(window, cx);
-            }
-        });
-    let cancel = button(format!("{id}-stop"), "Cancel").on_click(move |_: &ClickEvent, window, cx| stop(window, cx));
-    let connect = button(id.to_owned(), "Connect")
-        .variant(ButtonVariant::Accent)
-        .disabled(!is_right)
-        .on_click(move |_: &ClickEvent, window, cx| send(window, cx));
-    h_flex()
-        .w_full()
+    let actions = h_flex()
         .flex_wrap()
         .gap(px(8.))
         .items_center()
-        .mt(px(4.))
-        .child(div().flex_1().min_w(px(140.)).child(field))
-        .child(cancel)
-        .child(connect)
-        .into_any_element()
+        .children(sign_in)
+        .child(act)
+        .children(details(network, does))
+        .children(forget);
+    if portal.is_some() { row.below(actions.into_any_element()).build(cx) } else { row.control(actions).build(cx) }
 }
 
-/// The field for a password.
-pub const PASSWORD: &str = "network-password";
+fn password(network: &WifiNetwork, id: &str, joining: &Joining, does: &Does, cx: &App) -> AnyElement {
+    let valid = can_be_password(network.security, joining.password.read(cx).text());
+    let name = network.ssid.clone();
+    let reveal = does.clone();
+    let entry =
+        password_entry(PASSWORD, "Password", &joining.password, joining.visible, false, None, move |_, w, cx| {
+            reveal(Wish::Reveal, w, cx)
+        });
+    let send = does.clone();
+    let act: wifi_join::Act =
+        Rc::new(move |yes, w, cx| send(if yes { Wish::Send(name.clone()) } else { Wish::Stop }, w, cx));
+    let label = if joining.to.is_none() { "Try Again" } else { "Connect" };
+    v_flex()
+        .w_full()
+        .gap(px(12.))
+        .py(px(8.))
+        .child(entry)
+        .child(wifi_join::actions(id, label, valid, None, act, cx))
+        .into_any_element()
+}
 
 fn wired(machine: &Machine, model: &Entity<Model>, cx: &App) -> Vec<AnyElement> {
     let count = machine.wired().count();

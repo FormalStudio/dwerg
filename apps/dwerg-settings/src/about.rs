@@ -4,21 +4,116 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use dwerg_setup::HostService;
 use nd::{components::media::ImageSource, native::Role, prelude::*};
 
-use crate::{about_data::SystemInfo, prefs};
+use crate::{View, about_data::SystemInfo, prefs};
 
 pub(crate) struct System {
     info: SystemInfo,
     logo: Option<PathBuf>,
+    name: String,
+    host: Option<HostService>,
 }
 
 impl System {
-    pub fn read() -> Self {
+    pub async fn read() -> Self {
         let info = SystemInfo::read();
         let logo = info.logo.as_deref().and_then(crate::installed::distribution_icon);
-        Self { info, logo }
+        let host = zbus::Connection::system().await.ok().map(|bus| HostService::new(&bus));
+        let name = match &host {
+            Some(service) => service.read().await.ok().map(|h| if h.pretty.is_empty() { h.name } else { h.pretty }),
+            None => None,
+        };
+        let host = host.filter(|_| name.is_some());
+        Self { info, logo, name: name.unwrap_or_default(), host }
     }
+}
+
+#[derive(Default)]
+pub(crate) struct Device {
+    draft: Option<String>,
+    saving: bool,
+    error: Option<String>,
+}
+
+impl View {
+    /// The details and hostname service of the system that the window describes.
+    pub fn offer_system(&mut self, info: SystemInfo, name: String, host: Option<HostService>, cx: &mut Context<Self>) {
+        self.system = Some(System { info, logo: None, name, host });
+        cx.notify();
+    }
+
+    fn rename(&mut self, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim().to_owned();
+        let Some(system) = &self.system else { return };
+        if self.device.saving || name.is_empty() || name == system.name {
+            return;
+        }
+        let Some(host) = system.host.clone() else { return };
+        self.device.saving = true;
+        self.device.error = None;
+        cx.notify();
+        let view = cx.weak_entity();
+        nd::system::spawn(async move { host.set_pretty(&name).await.map(|()| name) }, move |answer, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.device.saving = false;
+                match answer {
+                    Ok(name) => {
+                        if let Some(system) = &mut view.system {
+                            system.name = name;
+                        }
+                        view.device.draft = None;
+                    }
+                    Err(error) => view.device.error = Some(format!("Couldn’t rename this device: {error}")),
+                }
+                cx.notify();
+            });
+        });
+    }
+}
+
+pub(crate) fn device(view: &View, narrow: bool, cx: &Context<View>) -> Option<prefs::Group> {
+    let system = view.system.as_ref()?;
+    if system.host.is_none() && system.name.is_empty() {
+        return None;
+    }
+    let device = &view.device;
+    let draft = device.draft.as_ref().unwrap_or(&system.name);
+    let field = text_field("device-name")
+        .label("Device Name")
+        .text(draft.clone())
+        .select_on_focus(0..draft.chars().count())
+        .disabled(device.saving)
+        .on_change(cx.listener(|view, change: &TextChanged, _, cx| {
+            view.device.draft = Some(change.text.to_string());
+            view.device.error = None;
+            cx.notify();
+        }))
+        .on_submit(cx.listener(|view, event: &TextSubmitted, _, cx| view.rename(&event.text, cx)));
+    let save = (draft.trim() != system.name).then(|| {
+        let label = if device.error.is_some() {
+            "Try Again"
+        } else if device.saving {
+            "Saving…"
+        } else {
+            "Save"
+        };
+        let name = draft.clone();
+        button("save-device-name", label)
+            .accent()
+            .disabled(device.saving || name.trim().is_empty())
+            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.rename(&name, cx)))
+    });
+    let controls =
+        h_flex().items_center().gap(px(8.)).child(div().flex_1().min_w_0().child(field.w_full())).children(save);
+    let row = prefs::row("device-name-row".into(), "Device Name").help(device.error.clone());
+    let row = if narrow {
+        row.below(controls.w_full().py(px(6.)).into_any_element())
+    } else {
+        row.control(controls.w(px(310.)))
+    };
+    Some(prefs::group(None).rows([row.build(cx)]))
 }
 
 pub(crate) fn groups(system: Option<&System>, narrow: bool, cx: &App) -> Vec<prefs::Group> {
@@ -34,7 +129,7 @@ pub(crate) fn groups(system: Option<&System>, narrow: bool, cx: &App) -> Vec<pre
         .child(text("Dwerg").font_weight(FontWeight::BOLD).text_size(px(26.)))
         .child(text(format!("Version {version}")).text_size(px(14.)).text_color(cx.theme().text.secondary));
     let mut groups = vec![prefs::group(None).above(wordmark.into_any_element())];
-    let Some(System { info, logo }) = system else { return groups };
+    let Some(System { info, logo, .. }) = system else { return groups };
     let row = |label: &'static str, value: &str| {
         let item = if narrow { v_flex().gap(px(4.)) } else { h_flex().items_center().gap(px(16.)) };
         let name = text(label).text_size(px(15.)).text_color(cx.theme().text.primary);

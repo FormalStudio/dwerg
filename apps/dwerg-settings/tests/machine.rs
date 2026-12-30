@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test ends at the first thing that is wrong")]
 
+#[path = "machine/wifi.rs"]
+mod wifi;
 mod yes;
 
 use std::{fs, rc::Rc};
@@ -500,6 +502,33 @@ fn devices_are_looked_for_where_a_wide_window_shows_them_again(cx: &mut TestApp)
     app.cx.resize_window(window, nd::test::Size { width: 1040., height: 760. });
     app.cx.run_until_idle();
     assert!(matches!(app.asked().1, Ask::Discover(true)));
+}
+
+#[nd::test]
+fn headphones_can_connect_automatically_before_the_case_opens(cx: &mut TestApp) {
+    let mut app = Settings::open(cx);
+    let buds = bluetooth::Device {
+        path: "/buds".into(),
+        icon: "audio-headset".into(),
+        paired: true,
+        trusted: true,
+        ..Default::default()
+    };
+    app.hear(News::Told(Told::Bluetooth(bluetooth::Bluetooth {
+        exists: true,
+        is_on: true,
+        devices: vec![buds],
+        ..Default::default()
+    })));
+    app.page(Page::Headphones);
+    let key = "headphones.auto-connect";
+    assert!(!app.node(key).unwrap().enabled);
+    assert!(app.said(key).contains("Bluetooth can’t detect nearby charging cases."));
+    app.hear(News::Told(Told::HeadphoneMonitor(true)));
+    assert!(app.node(key).unwrap().enabled);
+    assert_eq!(app.node(key).unwrap().checked, Some(true));
+    app.hear(News::Told(Told::HeadphoneMonitor(false)));
+    assert!(!app.node(key).unwrap().enabled);
 }
 
 #[nd::test]

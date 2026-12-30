@@ -1,0 +1,518 @@
+//! Account entry for setup and Settings. The host owns the visit, authorization and save.
+
+use std::{
+    hash::{DefaultHasher, Hasher},
+    path::PathBuf,
+};
+
+use dwerg_setup::{
+    Account, AccountKind, Avatar as Picture, NewAccount, NewPassword, Secret, Strength, is_login, login_of, strength,
+};
+use nd::prelude::*;
+
+pub const FULL_NAME: &str = "user-full-name";
+pub const OLD: &str = "user-current-password";
+pub const PASSWORD: &str = "user-password";
+const LOGIN: &str = "user-login";
+const CONFIRM: &str = "user-confirm";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Add,
+    Profile,
+    ChangePassword,
+    ResetPassword,
+}
+
+pub enum Input {
+    Add(NewAccount, Option<Picture>),
+    Profile { name: String, picture: PictureChange },
+    ChangePassword { old: Secret, new: Secret },
+    ResetPassword(Secret),
+}
+
+#[derive(Clone, Default)]
+pub enum PictureChange {
+    #[default]
+    Keep,
+    Initials,
+    Set(Picture),
+}
+
+pub struct UserForm {
+    mode: Mode,
+    taken: Vec<Account>,
+    name: Entity<TextFieldState>,
+    login: Entity<TextFieldState>,
+    manual: bool,
+    old: Entity<TextFieldState>,
+    password: Entity<TextFieldState>,
+    confirm: Entity<TextFieldState>,
+    visible: Option<&'static str>,
+    admin: bool,
+    picture: PictureChange,
+    image: Option<ImageSource>,
+    choosing: bool,
+    faces: Vec<PathBuf>,
+    loading: bool,
+    failed: bool,
+}
+
+fn name_error(name: &str) -> Option<&'static str> {
+    if name.trim().is_empty() {
+        Some("Enter a full name.")
+    } else if name.contains([':', ',']) || name.contains(char::is_control) {
+        Some("Leave out commas, colons and line breaks.")
+    } else {
+        None
+    }
+}
+
+fn login_error(login: &str, taken: &[Account]) -> Option<&'static str> {
+    if login.is_empty() {
+        Some("Enter a user name.")
+    } else if login.len() > 32 {
+        Some("Use at most 32 characters.")
+    } else if !is_login(login) {
+        Some("Start with a lowercase letter or _. Use only a–z, numbers, - and _.")
+    } else if taken.iter().any(|a| a.login == login) {
+        Some("That user name is taken.")
+    } else {
+        None
+    }
+}
+
+fn password_error(value: &str) -> Option<&'static str> {
+    if value.is_empty() {
+        Some("Enter a password.")
+    } else if value.len() > 511 || value.chars().any(char::is_control) {
+        Some("Use a shorter password without control characters.")
+    } else {
+        None
+    }
+}
+
+/// A labelled password entry with a keyboard-reachable reveal button. The host resets visibility on exit.
+pub fn password_entry(
+    id: &'static str,
+    title: &'static str,
+    field: &Entity<TextFieldState>,
+    visible: bool,
+    disabled: bool,
+    error: Option<&'static str>,
+    toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let entry = if visible { text_field(id) } else { secure_field(id) };
+    let entry = entry.bind(field).label(title).disabled(disabled).tab_stop(!disabled).w_full();
+    let (symbol, fallback, action) = if visible {
+        ("view-conceal-symbolic", Icon::EyeOff, "Hide Password")
+    } else {
+        ("view-reveal-symbolic", Icon::Eye, "Show Password")
+    };
+    let reveal = icon_button(format!("{id}-reveal"), Icon::symbolic(symbol, fallback))
+        .tooltip(action)
+        .tab_stop(!disabled)
+        .disabled(disabled)
+        .on_click(toggle);
+    let controls =
+        h_flex().w_full().items_center().gap(px(8.)).child(div().flex_1().min_w_0().child(entry)).child(reveal);
+    form_field(title).w_full().control(controls).error(error).into_any_element()
+}
+
+fn faces() -> Vec<PathBuf> {
+    let mut files: Vec<_> = ["/usr/share/pixmaps/faces", "/usr/share/pixmaps/faces/legacy"]
+        .into_iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|file| matches!(file.extension().and_then(|e| e.to_str()), Some("jpg" | "png" | "jpeg" | "webp")))
+        .collect();
+    files.sort();
+    files
+}
+
+fn preview(picture: &Picture) -> ImageSource {
+    let mut hash = DefaultHasher::new();
+    hash.write(picture.png());
+    ImageSource::bytes(format!("user-face-{}", hash.finish()), picture.png())
+}
+
+impl UserForm {
+    pub fn add(taken: &[Account], cx: &mut App) -> Entity<Self> {
+        Self::new(Mode::Add, None, taken, cx)
+    }
+
+    pub fn edit(mode: Mode, account: &Account, cx: &mut App) -> Entity<Self> {
+        Self::new(mode, Some(account), &[], cx)
+    }
+
+    fn new(mode: Mode, account: Option<&Account>, taken: &[Account], cx: &mut App) -> Entity<Self> {
+        let form = cx.new(|cx| {
+            let mut field = |value: &str| {
+                let field = cx.new(|_| TextFieldState::default().with_text(value.to_owned()));
+                cx.observe(&field, |_, _, cx| cx.notify()).detach();
+                field
+            };
+            Self {
+                mode,
+                taken: taken.to_vec(),
+                name: field(account.map_or("", Account::shown_name)),
+                login: field(account.map_or("", |a| &a.login)),
+                manual: false,
+                old: field(""),
+                password: field(""),
+                confirm: field(""),
+                visible: None,
+                admin: false,
+                picture: PictureChange::Keep,
+                image: account.and_then(|a| a.avatar.as_ref()).map(ImageSource::file),
+                choosing: false,
+                faces: Vec::new(),
+                loading: false,
+                failed: false,
+            }
+        });
+        if matches!(mode, Mode::Add | Mode::Profile) {
+            let weak = form.downgrade();
+            nd::system::spawn(async { faces() }, move |files, cx| {
+                let _ = weak.update(cx, |form, cx| {
+                    form.faces = files;
+                    cx.notify();
+                });
+            });
+        }
+        form
+    }
+
+    pub fn accounts(&mut self, taken: &[Account], cx: &mut Context<Self>) {
+        self.taken = taken.to_vec();
+        cx.notify();
+    }
+
+    pub fn valid(&self, cx: &App) -> bool {
+        if self.loading || self.failed {
+            return false;
+        }
+        if matches!(self.mode, Mode::Add | Mode::Profile) && name_error(self.name.read(cx).text()).is_some() {
+            return false;
+        }
+        if self.mode == Mode::Profile {
+            return true;
+        }
+        if self.mode == Mode::Add && login_error(self.login.read(cx).text(), &self.taken).is_some() {
+            return false;
+        }
+        if self.mode == Mode::ChangePassword && password_error(self.old.read(cx).text()).is_some() {
+            return false;
+        }
+        let password = self.password.read(cx).text();
+        password_error(password).is_none() && password == self.confirm.read(cx).text()
+    }
+
+    pub fn input(&self, cx: &App) -> Option<Input> {
+        if !self.valid(cx) {
+            return None;
+        }
+        let name = self.name.read(cx).text().trim().to_owned();
+        let secret = |field: &Entity<TextFieldState>| Secret::from(field.read(cx).text().to_string());
+        Some(match self.mode {
+            Mode::Add => Input::Add(
+                NewAccount {
+                    name,
+                    login: self.login.read(cx).text().to_string(),
+                    password: NewPassword::Set(secret(&self.password)),
+                    kind: if self.admin { AccountKind::Administrator } else { AccountKind::Standard },
+                    logs_in_by_itself: false,
+                },
+                match &self.picture {
+                    PictureChange::Set(p) => Some(p.clone()),
+                    _ => None,
+                },
+            ),
+            Mode::Profile => Input::Profile { name, picture: self.picture.clone() },
+            Mode::ResetPassword => Input::ResetPassword(secret(&self.password)),
+            Mode::ChangePassword => Input::ChangePassword { old: secret(&self.old), new: secret(&self.password) },
+        })
+    }
+
+    fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.failed = false;
+        self.choosing = false;
+        cx.notify();
+        let weak = cx.weak_entity();
+        nd::system::spawn(async move { Picture::from_file(&path) }, move |result, cx| {
+            let _ = weak.update(cx, |form, cx| {
+                form.loading = false;
+                match result {
+                    Ok(picture) => {
+                        form.image = Some(preview(&picture));
+                        form.picture = PictureChange::Set(picture);
+                    }
+                    Err(_) => form.failed = true,
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn picker(&self, disabled: bool, cx: &Context<Self>) -> AnyElement {
+        let disabled = disabled || self.loading;
+        let mut person = Person::new(self.name.read(cx).text().clone());
+        person.image.clone_from(&self.image);
+        let pick = button("user-picture", if self.loading { "Loading…" } else { "Choose Picture…" })
+            .tab_stop(!disabled)
+            .disabled(disabled)
+            .on_click(cx.listener(|_, _, window, cx| {
+                let weak = cx.weak_entity();
+                let dialog = OpenDialog::file()
+                    .title("Choose Picture")
+                    .prompt("Choose")
+                    .extensions(["png", "jpeg", "jpg", "webp"]);
+                window.open_dialog(cx, dialog, move |paths, cx| {
+                    if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
+                        let _ = weak.update(cx, |form, cx| form.load(path, cx));
+                    }
+                });
+            }));
+        let reset = (self.image.is_some() || self.failed).then(|| {
+            button("user-initials", "Use Initials").tab_stop(!disabled).disabled(disabled).on_click(cx.listener(
+                |form, _, _, cx| {
+                    form.image = None;
+                    form.failed = false;
+                    form.picture = PictureChange::Initials;
+                    cx.notify();
+                },
+            ))
+        });
+        let more = (!self.faces.is_empty()).then(|| {
+            button("user-faces", if self.choosing { "Hide Faces" } else { "Faces" })
+                .tab_stop(!disabled)
+                .disabled(disabled)
+                .on_click(cx.listener(|form, _, _, cx| {
+                    form.choosing = !form.choosing;
+                    cx.notify();
+                }))
+        });
+        let choices = self.choosing.then(|| {
+            let buttons = self.faces.iter().enumerate().map(|(i, file)| {
+                let person = Person::new("").image(ImageSource::path(file));
+                let name = file.file_stem().unwrap_or_default().to_string_lossy().replace(['-', '_'], " ");
+                let path = file.clone();
+                let choose = button(format!("face-{i}"), "")
+                    .bezel(Bezel::Borderless)
+                    .tooltip(name)
+                    .tab_stop(!disabled)
+                    .disabled(disabled)
+                    .size_full()
+                    .on_click(cx.listener(move |form, _, _, cx| form.load(path.clone(), cx)));
+                div()
+                    .relative()
+                    .size(px(44.))
+                    .child(avatar(person, 44.).id(format!("portrait-{i}")))
+                    .child(div().absolute().inset_0().child(choose))
+            });
+            h_flex().w_full().flex_wrap().justify_center().gap(px(8.)).children(buttons)
+        });
+        let error = self
+            .failed
+            .then(|| label("Couldn’t open that picture. Choose another or use initials.").tone(LabelTone::Danger));
+        v_flex()
+            .w_full()
+            .items_center()
+            .gap(px(10.))
+            .child(avatar(person, 80.).id("user-avatar"))
+            .child(h_flex().flex_wrap().justify_center().gap(px(8.)).child(pick).children(more).children(reset))
+            .children(error)
+            .children(choices)
+            .into_any_element()
+    }
+
+    fn passwords(&self, disabled: bool, cx: &Context<Self>) -> AnyElement {
+        let password = self.password.read(cx).text();
+        let confirm = self.confirm.read(cx).text();
+        let entry = |id, title, field, error| {
+            password_entry(
+                id,
+                title,
+                field,
+                self.visible == Some(id),
+                disabled,
+                error,
+                cx.listener(move |form, _, _, cx| {
+                    form.visible = (form.visible != Some(id)).then_some(id);
+                    cx.notify();
+                }),
+            )
+        };
+        let old = (self.mode == Mode::ChangePassword).then(|| entry(OLD, "Current Password", &self.old, None));
+        let title = if self.mode == Mode::Add { "Password" } else { "New Password" };
+        let error = (!password.is_empty()).then(|| password_error(password)).flatten();
+        let new = entry(PASSWORD, title, &self.password, error);
+        let mismatch = (!confirm.is_empty() && confirm != password).then_some("The passwords don’t match.");
+        let again = entry(CONFIRM, "Confirm Password", &self.confirm, mismatch);
+        let (fraction, word) = if password.is_empty() {
+            (0., "Password strength")
+        } else {
+            match strength(password, &[self.name.read(cx).text(), self.login.read(cx).text()]).0 {
+                Strength::Weak => (0.25, "Weak"),
+                Strength::Fair => (0.5, "Fair"),
+                Strength::Good => (0.75, "Good"),
+                Strength::Strong => (1., "Strong"),
+            }
+        };
+        let meter = progress(Some(fraction)).id("user-strength").label(word);
+        let strength = h_flex()
+            .w_full()
+            .gap(px(12.))
+            .items_center()
+            .child(meter)
+            .child(text(word).text_size(px(13.)).text_color(cx.theme().text.secondary));
+        v_flex()
+            .w_full()
+            .gap(px(12.))
+            .children(old)
+            .child(v_flex().w_full().gap(px(4.)).child(new).child(strength))
+            .child(again)
+            .into_any_element()
+    }
+
+    pub fn view(&self, disabled: bool, cx: &Context<Self>) -> AnyElement {
+        let mut parts = v_flex().w_full().gap(px(24.));
+        if matches!(self.mode, Mode::Add | Mode::Profile) {
+            let name = self.name.read(cx).text();
+            let field = text_field(FULL_NAME)
+                .label("Full Name")
+                .bind(&self.name)
+                .tab_stop(!disabled)
+                .disabled(disabled)
+                .w_full()
+                .on_change(cx.listener(|form, event: &TextChanged, window, cx| {
+                    if form.mode == Mode::Add && !form.manual {
+                        let suggested = login_of(&event.text, &form.taken).unwrap_or_default();
+                        form.login.update(cx, |field, cx| field.set_text(suggested, window, cx));
+                    }
+                }));
+            let error = if name.is_empty() { None } else { name_error(name) };
+            let full = form_field("Full Name").w_full().control(field).error(error);
+            let login = (self.mode == Mode::Add).then(|| {
+                let field = text_field(LOGIN)
+                    .label("User Name")
+                    .bind(&self.login)
+                    .tab_stop(!disabled)
+                    .disabled(disabled)
+                    .w_full()
+                    .on_change(cx.listener(|form, event: &TextChanged, _, _| form.manual = !event.text.is_empty()));
+                let login = self.login.read(cx).text();
+                let error = if name.is_empty() && login.is_empty() { None } else { login_error(login, &self.taken) };
+                form_field("User Name").w_full().control(field).error(error)
+            });
+            parts = parts
+                .child(self.picker(disabled, cx))
+                .child(v_flex().w_full().gap(px(12.)).child(full).children(login));
+        }
+        if self.mode != Mode::Profile {
+            parts = parts.child(self.passwords(disabled, cx));
+        }
+        if self.mode == Mode::Add {
+            let admin = switch("user-admin")
+                .label("Administrator")
+                .checked(self.admin)
+                .tab_stop(!disabled)
+                .disabled(disabled)
+                .on_toggle(cx.listener(|form, event: &Toggled, _, cx| {
+                    form.admin = event.checked;
+                    cx.notify();
+                }));
+            parts = parts.child(
+                h_flex()
+                    .w_full()
+                    .min_h(px(54.))
+                    .px(px(16.))
+                    .gap(px(12.))
+                    .items_center()
+                    .rounded(px(12.))
+                    .bg(cx.theme().surface.raised)
+                    .child(text("Administrator").flex_1())
+                    .child(admin),
+            );
+        }
+        parts.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a missing test control ends the test")]
+    use super::*;
+    use nd::test::{TestApp, click};
+
+    struct Installer(Entity<UserForm>);
+
+    impl Render for Installer {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.update(cx, |form, cx| form.view(false, cx))
+        }
+    }
+
+    fn account() -> Account {
+        Account {
+            id: 501,
+            name: "Jo Martin".into(),
+            login: "jo".into(),
+            kind: AccountKind::Standard,
+            avatar: None,
+            logs_in_by_itself: false,
+            is_locked: false,
+            chooses_password: false,
+        }
+    }
+
+    #[nd::test]
+    fn installer_suggests_a_free_login_and_checks_each_edit(cx: &mut TestApp) {
+        let form = UserForm::add(&[account()], cx);
+        let view = form.clone();
+        let window = cx.open_window_with(WindowOptions::main("installer"), move |_, cx| {
+            cx.new(|cx| {
+                cx.observe(&view, |_, _, cx| cx.notify()).detach();
+                Installer(view)
+            })
+        });
+        cx.run_until_idle();
+        let id = window.id();
+        let write = |cx: &mut TestApp, field: &str, value: &str| {
+            let node = cx.node_with_id(id, field).unwrap().0;
+            cx.emit(node, TextChanged { text: value.to_owned().into() });
+            cx.run_until_idle();
+        };
+        write(cx, FULL_NAME, "Jo Smith");
+        assert_eq!(&**form.read(cx).login.read(cx).text(), "jo2");
+        write(cx, PASSWORD, "two words and 34!");
+        write(cx, CONFIRM, "two words and 34?");
+        assert!(form.read(cx).input(cx).is_none());
+        write(cx, CONFIRM, "two words and 34!");
+        assert!(form.read(cx).valid(cx));
+        for bad in ["jo", "Bad Login", "9name", "a,b", "élise"] {
+            write(cx, LOGIN, bad);
+            assert!(!form.read(cx).valid(cx));
+        }
+        write(cx, LOGIN, "jos");
+        write(cx, FULL_NAME, "Jo, Smith");
+        assert!(!form.read(cx).valid(cx));
+        write(cx, FULL_NAME, "Joseph Smith");
+        click(cx, id, "user-password-reveal");
+        cx.run_until_idle();
+        assert_eq!(form.read(cx).visible, Some(PASSWORD));
+        let admin = cx.node_with_id(id, "user-admin").unwrap().0;
+        cx.emit(admin, Toggled { checked: true });
+        cx.run_until_idle();
+        let Some(Input::Add(new, None)) = form.read(cx).input(cx) else { panic!("no account") };
+        assert_eq!(
+            (new.login.as_str(), new.name.as_str(), new.kind),
+            ("jos", "Joseph Smith", AccountKind::Administrator)
+        );
+        assert!(matches!(new.password, NewPassword::Set(_)));
+        assert!(!new.logs_in_by_itself);
+    }
+}

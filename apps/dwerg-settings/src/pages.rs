@@ -21,9 +21,9 @@ pub struct Place {
 }
 
 /// A thin divider separates groups that have visible pages.
-pub const PAGES: [(&str, &[Page]); 4] = [
+pub const PAGES: [(&str, &[Page]); 5] = [
     ("Connections", &[Page::Network, Page::Bluetooth, Page::Headphones]),
-    ("Devices", &[Page::Displays, Page::Sound, Page::Power, Page::Pointing, Page::Keyboard]),
+    ("Devices", &[Page::Displays, Page::Sound, Page::Printers, Page::Power, Page::Pointing, Page::Keyboard]),
     (
         "Desktop",
         &[
@@ -33,9 +33,9 @@ pub const PAGES: [(&str, &[Page]); 4] = [
             Page::Windows,
             Page::Workspaces,
             Page::Notifications,
-            Page::Apps,
         ],
     ),
+    ("Apps", &[Page::Apps, Page::Plugins]),
     ("System", &[Page::Privacy, Page::Users, Page::Fingerprint, Page::Accessibility, Page::Region, Page::About]),
 ];
 
@@ -47,6 +47,8 @@ pub fn place(page: Page) -> Place {
         Page::Headphones => ("audio-headphones-symbolic", Icon::Volume),
         Page::Displays => ("video-display-symbolic", Icon::Maximize),
         Page::Sound => ("audio-speakers-symbolic", Icon::Volume),
+        Page::Printers => ("printer-symbolic", Icon::Inbox),
+        Page::Plugins => ("application-x-addon-symbolic", Icon::Settings),
         Page::Power => ("system-shutdown-symbolic", Icon::Settings),
         Page::Pointing => ("input-mouse-symbolic", Icon::Hand),
         Page::Keyboard => ("input-keyboard-symbolic", Icon::Code),
@@ -100,7 +102,7 @@ pub fn working() -> impl Iterator<Item = &'static Record> {
 /// Whether this machine has anything that a page is for.
 pub(crate) fn is_there(page: Page, model: &Model) -> bool {
     match page {
-        Page::About | Page::Users => true,
+        Page::About | Page::Users | Page::Printers | Page::Plugins => true,
         Page::Network => model.machine().has_networks(),
         Page::Headphones => {
             let known = model.machine().known();
@@ -132,6 +134,8 @@ fn words(page: Page) -> &'static str {
         }
         Page::Bluetooth => "bluetooth wireless devices headphones pair connect",
         Page::Sound => "sound volume output input device speakers headphones microphone mute apps",
+        Page::Printers => "printers printing queue jobs cancel test page ink toner paper cups add address default",
+        Page::Apps => "apps default applications web mail calendar music video photos text files terminal types mime links start at login startup autostart session.autostart",
         Page::Users => "users accounts name login administrator password profile picture avatar add remove",
         Page::Region => "time date zone language formats region locale automatic network clock ntp",
         _ => "",
@@ -173,6 +177,7 @@ fn groups(page: Page) -> Vec<Together> {
             ("Power Button and Lid", &["power.button", "power.lid"]),
             ("Hibernation", &["power.hibernate-after"]),
             ("Battery", &["power.saver-on-low-battery", "bar.battery-percentage"]),
+            ("Background Apps", &["housekeeping.efficiency-cores"]),
         ],
         Page::Screensaver => &[
             (
@@ -255,7 +260,7 @@ fn groups(page: Page) -> Vec<Together> {
                 ("Live Activities", &["live.lock-screen"]),
             ]
         }
-        Page::Network | Page::Bluetooth | Page::Apps | Page::Users => &[],
+        Page::Network | Page::Bluetooth | Page::Apps | Page::Users | Page::Printers | Page::Plugins => &[],
         Page::Headphones => &[("Connection", &["headphones.auto-connect"])],
         Page::Privacy => &[("Screen Lock", &["lock."]), ("Login", &["session."]), ("Permissions", &["privacy."])],
         Page::Fingerprint => &[("Screen Lock", &["lock.fingerprint"])],

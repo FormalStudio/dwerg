@@ -25,12 +25,15 @@ mod outputs;
 mod pages;
 mod plugins;
 mod prefs;
+mod providers;
 mod reader;
 mod row;
+mod session;
 mod shares;
 mod shortcuts;
 mod sound;
 mod strip;
+mod updates;
 mod window;
 mod windows;
 mod words;
@@ -39,6 +42,7 @@ mod writer;
 
 use std::{cell::OnceCell, rc::Rc};
 
+pub use about_data::SystemInfo;
 pub use bar::{Pin, Program};
 pub use bluetooth::CODE;
 use dwerg_settings::{Level, Page, records};
@@ -55,6 +59,8 @@ pub use reader::{End, Hint, Reader, Step};
 pub use shares::{Recorded, Share};
 pub use shortcuts::{EditCommand, TakeAway};
 pub use strip::MoveItem;
+pub use updates::UpdateStatus;
+pub use window::printers::{PrintRequest, PrintState};
 pub use window::{Choose, Find, Leave, Put, Shown, UseDefault, UseDisplayDefault, View};
 pub use windows::{EditRule, MoveRule, RemoveRule, UseDefaultLayout};
 pub use writer::Asked;
@@ -92,11 +98,12 @@ pub fn run(first: Option<&str>) -> nd::Result<()> {
         model.follow_shares();
         let model = cx.new(|_| model);
         follow(&model, news);
-        let window = open(cx, model, Page::Appearance);
+        model.update(cx, Model::read_power);
+        let window = open(cx, model.clone(), Page::Appearance);
         if let Some(first) = &first {
             window.root().update(cx, |view, cx| view.open(first, cx));
         }
-        obey(window, wishes);
+        obey(window, model, wishes);
     });
     // The last change may still be on its way.
     if let Some(writer) = writer.get() {
@@ -107,12 +114,16 @@ pub fn run(first: Option<&str>) -> nd::Result<()> {
 
 /// Opens the window on a page.
 pub fn open(cx: &mut App, model: Entity<Model>, first: Page) -> WindowHandle<View> {
+    window::bind_keys(cx);
+    fingers::register();
+    open_window(cx, model, first)
+}
+
+fn open_window(cx: &mut App, model: Entity<Model>, first: Page) -> WindowHandle<View> {
     let options = WindowOptions::main("main")
         .title("Settings")
         .size(size(px(1040.), px(760.)))
         .min_size(size(px(320.), px(400.)));
-    window::bind_keys(cx);
-    fingers::register();
     cx.open_window(options, |window, cx| cx.new(|cx| View::new(model, first, window, cx)))
 }
 
@@ -122,15 +133,18 @@ fn is_in_the_file(key: &str) -> bool {
 }
 
 /// Shows what other starts of the app ask for.
-fn obey(window: WindowHandle<View>, wishes: instance::Wishes) {
+fn obey(mut window: WindowHandle<View>, model: Entity<Model>, wishes: instance::Wishes) {
     let next = wishes.asked.clone();
     nd::system::spawn(async move { next.recv().await }, move |wish, cx| {
         let Ok(wish) = wish else { return };
+        if !cx.window_ids().any(|id| id == window.id()) {
+            window = open_window(cx, model.clone(), Page::About);
+        }
         if let Some(wish) = wish {
             window.root().update(cx, |view, cx| view.open(&wish, cx));
         }
         cx.activate_window(window.id());
-        obey(window, wishes);
+        obey(window, model, wishes);
     });
 }
 

@@ -1,6 +1,18 @@
 //! The window: the pages at the side, and the one that is shown or what was found.
 
+#[path = "accessibility.rs"]
+mod accessibility;
+#[path = "default_apps.rs"]
+mod default_apps;
+#[path = "printers.rs"]
+pub(crate) mod printers;
+#[path = "startup.rs"]
+mod startup;
+#[path = "region.rs"]
+mod region;
 mod saver;
+#[path = "users.rs"]
+mod users;
 
 use std::{
     collections::BTreeSet,
@@ -29,7 +41,9 @@ use crate::{
     pages::{homes, is_found, is_there, page, place, title, working},
     plugins::{self, Plugins},
     prefs,
+    providers::{self, PROVIDERS},
     row::{Said, dot, has_page, row, set, trouble},
+    session::{self, RESTORE},
     shares,
     shortcuts::{self, COMMANDS, Draft, EditCommand, TakeAway},
     sound,
@@ -76,6 +90,7 @@ actions!(settings, [Find, Leave, Back]);
 
 /// The keys of the window.
 pub(crate) fn bind_keys(cx: &mut App) {
+    region::register(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-f", Find, Some("Settings")),
         KeyBinding::new("escape", Leave, Some("Settings")),
@@ -92,8 +107,25 @@ pub enum Shown {
     App(String),
     /// Local shell plugins.
     Plugins,
+    /// An installed plugin, by id and display name.
+    Plugin(String, String),
+    /// A CUPS queue, by name and label.
+    Printer(String, String),
+    /// Driverless discovery and manual address entry.
+    AddPrinter,
+    /// MIME types and link schemes.
+    FileTypes,
+    /// Installed apps that can start with the session.
+    AddStartup,
     /// The page on which a setting is chosen, by its key.
     Choice(&'static str),
+    /// One of the system pickers on Time and Region.
+    Region(&'static str),
+    Network(&'static str),
+    /// Firmware release notes for this device.
+    Firmware(String),
+    /// A user profile, password or removal.
+    User(&'static str),
     /// The step in which a finger is added.
     Finger,
     /// All shortcuts.
@@ -109,9 +141,15 @@ impl Shown {
         match self {
             Self::Page(id) => page(id).map_or("Settings", |page| title(page, model)).into(),
             Self::Finger => fingers::title(Page::Fingerprint, model.reader()).into(),
+            Self::Firmware(_) => "Release Notes".into(),
+            Self::Region(title) | Self::Network(title) | Self::User(title) => (*title).into(),
             Self::App(app) => model.name_of(app).into(),
             Self::Shortcuts => "Keyboard Shortcuts".into(),
             Self::Plugins => "Plugins".into(),
+            Self::Plugin(_, label) | Self::Printer(_, label) => label.clone().into(),
+            Self::AddPrinter => "Add Printer".into(),
+            Self::FileTypes => "Other File Types".into(),
+            Self::AddStartup => "Start at Login".into(),
             Self::Command(at) if *at < model.bindings().commands.len() => "Your Own Shortcut".into(),
             Self::Command(_) => "New Shortcut".into(),
             Self::Rule(at) if *at < model.entries(RULES).len() => "Window Rule".into(),
@@ -128,7 +166,19 @@ impl Shown {
             Self::Shortcuts => is_shortcut(record),
             Self::App(_) => record.key.contains('*'),
             Self::Choice(key) => record.key == *key,
-            Self::Plugins | Self::Finger | Self::Command(_) | Self::Rule(_) => false,
+            Self::Plugins
+            | Self::Plugin(..)
+            | Self::Printer(..)
+            | Self::AddPrinter
+            | Self::FileTypes
+            | Self::AddStartup
+            | Self::Finger
+            | Self::Command(_)
+            | Self::Rule(_)
+            | Self::Region(_)
+            | Self::Network(_)
+            | Self::Firmware(_)
+            | Self::User(_) => false,
         }
     }
 
@@ -144,10 +194,16 @@ impl Shown {
         let page = |page: Page| Some(Self::Page(place(page).id));
         match self {
             Self::Page(_) => None,
-            Self::App(_) | Self::Plugins => page(Page::Apps),
+            Self::App(_) | Self::Plugins | Self::FileTypes | Self::AddStartup => page(Page::Apps),
+            Self::Plugin(..) => page(Page::Plugins),
+            Self::Printer(..) | Self::AddPrinter => page(Page::Printers),
             Self::Choice(key) if key.starts_with(KEYS) => Some(Self::Shortcuts),
             Self::Choice(key) => record(key).and_then(|record| page(record.about.page)),
             Self::Finger => page(Page::Fingerprint),
+            Self::Region(_) => page(Page::Region),
+            Self::Network(_) => page(Page::Network),
+            Self::Firmware(_) => page(Page::About),
+            Self::User(_) => page(Page::Users),
             Self::Shortcuts => page(Page::Keyboard),
             Self::Command(_) => Some(Self::Shortcuts),
             Self::Rule(_) => page(Page::Windows),
@@ -158,6 +214,7 @@ impl Shown {
     fn page(&self) -> Option<&'static str> {
         match self {
             Self::Page(id) => Some(id),
+            Self::Plugins => Some(Page::Plugins.id()),
             shown => shown.above()?.page(),
         }
     }
@@ -211,6 +268,7 @@ pub struct View {
     left: String,
     /// What there is to choose from, once it has been read.
     installed: Option<Rc<Installed>>,
+    engines: dwerg_services::engines::Engines,
     /// How often that was read.
     reads: u64,
     /// The font that is looked at, before it is chosen.
@@ -228,8 +286,15 @@ pub struct View {
     rule: RuleDraft,
     displays: Entity<Displays>,
     pub(crate) battery_range: usize,
-    system: Option<crate::about::System>,
+    pub(crate) system: Option<crate::about::System>,
+    pub(crate) device: crate::about::Device,
+    region: region::Region,
+    people: users::People,
     plugins: Entity<Plugins>,
+    printing: printers::Printing,
+    applications: default_apps::Applications,
+    address: Entity<TextFieldState>,
+    filter_apps: Entity<TextFieldState>,
     /// Where in the bar an item is dragged to.
     held: Entity<Held>,
     joining: Joining,
@@ -302,11 +367,24 @@ impl View {
             field
         };
         let (families, keys, names) = (field("Search Fonts"), field("Search Shortcuts"), field("Search"));
-        let joining = Joining { to: None, password: field("Password") };
+        let joining = Joining {
+            to: None,
+            password: field("Password"),
+            visible: false,
+            submitted: false,
+            visit: None,
+            details: None,
+        };
+        let address = field("Printer address");
+        let filter_apps = field("Search");
         let (code, token) = (field("Code"), field("App Token"));
         let (name, command) = (field("Terminal"), field("foot --maximized"));
         let draft = Draft { name, command, shortcut: field("Super+Shift+A"), was: None };
         let rule = RuleDraft { app: field("Name or ID"), title: field("Any Title"), does: Table::new(), was: None };
+        cx.observe(&joining.password, |this, field, cx| {
+            this.joining.submitted = field.read(cx).last_event() == Some(nd::components::TextEvent::Submitted);
+        })
+        .detach();
         cx.observe(&token, |this, token, cx| this.had_token |= !token.read(cx).text().is_empty()).detach();
         // One that is chosen may be in the list no longer.
         cx.observe(&names, |this, _, _| this.layout = None).detach();
@@ -329,8 +407,11 @@ impl View {
         // twice does not want to wait for that.
         let this = cx.weak_entity();
         window.on_should_close(move |_, cx| {
-            let waits = this
-                .update(cx, |this, _| this.kept == Some(Kept::Saving) && !std::mem::replace(&mut this.closes, true));
+            let waits = this.update(cx, |this, cx| {
+                // The app outlives its window while it installs updates, and polkit's authorization with it.
+                this.lock_users(cx);
+                this.kept == Some(Kept::Saving) && !std::mem::replace(&mut this.closes, true)
+            });
             !waits.unwrap_or(false)
         });
         let shown = Shown::Page(place(first).id);
@@ -339,6 +420,10 @@ impl View {
         }
         if first == Page::About {
             Self::read_system(cx);
+            model.update(cx, Model::read_updates);
+        }
+        if first == Page::Region {
+            Self::read_region(cx);
         }
         if shown.names_apps() {
             Self::read_programs(cx);
@@ -353,6 +438,7 @@ impl View {
             is_to_find: false,
             left: String::new(),
             installed: None,
+            engines: Default::default(),
             reads: 0,
             font: None,
             families,
@@ -364,7 +450,14 @@ impl View {
             displays,
             battery_range: 0,
             system: None,
+            device: Default::default(),
+            region: region::Region::default(),
+            people: users::People::default(),
             plugins,
+            printing: Default::default(),
+            applications: Default::default(),
+            address,
+            filter_apps,
             held,
             joining,
             code,
@@ -388,6 +481,13 @@ impl View {
         }
     }
 
+    /// Uses an alternate installation directory for local plugins.
+    pub fn use_plugins(&mut self, root: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.plugins = cx.new(|_| Plugins::at(root));
+        cx.observe(&self.plugins, |_, _, cx| cx.notify()).detach();
+        self.plugins.update(cx, Plugins::refresh);
+    }
+
     /// Shows a page by its id, or a setting by its key, as soon as the window draws.
     pub fn open(&mut self, wanted: &str, cx: &mut Context<Self>) {
         self.wanted = Some(wanted.to_owned());
@@ -403,11 +503,14 @@ impl View {
         if let Some(page) = page(wanted) {
             return self.show(Shown::Page(page.id()), window, cx);
         }
+        if wanted == "other-file-types" {
+            return self.show(Shown::FileTypes, window, cx);
+        }
+        if wanted == "add-startup" {
+            return self.show(Shown::AddStartup, window, cx);
+        }
         if wanted == "workspace-names" {
             return self.choose(workspaces::NAMES, window, cx);
-        }
-        if wanted == "plugins" {
-            return self.show(Shown::Plugins, window, cx);
         }
         if wanted == TOKEN {
             self.show(Shown::Page(place(Page::Bar).id), window, cx);
@@ -463,6 +566,9 @@ impl View {
 
     /// Shows a page.
     pub fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        if shown.page() == Some(Page::Region.id()) && self.shown.page() != shown.page() {
+            Self::read_region(cx);
+        }
         if shown != Shown::Finger {
             self.model.update(cx, Model::stop_adding);
         }
@@ -470,8 +576,13 @@ impl View {
         if shown == Shown::Shortcuts && !matches!(self.shown, Shown::Choice(_) | Shown::Command(_)) {
             self.keys.update(cx, |keys, cx| keys.set_text("", window, cx));
         }
-        let is_of_apps =
-            |shown: &Shown| matches!(shown, Shown::App(_) | Shown::Plugins) || *shown == Shown::Page(Page::Apps.id());
+        if shown == Shown::AddPrinter {
+            self.address.update(cx, |address, cx| address.set_text("", window, cx));
+        }
+        if matches!(shown, Shown::FileTypes | Shown::AddStartup) {
+            self.filter_apps.update(cx, |filter, cx| filter.set_text("", window, cx));
+        }
+        let is_of_apps = |shown: &Shown| shown.page() == Some(Page::Apps.id()) || *shown == Shown::Plugins;
         if !is_of_apps(&self.shown) || !is_of_apps(&shown) {
             self.names.update(cx, |names, cx| names.set_text("", window, cx));
         }
@@ -480,6 +591,9 @@ impl View {
         self.kept = self.kept.filter(|kept| *kept == Kept::Saving);
         if matches!(&shown, Shown::Choice(key) if appearance::is_wallpaper(key)) {
             self.model.update(cx, |model, _| model.scan_wallpapers(true));
+        }
+        if matches!(self.shown, Shown::User(_)) {
+            self.leave_editor();
         }
         self.shown = shown;
         self.gesture = None;
@@ -499,9 +613,12 @@ impl View {
             self.model.update(cx, |model, cx| model.ask(Ask::RetryHeadphones, cx));
         }
         if self.shown == Shown::Page(Page::About.id()) {
-            Self::read_system(cx);
+            if self.system.is_none() {
+                Self::read_system(cx);
+            }
+            self.model.update(cx, Model::read_updates);
         }
-        if self.shown == Shown::Plugins || self.shown == Shown::Page(Page::Windows.id()) {
+        if matches!(self.shown, Shown::Plugins | Shown::Page("plugins" | "windows")) {
             self.plugins.update(cx, Plugins::refresh);
         }
         if self.shown.names_apps() {
@@ -547,6 +664,9 @@ impl View {
     fn keep_private(&mut self, cx: &App) {
         let machine = self.model.read(cx).machine();
         let is_private = self.joining.to.is_some()
+            || self.joining.details.is_some()
+            || self.joining.visit.as_ref().is_some_and(|visit| visit.read(cx).private(cx))
+            || matches!(self.shown, Shown::User(_))
             || machine.wants_password().is_some()
             || machine.known().bluetooth.pairing.is_some()
             || self.had_token
@@ -593,9 +713,53 @@ impl View {
         });
     }
 
+    fn visit_network(&mut self, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.shown, Shown::Network(_)) {
+            if hidden {
+                self.stop_joining(window, cx);
+                self.shown = Shown::Page(Page::Network.id());
+            } else if self.joining.details.as_ref().is_none_or(|d| d.read(cx).done()) {
+                self.show(Shown::Page(Page::Network.id()), window, cx);
+            }
+        }
+        if self.sees(Page::Network, cx) {
+            let visit = self.joining.visit.get_or_insert_with(|| {
+                let visit = network::Visit::new(cx);
+                cx.observe(&visit, |_, _, cx| cx.notify()).detach();
+                visit
+            });
+            visit.update(cx, |visit, cx| visit.sync(&self.model, cx));
+        } else {
+            self.joining.visit = None;
+        }
+        let field = self.joining.password.read(cx);
+        if std::mem::take(&mut self.joining.submitted) && !hidden {
+            if let Some(details) = &self.joining.details {
+                details.update(cx, |d, cx| d.submit(window, cx));
+            } else {
+                let machine = self.model.read(cx).machine();
+                let target = self
+                    .joining
+                    .to
+                    .as_ref()
+                    .and_then(|(name, _)| machine.network(name))
+                    .or_else(|| machine.wants_password());
+                if let Some(n) = target
+                    && self.joining.asks(n, machine)
+                    && dwerg_setup::wifi::can_be_password(n.security, field.text())
+                {
+                    self.join(Wish::Send(n.ssid.clone()), window, cx);
+                }
+            }
+        }
+    }
+
     /// Forgets the password that is typed, and what it was for.
     fn stop_joining(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.joining.to = None;
+        self.joining.visible = false;
+        self.joining.submitted = false;
+        self.joining.details = None;
         self.joining.password.update(cx, |password, cx| password.set_text("", window, cx));
         self.model.update(cx, Model::forget_refused);
     }
@@ -638,26 +802,49 @@ impl View {
 
     /// Joins or leaves a network.
     fn join(&mut self, wish: Wish, window: &mut Window, cx: &mut Context<Self>) {
+        match &wish {
+            Wish::Reveal => {
+                self.joining.visible = !self.joining.visible;
+                cx.notify();
+                return;
+            }
+            Wish::Open(target) => {
+                self.show(Shown::Network(target.title()), window, cx);
+                let details = network::Details::new(target.clone(), self.joining.password.clone(), cx);
+                cx.observe(&details, |_, _, cx| cx.notify()).detach();
+                self.joining.details = Some(details);
+                cx.notify();
+                return;
+            }
+            Wish::SignIn(name) => {
+                if let Some(visit) = &self.joining.visit {
+                    visit.update(cx, |v, cx| v.open(name, cx));
+                }
+                return;
+            }
+            _ => {}
+        }
         let machine = self.model.read(cx).machine();
         let network = match &wish {
-            Wish::Join(name) | Wish::Send(name) | Wish::Leave(name) => machine.network(name).cloned(),
-            Wish::Stop => None,
+            Wish::Join(name, security) => machine.network(name).filter(|it| it.security == *security).cloned(),
+            Wish::Send(name) | Wish::Leave(name) => machine.network(name).cloned(),
+            _ => None,
         };
         let is_its = network.as_ref().is_some_and(|network| self.joining.asks(network, machine));
         let typed = Zeroizing::new(self.joining.password.read(cx).text().to_string());
         self.stop_joining(window, cx);
         let ask = network.and_then(|network| match wish {
-            Wish::Join(_) if network.known || !network.security.is_secured() || network.security.is_enterprise() => {
+            Wish::Join(..) if network.known || !network.security.is_secured() || network.security.is_enterprise() => {
                 Some(Ask::Join(network, None))
             }
-            Wish::Join(name) => {
+            Wish::Join(name, _) => {
                 self.joining.to = Some((name, network.security));
                 focus(PASSWORD, window);
                 None
             }
             Wish::Send(_) => is_its.then(|| Ask::Join(network, Some(typed))),
             Wish::Leave(_) => Some(Ask::Leave(network)),
-            Wish::Stop => None,
+            _ => None,
         });
         if let Some(ask) = ask {
             self.model.update(cx, |model, cx| model.ask(ask, cx));
@@ -674,8 +861,20 @@ impl View {
         self.families.update(cx, |families, cx| families.set_text("", window, cx));
         self.draft.shortcut.update(cx, |typed, cx| typed.set_text("", window, cx));
         self.names.update(cx, |names, cx| names.set_text("", window, cx));
-        if key == PINNED {
+        if key == PINNED || key == PROVIDERS {
             Self::read_programs(cx);
+        }
+        if key == PROVIDERS {
+            let this = cx.weak_entity();
+            nd::system::spawn(async { providers::all() }, move |providers, cx| {
+                let _ = this.update(cx, |this, cx| this.offer_providers(providers, cx));
+            });
+        }
+        if key == LAYOUTS {
+            let this = cx.weak_entity();
+            nd::system::spawn(async { dwerg_services::engines::Engines::read() }, move |engines, cx| {
+                let _ = this.update(cx, |this, cx| this.offer_engines(engines, cx));
+            });
         }
         if appearance::has_page(record) && !appearance::is_wallpaper(key) {
             // Something may have been installed since the last time. What was there is shown until this is read.
@@ -696,9 +895,9 @@ impl View {
 
     fn read_system(cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        nd::system::spawn(async { crate::about::System::read() }, move |system, cx| {
+        nd::system::spawn(crate::about::System::read(), move |system, cx| {
             let _ = this.update(cx, |this, cx| {
-                this.system = Some(system);
+                this.system.get_or_insert(system);
                 cx.notify();
             });
         });
@@ -714,6 +913,11 @@ impl View {
     /// Takes the apps that are installed.
     pub fn offer_programs(&mut self, programs: Vec<Program>, cx: &mut Context<Self>) {
         self.model.update(cx, |model, cx| model.offer_programs(programs, cx));
+    }
+
+    /// Takes the apps that find something for the overview, each with whether it does so unasked.
+    pub fn offer_providers(&mut self, providers: Vec<(String, bool)>, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| model.offer_providers(providers, cx));
     }
 
     /// Takes what there is to choose from.
@@ -832,7 +1036,29 @@ impl View {
         };
         match &self.shown {
             Shown::Choice(key) => return self.choice(key, is_narrow, cx),
-            Shown::Plugins => {
+            Shown::Firmware(device) => return crate::updates::notes(device, &self.model, is_narrow, cx),
+            Shown::User(_) => return self.users_page(is_narrow, cx),
+            Shown::Region(title) => return self.region_picker(title, is_narrow, cx),
+            Shown::Network(_) => {
+                if let Some(details) = &self.joining.details {
+                    let weak = cx.weak_entity();
+                    let back = Rc::new(move |window: &mut Window, cx: &mut App| {
+                        let _ = weak.update(cx, |this, cx| this.show(Shown::Page(Page::Network.id()), window, cx));
+                    });
+                    let reduced = cx.reduce_motion()
+                        || self.model.read(cx).now("motion.reduced").and_then(Value::as_bool) == Some(true);
+                    return details.update(cx, |details, cx| details.page(is_narrow, reduced, back, cx));
+                }
+            }
+            Shown::AddPrinter => groups.extend(self.add_printer(cx)),
+            Shown::Printer(name, _) => groups.extend(self.queue(name, cx)),
+            Shown::FileTypes => groups.extend(self.file_types(cx)),
+            Shown::AddStartup => groups.extend(self.choose_startup(cx)),
+            Shown::Plugin(id, _) => {
+                let layout = record(plugins::LAYOUT).map(|record| self.row(record, &record.key, is_narrow, cx));
+                groups.extend(plugins::details(&self.plugins, id, layout, cx));
+            }
+            Shown::Plugins | Shown::Page("plugins") => {
                 let layout = record(plugins::LAYOUT)
                     .filter(|_| self.plugins.read(cx).has_layouts(self.model.read(cx)))
                     .map(|record| self.row(record, &record.key, is_narrow, cx));
@@ -849,17 +1075,21 @@ impl View {
                 let rows = |level| {
                     on(level).map(|record| self.row(record, &record.key_of(app), is_narrow, cx)).collect::<Vec<_>>()
                 };
+                groups.extend(self.defaults_for(app, cx));
                 groups.push(prefs::group(None).rows(rows(Level::Shown)));
                 advanced = rows(Level::Advanced);
             }
             Shown::Page(id) => {
                 if *id == place(Page::Apps).id {
+                    groups.extend(self.default_apps(cx));
+                    groups.extend(self.startup(cx));
                     groups.push(self.apps(cx));
                 }
                 if *id == place(Page::Fingerprint).id {
                     groups.extend(fingers::groups(&self.model, cx));
                 }
                 match page(id) {
+                    Some(Page::Users) => return self.users_page(is_narrow, cx),
                     Some(Page::Network) => {
                         let this = cx.weak_entity();
                         let does: network::Does = Rc::new(move |wish, window, cx| {
@@ -875,14 +1105,10 @@ impl View {
                         groups.extend(bluetooth::groups(&self.code, &does, &self.model, cx));
                     }
                     Some(Page::Headphones) => groups.extend(crate::headphones::groups(&self.model, cx)),
-                    Some(Page::About) => groups.extend(crate::about::groups(self.system.as_ref(), is_narrow, cx)),
-                    Some(Page::Power) => {
-                        let battery = self.model.read(cx).battery();
-                        if let Some(battery) = battery {
-                            groups.extend(crate::battery::groups(battery, self.battery_range, is_narrow, cx));
-                        }
-                    }
+                    Some(Page::About) => groups.extend(crate::about::device(self, is_narrow, cx)),
+                    Some(Page::Power) => groups.extend(crate::battery::modes(&self.model, cx)),
                     Some(Page::Sound) => groups.extend(sound::groups(&self.model, cx)),
+                    Some(Page::Printers) => return self.printers(cx),
                     _ => {}
                 }
                 let displays = if *id == place(Page::Displays).id {
@@ -896,6 +1122,12 @@ impl View {
                     groups.push(prefs::group(None).above(self.saver_screen(is_narrow, cx)));
                 }
                 for (title, mut records) in page(id).map(homes).unwrap_or_default() {
+                    if let Some(record) = records.iter().find(|r| r.key == "updates.check") {
+                        let schedule = self.row(record, &record.key, is_narrow, cx);
+                        groups.extend(crate::updates::group(title, &self.model, schedule, is_narrow, cx));
+                        continue;
+                    }
+                    let is_care = records.iter().any(|r| r.key == crate::battery::LIMIT);
                     if *id == Page::Screensaver.id()
                         && records.iter().any(|r| r.key == "power.screensaver")
                         && let Some(lock) = record("lock.on-screensaver")
@@ -904,6 +1136,7 @@ impl View {
                     }
                     records.retain(|record| {
                         !is_shortcut(record)
+                            && self.model.read(cx).care.supports(&record.key)
                             && (record.key != plugins::LAYOUT || self.plugins.read(cx).has_layouts(self.model.read(cx)))
                     });
                     let is_playing = records.iter().any(|record| record.key.starts_with("now-playing."));
@@ -914,6 +1147,12 @@ impl View {
                     let has_pictures =
                         |record: &&Record| [appearance::STYLE, LAYOUT, EDGE, saver::STYLE].contains(&&*record.key);
                     let (pictures, here): (Vec<_>, Vec<_>) = here.partition(has_pictures);
+                    if *id == Page::Region.id() {
+                        if !here.is_empty() {
+                            groups.push(self.region_group(title, &here, is_narrow, cx));
+                        }
+                        continue;
+                    }
                     if here.iter().any(|record| record.key == RULES) {
                         let is_marked = self.marked() == Some(RULES);
                         groups.push(windows::rules(is_marked, self.is_locked(cx), &self.model, cx));
@@ -932,9 +1171,18 @@ impl View {
                         let row = self.row(record, &record.key, is_narrow, cx);
                         let is_gesture = gestures::is_gesture(&record.key);
                         rows.push(if is_gesture { self.row_of_gesture(row, &record.key, cx) } else { row });
+                        if record.key == RESTORE {
+                            rows.push(session::forget(&self.model, cx));
+                        }
+                        if record.key == "accessibility.large-text" {
+                            rows.push(self.accessibility_link("fonts.scale", "Text Size", cx));
+                        }
                         if record.key == BUTTONS {
                             rows.extend(windows::own_buttons(self.is_locked(cx), &self.model, cx));
                         }
+                    }
+                    if *id == Page::Accessibility.id() && title == "Typing" {
+                        rows.push(self.accessibility_link("keyboard.repeat", "Repeat Keys", cx));
                     }
                     let mut group = prefs::group((!title.is_empty()).then(|| title.into())).rows(rows);
                     if let Some(picture) = is_of_gestures.then(|| self.gesture(cx)).flatten() {
@@ -964,6 +1212,12 @@ impl View {
                     if is_playing {
                         groups.extend(self.token(cx));
                     }
+                    if is_care && let Some(battery) = self.model.read(cx).battery() {
+                        groups.extend(crate::battery::groups(battery, self.battery_range, is_narrow, cx));
+                    }
+                }
+                if *id == Page::About.id() {
+                    groups.extend(crate::about::groups(self.system.as_ref(), is_narrow, cx));
                 }
                 if *id == place(Page::Privacy).id {
                     groups.push(shares::group(&self.model, cx));
@@ -988,13 +1242,17 @@ impl View {
                 }));
             }
         }
+        if self.shown == Shown::Page(Page::Accessibility.id()) {
+            let click = self.accessibility_link("mouse.double-click", "Double Click Time", cx);
+            groups.push(prefs::group(Some("Pointing".into())).rows([click]));
+        }
         if !advanced.is_empty() {
             groups.push(self.advanced(advanced, cx));
         }
         let mut groups: Vec<_> =
             groups.into_iter().filter(|group| !group.is_empty()).map(|group| group.build(cx)).collect();
         // Some pages have nothing of the user's file.
-        if working().any(|record| self.shown.has(record)) {
+        if working().any(|record| self.shown.has(record) && self.model.read(cx).software.supports(&record.key)) {
             groups.push(self.reset(cx));
         }
         prefs::page(format!("{:?}", self.shown), is_narrow, groups)
@@ -1198,6 +1456,9 @@ impl View {
         if key == TILES {
             return prefs::page(id, is_narrow, bar::tiles(record, self.is_locked(cx), &self.model, cx));
         }
+        if key == PROVIDERS {
+            return prefs::page(id, is_narrow, providers::page(record, self.is_locked(cx), &self.model, cx));
+        }
         if key == PINNED {
             let is_locked = self.is_locked(cx);
             let programs = self.model.read(cx).programs();
@@ -1336,20 +1597,22 @@ impl View {
     fn layouts(&self, record: &'static Record, id: String, is_narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let wanted = self.names.read(cx).text().trim().to_owned();
         let (mut parts, others) = keyboard::layouts(record, &wanted, self.is_locked(cx), &self.model, cx);
+        parts.extend(keyboard::methods(&self.engines, &wanted, self.is_locked(cx), &self.model, cx));
         let Some(others) = others else { return prefs::page(id, is_narrow, parts) };
         parts.push(self.names_field("Search Layouts", cx));
         if others.is_empty() {
             parts.push(nothing_found(&wanted));
             return prefs::page(id, is_narrow, parts);
         }
-        let nodes = others.into_iter().map(|(name, label)| source_node(name, label));
-        let list = source_list("layouts").nodes(nodes).selected_opt(self.layout.clone().map(Into::into)).on_select(
+        let list = dwerg_setup_ui::layout_picker::list(
+            others,
+            self.layout.clone(),
             cx.listener(|this, to: &SourceSelected, _, cx| {
                 this.layout = Some(to.id.to_string());
                 cx.notify();
             }),
         );
-        parts.push(div().flex_1().min_h_0().w_full().child(list).into_any_element());
+        parts.push(list);
         prefs::still_page(id, is_narrow, parts)
     }
 
@@ -1402,7 +1665,7 @@ impl View {
                 .control(button);
             row.on_press(move |window, cx| press(window, cx)).build(cx)
         };
-        self.of_apps(None, row, cx)
+        self.of_apps("Installed Apps", row, cx)
     }
 
     /// What the user has changed on what is shown, and can change here.
@@ -1471,17 +1734,30 @@ impl View {
         let mut found = search(text);
         found.retain(|record| {
             record.about.more.waits.is_none()
+                && self.model.read(cx).care.supports(&record.key)
+                && self.model.read(cx).software.supports(&record.key)
                 && is_there(record.about.page, self.model.read(cx))
                 && (record.key != plugins::LAYOUT || self.plugins.read(cx).has_layouts(self.model.read(cx)))
         });
-        let live: Vec<_> = [Page::Network, Page::Bluetooth, Page::Headphones, Page::Sound, Page::About]
-            .into_iter()
-            .filter(|page| is_there(*page, self.model.read(cx)) && is_found(*page, text))
-            .collect();
+        let live: Vec<_> = [
+            Page::Network,
+            Page::Bluetooth,
+            Page::Headphones,
+            Page::Sound,
+            Page::Printers,
+            Page::Apps,
+            Page::Power,
+            Page::About,
+            Page::Region,
+            Page::Users,
+        ]
+        .into_iter()
+        .filter(|page| is_there(*page, self.model.read(cx)) && is_found(*page, text))
+        .collect();
         let mut pages: Vec<Page> = live.clone();
-        let show_plugins = plugins::matches(text);
+        let show_plugins = plugins::matches(text) || self.plugins.read(cx).contains(text);
         if show_plugins {
-            pages.push(Page::Apps);
+            pages.push(Page::Plugins);
         }
         for record in &found {
             if !pages.contains(&record.about.page) {
@@ -1508,7 +1784,7 @@ impl View {
                 .control(open)
                 .build(cx)
             });
-            let plugins = (page == Page::Apps && show_plugins).then(|| {
+            let plugins = (page == Page::Plugins && show_plugins).then(|| {
                 prefs::row("plugins-row".into(), "Plugins").control(self.plugins_button("Open Plugins", cx)).build(cx)
             });
             prefs::group(Some(name.into())).icon(place.icon).rows(to_page).rows(plugins).rows(rows).build(cx)
@@ -1523,6 +1799,10 @@ impl View {
             return vec![self.row(record, &record.key, is_narrow, cx)];
         }
         let label = words::found(record, self.model.read(cx)).to_owned();
+        if record.key == region::WORLD {
+            let open = self.opens(record.key.clone(), "Open World Clocks", Page::Region, cx);
+            return vec![prefs::row(format!("{}-row", record.key), label).control(open).build(cx)];
+        }
         if record.key == DISPLAYS && !self.model.read(cx).outputs().is_empty() {
             let open = self.opens(record.key.clone(), "Open Displays", Page::Displays, cx);
             return vec![prefs::row(format!("{}-row", record.key), label).control(open).build(cx)];
@@ -1546,13 +1826,12 @@ impl View {
             return vec![prefs::row(format!("{}-row", record.key), label).control(open).build(cx)];
         }
         if !record.key.contains('*') {
-            return vec![row(
-                Said { label, is_found: true, is_narrow, ..Said::default() },
-                record,
-                &record.key,
-                &self.model,
-                cx,
-            )];
+            let said = Said { label, is_found: true, is_narrow, ..Said::default() };
+            let mut rows = vec![row(said, record, &record.key, &self.model, cx)];
+            if record.key == RESTORE {
+                rows.push(session::forget(&self.model, cx));
+            }
+            return rows;
         }
         let apps: Vec<_> = self.model.read(cx).apps().into_iter().map(ToOwned::to_owned).collect();
         if apps.is_empty() {
@@ -1597,6 +1876,12 @@ impl View {
     fn ends(&self, cx: &mut Context<Self>) -> Vec<Button> {
         if self.is_searching(cx) {
             return Vec::new();
+        }
+        if self.shown.page() == Some(Page::Users.id()) {
+            return self.user_buttons(cx);
+        }
+        if let Shown::Region(title) = self.shown {
+            return vec![self.region_apply(title, cx)];
         }
         if self.shown == Shown::Page(Page::Apps.id()) {
             return vec![self.plugins_button("Plugins", cx)];
@@ -1717,6 +2002,10 @@ impl Render for View {
         let is_list = part == Some(Part::List) && !is_searching;
         self.watch_saver(!is_list && !is_searching && self.shown == Shown::Page(Page::Screensaver.id()), cx);
         self.follow_bluetooth(window, cx);
+        self.visit_users(!is_list && !is_searching && self.shown.page() == Some(Page::Users.id()), cx);
+        self.visit_network(is_list || is_searching, window, cx);
+        self.visit_printing(!is_list && !is_searching, cx);
+        self.visit_apps(!is_list && !is_searching, cx);
         self.keep_private(cx);
         // A password that is typed goes when its page can not be seen.
         let is_typed = self.joining.to.is_some() || !self.joining.password.read(cx).text().is_empty();
@@ -1753,6 +2042,7 @@ impl Render for View {
         };
         let window = scaffold()
             .key_context("Settings")
+            .on_action(cx.listener(|this, change: &region::ChangeClock, _, cx| this.change_clock(change, cx)))
             .on_action(cx.listener(|this, UseDefault(key): &UseDefault, _, cx| {
                 this.model.update(cx, |model, cx| model.set(key, None, cx));
             }))
@@ -1810,7 +2100,19 @@ impl Render for View {
                 }
                 if matches!(
                     this.shown,
-                    Shown::Choice(_) | Shown::Plugins | Shown::Finger | Shown::Command(_) | Shown::Rule(_)
+                    Shown::Choice(_)
+                        | Shown::Region(_)
+                        | Shown::Network(_)
+                        | Shown::User(_)
+                        | Shown::Plugins
+                        | Shown::Plugin(..)
+                        | Shown::Printer(..)
+                        | Shown::AddPrinter
+                        | Shown::FileTypes
+                        | Shown::AddStartup
+                        | Shown::Finger
+                        | Shown::Command(_)
+                        | Shown::Rule(_)
                 ) {
                     this.back(window, cx);
                 } else {

@@ -13,7 +13,8 @@ use dwerg_services::{
     machine::{Ask, Told, network::Failure},
 };
 use dwerg_settings::{
-    Display, Mistake, Monitor, Origin, Record, SaidOf, Settings, Watch, is_read_only, of_monitors, records, value_in,
+    Display, Mistake, Monitor, Origin, Record, SaidOf, Settings, Watch, is_read_only, of_monitors, records,
+    session_beside, value_in,
 };
 use dwerg_ui::{fingerprint::Progress, style::Style};
 use nd::prelude::*;
@@ -27,6 +28,7 @@ use crate::{
     machine::{self, Machine, Request, Voice},
     outputs,
     reader::{self, End, Hint, Order, Orders, Reader, Step},
+    session,
     shares::{self, Share},
     shortcuts::Bindings,
     writer::{Arranged, Asked, TIME, Writer},
@@ -81,6 +83,8 @@ pub enum News {
     Shares(Vec<Share>),
     /// This one still may, by its id, though it was to ask again.
     StillShares(String),
+    /// What was kept of the session is thrown away, or is not for this reason.
+    Forgotten(Result<(), String>),
 }
 
 /// A finger that is being added.
@@ -157,6 +161,10 @@ struct Refused {
 /// The settings and what the pages need to change them.
 pub struct Model {
     file: PathBuf,
+    /// Where the windows of a session are kept.
+    session: Option<PathBuf>,
+    /// What came of the wish to throw that away.
+    session_forgotten: Option<Result<(), String>>,
     settings: Settings,
     table: Table,
     mistakes: Vec<Mistake>,
@@ -184,12 +192,15 @@ pub struct Model {
     fingers: Option<Orders>,
     /// The apps that are installed, once they are read.
     programs: Option<Vec<Program>>,
+    providers: Option<Vec<(String, bool)>>,
     shares: Vec<Share>,
     still_shares: Option<String>,
     forgets: Option<Sender<shares::Order>>,
     machine: Machine,
     pub(crate) adaptive: crate::headphones::Drafts,
     battery: Option<Battery>,
+    pub(crate) care: crate::battery::Care,
+    pub(crate) software: crate::updates::Software,
     bindings: Bindings,
     writer: Arc<Writer>,
     _watch: Option<Watch>,
@@ -204,6 +215,7 @@ impl Model {
     /// The same, where displays wait so long for an answer.
     pub fn open_for(file: &Path, kept: Option<PathBuf>, time: Duration) -> (Self, Receiver<News>) {
         let (sender, news) = async_channel::unbounded();
+        let session = kept.as_deref().map(session_beside);
         let writer = Arc::new(Writer::start(file, kept.clone(), sender.clone(), time));
         let (to, of) = (sender, file.to_owned());
         let changed = move |settings, mistakes| {
@@ -214,6 +226,8 @@ impl Model {
         let watch = watch.inspect_err(|error| tracing::error!("{} is not followed: {error}", file.display())).ok();
         let mut model = Self {
             file: file.to_owned(),
+            session,
+            session_forgotten: None,
             table: settings.table(),
             settings,
             mistakes,
@@ -235,12 +249,15 @@ impl Model {
             not_removed: None,
             fingers: None,
             programs: None,
+            providers: None,
             shares: Vec::new(),
             still_shares: None,
             forgets: None,
             machine: Machine::default(),
             adaptive: Default::default(),
             battery: None,
+            care: Default::default(),
+            software: Default::default(),
             bindings: Bindings::default(),
             writer,
             _watch: watch,
@@ -252,6 +269,17 @@ impl Model {
     /// The thread that writes, to wait for at the end.
     pub(crate) fn writer(&self) -> Arc<Writer> {
         self.writer.clone()
+    }
+
+    /// Has what is kept of the session thrown away. [`News::Forgotten`] says what came of it.
+    pub(crate) fn forget_session(&mut self, cx: &mut Context<Self>) {
+        self.session_forgotten = None;
+        session::forget_saved(self.session.clone(), self.writer.news());
+        cx.notify();
+    }
+
+    pub(crate) fn session_forgotten(&self) -> Option<&Result<(), String>> {
+        self.session_forgotten.as_ref()
     }
 
     /// Takes what a thread says.
@@ -298,6 +326,7 @@ impl Model {
                     }
                 }
             }
+            News::Forgotten(result) => self.session_forgotten = Some(result),
             News::Outputs(outputs) => {
                 // The places in this are those of the displays before.
                 self.arranged.clear();
@@ -551,6 +580,13 @@ impl Model {
 
     /// Changes a key, or takes it out of the file.
     pub fn set(&mut self, key: &str, value: Option<Value>, cx: &mut Context<Self>) {
+        if self.apply_power(key, value.as_ref(), cx) {
+            return;
+        }
+        self.write_value(key, value, cx);
+    }
+
+    pub(crate) fn write_value(&mut self, key: &str, value: Option<Value>, cx: &mut Context<Self>) {
         self.refused.remove(key);
         self.last += 1;
         let was = match self.changes.get(key) {
@@ -568,6 +604,11 @@ impl Model {
     /// Says beside a control why it did not take something.
     pub fn refuse(&mut self, key: &str, error: String, cx: &mut Context<Self>) {
         self.refused.insert(key.to_owned(), Refused { error, value: None });
+        cx.notify();
+    }
+
+    pub(crate) fn power_refused(&mut self, key: &str, error: String, value: Option<Value>, cx: &mut Context<Self>) {
+        self.refused.insert(key.to_owned(), Refused { error, value: Some(value) });
         cx.notify();
     }
 
@@ -742,6 +783,16 @@ impl Model {
     /// The apps that are installed, by their names, once they are read.
     pub fn programs(&self) -> Option<&[Program]> {
         self.programs.as_deref()
+    }
+
+    pub(crate) fn offer_providers(&mut self, providers: Vec<(String, bool)>, cx: &mut Context<Self>) {
+        self.providers = Some(providers);
+        cx.notify();
+    }
+
+    /// The apps that find something for the overview, once they are read.
+    pub(crate) fn providers(&self) -> Option<&[(String, bool)]> {
+        self.providers.as_deref()
     }
 
     /// An app that is installed, by its id.

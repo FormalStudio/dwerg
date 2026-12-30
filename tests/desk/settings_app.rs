@@ -925,14 +925,14 @@ fn the_plugins_page_controls_an_installed_panel_plugin() {
     let switch = |enabled: bool| {
         app.desk.until("the switch reflects the installed plugin", |_| {
             let frame = app.desk.capture(1);
-            let white = |x| frame.at(x, 245)[0] > 170;
+            let white = |x| frame.at(x, 233)[0] > 170;
             white(853) == enabled && white(832) != enabled
         });
     };
     switch(false);
     assert!(!active.exists());
     for enabled in [true, false] {
-        app.press([841., 245.]);
+        app.press([841., 233.]);
         app.desk.until("the plugin marker changes", |_| active.exists() == enabled);
         switch(enabled);
     }
@@ -957,10 +957,10 @@ fn the_plugins_page_selects_a_layout_and_restores_the_builtin() {
     let app = Settings::with(Desk::start(&[DESKTOP]), folder, Fprintd::start("", 0, &[]), 0, "plugins", "dark", "");
     app.desk.until("the enabled Balanced plugin is listed", |_| {
         let frame = app.desk.capture(1);
-        frame.at(853, 312)[0] > 170 && frame.at(832, 312)[0] < 170
+        frame.at(853, 300)[0] > 170 && frame.at(832, 300)[0] < 170
     });
     for (arrow, chosen) in [(DOWN, true), (crate::stage::UP, false)] {
-        app.press([864., 177.]);
+        app.press([864., 165.]);
         app.picture();
         for code in [arrow, ENTER] {
             for pressed in [true, false] {

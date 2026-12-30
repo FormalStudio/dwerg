@@ -17,6 +17,8 @@ pub mod monitor;
 mod away;
 mod capture;
 mod headphones;
+mod night;
+mod users;
 
 pub const DARK: &str = "appearance.style = \"dark\"";
 pub const LIGHT: &str = "appearance.style = \"light\"";
@@ -54,6 +56,10 @@ pub fn laptop() -> Fake {
     machine
 }
 
+/// The usual ones without the night light.
+const TILES_HERE: &str = "['wired', 'wi-fi', 'vpn', 'bluetooth', 'power-mode', 'dark-style', 'do-not-disturb', \
+                          'keep-awake', 'keyboard-light', 'airplane-mode', 'window-layout']";
+
 /// The first row of tiles under the buttons and the two sliders.
 const TILES: f64 = 149.;
 
@@ -69,10 +75,13 @@ impl Desk {
             std::fs::write(inside.join(file), text).unwrap();
         }
         let light = format!("light={}", folder.display());
+        // The night light has a test of its own, and what it says depends on the time.
+        let tiles = format!("quick-settings.tiles = {TILES_HERE}\n{}", scene.settings);
+        let settings = if scene.settings.contains("quick-settings.tiles") { scene.settings } else { &tiles };
         let environment: Vec<_> = [NOW, &bus, &user].into_iter().chain(scene.environment.iter().copied()).collect();
         let usual = ["speakers=74", &light, &switches];
         let machine_: Vec<_> = usual.into_iter().chain(scene.machine.iter().copied()).collect();
-        let stage = Scene { environment: &environment, machine: &machine_, ..scene }.open();
+        let stage = Scene { settings, environment: &environment, machine: &machine_, ..scene }.open();
         Self { stage, machine, light: inside }
     }
 
@@ -493,6 +502,38 @@ fn a_password_goes_with_the_network_that_it_was_written_for() {
     desk.stage.desk.until("the quick settings close", |report| !quick(report).open);
     desk.stage.settle();
     assert!(desk.is_private());
+}
+
+/// The keyboard stays on a row that is still there, and this one is another one's by then.
+#[test]
+fn a_row_that_the_keyboard_is_on_is_not_pressed_for_a_network_with_other_security() {
+    let machine = laptop();
+    let bay = machine.network("Bay", 95, 0x100, false);
+    let desk = Desk::open(Scene { settings: UNTURNED, ..Scene::default() }, machine);
+    desk.show();
+    desk.tile(WIFI, true);
+    // The one that is known is above it.
+    desk.stage.key(DOWN);
+    desk.stage.key(DOWN);
+    desk.stage.key(ENTER);
+    desk.stage.settle();
+    assert!(desk.is_private(), "its password is asked for");
+    desk.stage.key(ESCAPE);
+    desk.stage.settle();
+    assert!(!desk.is_private());
+
+    desk.tile(WIFI, true);
+    desk.tile(WIFI, true);
+    desk.stage.key(DOWN);
+    desk.stage.key(DOWN);
+    desk.machine.weakens(&bay);
+    desk.stage.settle();
+    desk.stage.key(ENTER);
+    desk.stage.settle();
+    assert!(!desk.is_private(), "the row was not for this one");
+    assert!(!desk.machine.asked().iter().any(|asked| asked.starts_with("join")));
+    desk.click(80., TILES + 48. + 12. + 13. + 54. + 37. + 18.);
+    assert!(desk.is_private(), "it is there to be pressed");
 }
 
 /// One that is known stays known when it is out of reach, and nobody can write its password then.

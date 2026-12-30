@@ -3,7 +3,7 @@
 use std::{fs, path::Path};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SystemInfo {
+pub struct SystemInfo {
     pub model: String,
     pub distro: String,
     pub logo: Option<String>,

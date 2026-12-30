@@ -1,6 +1,7 @@
 //! The months of the calendar as the user's region has them, and how long ago something was.
 
-use chrono::{DateTime, Datelike, Days, Local, Locale, Months, NaiveDate, Weekday};
+pub use chrono::Weekday;
+use chrono::{DateTime, Datelike, Days, Local, Locale, Months, NaiveDate};
 
 use crate::clock::has_month_first;
 
@@ -52,7 +53,13 @@ impl Month {
 
     /// Its rows. The first has at least one day of the month.
     pub fn weeks(self, locale: Locale) -> [Week; Self::ROWS] {
-        let first = self.0 - Days::new(self.0.weekday().days_since(first_day(locale)).into());
+        self.weeks_from(locale, None)
+    }
+
+    /// The same rows with a user-selected first column.
+    pub fn weeks_from(self, locale: Locale, start: Option<Weekday>) -> [Week; Self::ROWS] {
+        let start = start.unwrap_or_else(|| first_day(locale));
+        let first = self.0 - Days::new(self.0.weekday().days_since(start).into());
         let free = free_days(locale);
         std::array::from_fn(|row| {
             let days = std::array::from_fn(|column| {
@@ -68,7 +75,12 @@ impl Month {
 
     /// What stands over its columns: a letter, and the whole word for a screen reader.
     pub fn headings(self, locale: Locale) -> [(String, String); 7] {
-        self.weeks(locale)[0].days.each_ref().map(|day| {
+        self.headings_from(locale, None)
+    }
+
+    /// The headings for [Self::weeks_from].
+    pub fn headings_from(self, locale: Locale, start: Option<Weekday>) -> [(String, String); 7] {
+        self.weeks_from(locale, start)[0].days.each_ref().map(|day| {
             let write = |format| day.date.format_localized(format, locale).to_string();
             (
                 write("%a").chars().next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default(),
@@ -187,6 +199,16 @@ mod tests {
         assert_eq!(weeks[1].days.map(|day| day.is_free), [true, false, false, false, false, false, true]);
         assert_eq!(month.headings(Locale::en_US).map(|(letter, _)| letter).concat(), "SMTWTFS");
         assert_eq!(month.headings(Locale::es_ES)[0].1, "lunes");
+    }
+
+    #[test]
+    fn a_chosen_first_day_changes_both_the_dates_and_the_headings() {
+        let month = Month::of(day(2026, 12, 25));
+        let first = Some(Weekday::Mon);
+        let week = &month.weeks_from(Locale::en_US, first)[0];
+        assert_eq!(week.days[0].date, day(2026, 11, 30));
+        assert_eq!(month.headings_from(Locale::en_US, first)[0].1, "Monday");
+        assert!(week.days[5].is_free && week.days[6].is_free);
     }
 
     #[test]

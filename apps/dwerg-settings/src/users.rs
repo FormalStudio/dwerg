@@ -1,13 +1,14 @@
 //! AccountsService owns these rows. The authorization and drafts belong to one visit.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, future::pending, time::Duration};
 
+use async_io::Timer;
 use dwerg_settings::Page;
 use dwerg_setup::{Account, AccountKind, Error, NewPassword, Passwd, Users};
 use dwerg_setup_ui::user_form::{self, Input, Mode, PictureChange, UserForm};
 use futures_lite::{StreamExt, future::or};
 use nd::prelude::*;
-use zbus::{Connection, zvariant::Value};
+use zbus::{Connection, fdo::DBusProxy, zvariant::Value};
 
 use super::{Shown, View, focus, prefs};
 
@@ -16,7 +17,13 @@ const PROFILE: &str = "Edit Profile";
 const CHANGE: &str = "Change Password";
 const RESET: &str = "Reset Password";
 const REMOVE: &str = "Remove User";
+const ACCOUNTS: &str = "org.freedesktop.Accounts";
 const ADMIN: &str = "org.freedesktop.accounts.user-administration";
+const POLKIT: &str = "org.freedesktop.PolicyKit1";
+const AUTHORITY: &str = "/org/freedesktop/PolicyKit1/Authority";
+const AUTHORITY_INTERFACE: &str = "org.freedesktop.PolicyKit1.Authority";
+const NOT_LOCKED: &str = "Couldn’t lock. Users can still be changed without a password. Try again.";
+const UNSURE: &str = "Couldn’t check whether users can be changed without a password. Checking again…";
 
 #[derive(Default)]
 pub(super) struct People {
@@ -26,6 +33,8 @@ pub(super) struct People {
     users: Vec<Account>,
     gdm: bool,
     unlocked: bool,
+    /// Polkit has not said yet whether there is an authorization, so there can be one.
+    unsure: bool,
     pending: bool,
     missing: bool,
     error: Option<&'static str>,
@@ -38,21 +47,39 @@ fn own() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
-async fn unlock(bus: &Connection) -> Result<(), Error> {
+/// Whether this process may change users, and the id of the temporary authorization that lets it.
+async fn check(bus: &Connection, asks: bool) -> Result<(bool, Option<String>), Error> {
     let name = bus.unique_name().ok_or(Error::NobodyAsks)?;
     let subject = ("system-bus-name", HashMap::from([("name", Value::from(name.as_str()))]));
     let details = HashMap::<&str, &str>::new();
-    let reply = bus
-        .call_method(
-            Some("org.freedesktop.PolicyKit1"),
-            "/org/freedesktop/PolicyKit1/Authority",
-            Some("org.freedesktop.PolicyKit1.Authority"),
-            "CheckAuthorization",
-            &(subject, ADMIN, details, 1u32, ""),
-        )
-        .await?;
-    let (allowed, _, _): (bool, bool, HashMap<String, String>) = reply.body().deserialize()?;
-    if allowed { Ok(()) } else { Err(Error::Refused) }
+    let body = (subject, ADMIN, details, u32::from(asks), "");
+    let reply =
+        bus.call_method(Some(POLKIT), AUTHORITY, Some(AUTHORITY_INTERFACE), "CheckAuthorization", &body).await?;
+    let (allowed, _, mut details): (bool, bool, HashMap<String, String>) = reply.body().deserialize()?;
+    Ok((allowed, details.remove("polkit.temporary_authorization_id")))
+}
+
+async fn unlock(bus: &Connection) -> Result<(), Error> {
+    if check(bus, true).await?.0 { Ok(()) } else { Err(Error::Refused) }
+}
+
+/// The id is asked for here because AccountsService replaces an authorization that ran out, under another id.
+/// `RevokeTemporaryAuthorizations` takes only a whole session as its subject.
+async fn lock(bus: &Connection) -> Result<(), Error> {
+    if let (_, Some(id)) = check(bus, false).await? {
+        let method = "RevokeTemporaryAuthorizationById";
+        bus.call_method(Some(POLKIT), AUTHORITY, Some(AUTHORITY_INTERFACE), method, &id).await?;
+    }
+    Ok(())
+}
+
+/// Locks for a page that is gone. The next visit asks polkit what is left.
+fn give_back(bus: Connection) {
+    nd::system::spawn(async move { lock(&bus).await }, |result, _| {
+        if let Err(error) = result {
+            tracing::warn!("the authorization to change users is not given back: {error}");
+        }
+    });
 }
 
 async fn gdm(bus: &Connection) -> bool {
@@ -166,20 +193,52 @@ struct Snapshot {
     bus: Connection,
     users: Vec<Account>,
     gdm: bool,
+    /// Whether polkit still had an authorization when it first answered in this visit. None before that.
+    held: Option<bool>,
 }
 
-async fn watch(reload: async_channel::Receiver<()>, send: async_channel::Sender<Snapshot>) -> Result<(), Error> {
-    let bus = Connection::system().await?;
+async fn watch(
+    bus: Connection,
+    reload: async_channel::Receiver<()>,
+    send: async_channel::Sender<Snapshot>,
+) -> Result<(), Error> {
+    let names = DBusProxy::new(&bus).await?;
+    let mut owners = names.receive_name_owner_changed_with_args(&[(0, ACCOUNTS)]).await?;
     let service = Users::new(&bus);
     let mut changes = service.changes().await?;
+    let mut held = None;
+    let mut wait = Duration::from_secs(1);
     loop {
+        if held.is_none() {
+            match check(&bus, false).await {
+                Ok((_, id)) => held = Some(id.is_some()),
+                Err(error) => tracing::warn!("polkit does not say whether users can be changed: {error}"),
+            }
+        }
         let users = service.list().await?;
-        let snapshot = Snapshot { users, gdm: gdm(&bus).await, bus: bus.clone() };
+        let snapshot = Snapshot { users, gdm: gdm(&bus).await, held, bus: bus.clone() };
         if send.send(snapshot).await.is_err() {
             break;
         }
+        // The first call can start the service, and then nobody had the name before.
+        let lost = async {
+            while let Some(change) = owners.next().await {
+                if !change.args().is_ok_and(|args| args.old_owner().is_none()) {
+                    break;
+                }
+            }
+            false
+        };
         let signal = async { changes.next().await.is_some_and(|event| event.is_ok()) };
-        if !or(signal, async { reload.recv().await.is_ok() }).await {
+        let retry = async {
+            if held.is_some() {
+                pending::<()>().await;
+            }
+            Timer::after(wait).await;
+            wait = (wait * 2).min(Duration::from_secs(30));
+            true
+        };
+        if !or(lost, or(signal, or(async { reload.recv().await.is_ok() }, retry))).await {
             break;
         }
     }
@@ -194,6 +253,10 @@ fn receive(view: WeakEntity<View>, visit: u64, snapshots: async_channel::Receive
                 return;
             }
             if let Ok(snapshot) = result {
+                if state.bus.is_none() || state.unsure {
+                    state.unsure = snapshot.held.is_none();
+                    state.unlocked = snapshot.held == Some(true);
+                }
                 state.bus = Some(snapshot.bus);
                 state.users = snapshot.users;
                 state.gdm = snapshot.gdm;
@@ -203,8 +266,7 @@ fn receive(view: WeakEntity<View>, visit: u64, snapshots: async_channel::Receive
                 receive(cx.weak_entity(), visit, snapshots);
             } else {
                 state.missing = true;
-                state.unlocked = false;
-                state.bus = None;
+                state.end();
                 state.form = None;
                 state.target = None;
                 this.shown = Shown::Page(Page::Users.id());
@@ -214,12 +276,27 @@ fn receive(view: WeakEntity<View>, visit: u64, snapshots: async_channel::Receive
     });
 }
 
+impl People {
+    /// An answer that is still to come belongs to a visit that is over, and what it allows is given back.
+    fn end(&mut self) {
+        self.visit += 1;
+        self.pending = false;
+        let bus = self.bus.take();
+        let can_change = self.unlocked || self.unsure;
+        (self.unlocked, self.unsure) = (false, false);
+        if can_change && let Some(bus) = bus {
+            give_back(bus);
+        }
+    }
+}
+
 impl View {
     pub(super) fn visit_users(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.people.reload.is_some() == visible {
             return;
         }
-        let visit = self.people.visit + 1;
+        self.people.end();
+        let visit = self.people.visit;
         self.people = People { visit, ..People::default() };
         if !visible {
             if matches!(self.shown, Shown::User(_)) {
@@ -227,11 +304,49 @@ impl View {
             }
             return;
         }
+        self.follow_users(Connection::system(), cx);
+    }
+
+    fn follow_users(
+        &mut self,
+        bus: impl Future<Output = zbus::Result<Connection>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let (send, snapshots) = async_channel::bounded(1);
         let (refresh, reload) = async_channel::bounded(1);
         self.people.reload = Some(refresh);
-        nd::system::spawn(watch(reload, send), |_, _| {});
-        receive(cx.weak_entity(), visit, snapshots);
+        nd::system::spawn(async move { watch(bus.await?, reload, send).await }, |_, _| {});
+        receive(cx.weak_entity(), self.people.visit, snapshots);
+    }
+
+    /// The page stays unlocked until polkit has taken the authorization back.
+    pub(super) fn lock_users(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.people;
+        let Some(bus) = state.bus.clone().filter(|_| state.unlocked || state.unsure) else { return };
+        state.pending = true;
+        let visit = state.visit;
+        let weak = cx.weak_entity();
+        nd::system::spawn(async move { lock(&bus).await }, move |result, cx| {
+            // The window can be gone by now.
+            if let Err(error) = &result {
+                tracing::warn!("the authorization to change users is not given back: {error}");
+            }
+            let _ = weak.update(cx, |this, cx| {
+                let state = &mut this.people;
+                if state.visit != visit {
+                    return;
+                }
+                state.pending = false;
+                if result.is_err() {
+                    state.error = Some(NOT_LOCKED);
+                } else {
+                    state.unlocked = false;
+                    state.unsure = false;
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
     }
 
     pub(super) fn leave_editor(&mut self) {
@@ -286,10 +401,11 @@ impl View {
         let visit = state.visit;
         let editor = matches!(self.shown, Shown::User(_));
         let weak = cx.weak_entity();
+        let asked = bus.clone();
         nd::system::spawn(async move { change.save(&bus, target).await }, move |result, cx| {
-            let _ = weak.update(cx, |this, cx| {
+            let is_kept = weak.update(cx, |this, cx| {
                 if this.people.visit != visit {
-                    return;
+                    return this.people.unlocked;
                 }
                 this.people.pending = false;
                 if let Some(sender) = &this.people.reload {
@@ -313,7 +429,7 @@ impl View {
                     }
                     Err(error) => {
                         if matches!(error, Error::Refused) {
-                            this.people.unlocked = false;
+                            this.lock_users(cx);
                             this.leave_editor();
                             this.shown = Shown::Page(Page::Users.id());
                         }
@@ -321,7 +437,12 @@ impl View {
                     }
                 }
                 cx.notify();
+                true
             });
+            // The password can be typed after its page was left.
+            if !is_kept.unwrap_or(false) {
+                give_back(asked);
+            }
         });
         cx.notify();
     }
@@ -354,6 +475,9 @@ impl View {
             );
             return vec![save];
         }
+        if state.unsure {
+            return vec![];
+        }
         let title = if state.unlocked { "Lock" } else { "Unlock…" };
         let unlock = button("unlock-users", title)
             .tab_stop(!busy)
@@ -361,8 +485,8 @@ impl View {
             .icon(Icon::symbolic("changes-prevent-symbolic", Icon::Lock))
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.people.unlocked {
-                    this.people.unlocked = false;
-                    cx.notify();
+                    this.people.error = None;
+                    this.lock_users(cx);
                 } else {
                     this.save_user(Change::Unlock, None, cx);
                 }
@@ -463,6 +587,9 @@ impl View {
         if let Some(error) = state.error {
             groups.push(label(error).tone(LabelTone::Danger).into_any_element());
         }
+        if state.unsure {
+            groups.push(text(UNSURE).into_any_element());
+        }
         if state.missing {
             let retry = button("retry-users", "Try Again").focusable().on_click(cx.listener(|this, _, _, cx| {
                 this.visit_users(false, cx);
@@ -546,6 +673,8 @@ mod tests {
     use async_io::block_on;
     use dwerg_setup::{NewAccount, Secret};
     use nd::test::{TestApp, click};
+    use std::{fs::File, sync::mpsc::Receiver, thread::sleep, time::Instant};
+    use zbus::fdo::RequestNameFlags;
 
     #[test]
     fn one_authorization_and_the_account_operations_use_the_system_bus() {
@@ -645,5 +774,177 @@ mod tests {
         root.update(cx, |this, cx| this.open("privacy", cx));
         cx.run_until_idle();
         assert!(!root.read(cx).people.unlocked && root.read(cx).people.form.is_none());
+    }
+
+    /// What polkit was asked to do next. Reads of the accounts come at any time.
+    fn next(cx: &mut TestApp, calls: &Receiver<Call>) -> Call {
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            nd::system::run_pending(cx);
+            cx.run_until_idle();
+            if let Some(call) = calls.try_iter().find(|call| *call != Call::Read) {
+                return call;
+            }
+            sleep(Duration::from_millis(5));
+        }
+        panic!("polkit is not asked");
+    }
+
+    fn until(cx: &mut TestApp, root: &Entity<View>, is_so: impl Fn(&People) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !is_so(&root.read(cx).people) {
+            assert!(Instant::now() < end, "the page does not get there");
+            nd::system::run_pending(cx);
+            cx.run_until_idle();
+            sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn visit(cx: &mut TestApp, root: &Entity<View>, bus: &Connection) {
+        root.update(cx, |this, cx| this.open(Page::Users.id(), cx));
+        cx.run_until_idle();
+        let bus = bus.clone();
+        // The visit that the page begins itself is on the machine's own bus.
+        root.update(cx, |this, cx| {
+            this.people = People { visit: this.people.visit + 1, ..People::default() };
+            this.follow_users(async move { Ok(bus) }, cx);
+        });
+        until(cx, root, |people| people.bus.is_some());
+    }
+
+    // One test, because `run_pending` takes what waits for every test of the process.
+    #[nd::test]
+    fn whatever_locks_the_page_gives_the_authorization_back(cx: &mut TestApp) {
+        let daemon = daemon::Bus::start();
+        let (service, calls) = block_on(accounts::start(daemon.address(), 3));
+        let polkit = block_on(service.object_server().interface::<_, accounts::Authority>(AUTHORITY)).unwrap();
+        let keeps = |keeps: bool| block_on(async { polkit.get_mut().await.keeps = keeps });
+        let fails = |fails: bool| block_on(async { polkit.get_mut().await.fails = fails });
+        let (bus, other) = (block_on(daemon.connect()), block_on(daemon.connect()));
+        let (names, others) = (block_on(DBusProxy::new(&service)).unwrap(), block_on(DBusProxy::new(&other)).unwrap());
+        let name = || ACCOUNTS.try_into().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (model, _news) = crate::Model::open(&dir.path().join("settings.toml"), None);
+        let model = cx.new(|_| model);
+        let window = crate::open(cx, model.clone(), Page::Users);
+        cx.run_until_idle();
+        let (id, root) = (window.id(), window.root());
+        let leave = |cx: &mut TestApp| {
+            root.update(cx, |this, cx| this.open("privacy", cx));
+            cx.run_until_idle();
+            assert!(root.read(cx).people.reload.is_none());
+        };
+        let visit = |cx: &mut TestApp| visit(cx, &root, &bus);
+        let has_button = |cx: &TestApp| cx.node_with_id(id, "unlock-users").is_some();
+        let press = |cx: &mut TestApp| click(cx, id, "unlock-users");
+        let unlock = |cx: &mut TestApp| {
+            press(cx);
+            assert_eq!(next(cx, &calls), Call::Unlock);
+            until(cx, &root, |people| people.unlocked && !people.pending);
+        };
+        let given = |number: u32| Call::Lock(format!("tmpauthz{number}"));
+
+        visit(cx);
+        assert!(!root.read(cx).people.unlocked);
+        unlock(cx);
+        press(cx);
+        assert_eq!(next(cx, &calls), given(1));
+        until(cx, &root, |people| !people.unlocked && !people.pending);
+
+        unlock(cx);
+        keeps(true);
+        press(cx);
+        assert_eq!(next(cx, &calls), Call::Kept);
+        until(cx, &root, |people| !people.pending);
+        assert!(root.read(cx).people.unlocked && root.read(cx).people.error == Some(NOT_LOCKED));
+
+        leave(cx);
+        assert_eq!(next(cx, &calls), Call::Kept);
+        fails(true);
+        visit(cx);
+        assert!(root.read(cx).people.unsure && !has_button(cx));
+        fails(false);
+        until(cx, &root, |people| people.unlocked && !people.unsure);
+        assert!(has_button(cx));
+        leave(cx);
+        assert_eq!(next(cx, &calls), Call::Kept);
+        fails(true);
+        visit(cx);
+        keeps(false);
+        fails(false);
+        leave(cx);
+        assert_eq!(next(cx, &calls), given(2));
+
+        visit(cx);
+        unlock(cx);
+        root.update(cx, |this, cx| this.save_user(Change::Remove(false), None, cx));
+        assert_eq!(next(cx, &calls), given(3));
+        until(cx, &root, |people| !people.unlocked && !people.pending);
+        assert_eq!(root.read(cx).people.error, Some(message(Error::Refused)));
+
+        press(cx);
+        leave(cx);
+        assert_eq!(next(cx, &calls), Call::Unlock);
+        assert_eq!(next(cx, &calls), given(4));
+
+        visit(cx);
+        unlock(cx);
+        block_on(names.release_name(name())).unwrap();
+        assert_eq!(next(cx, &calls), given(5));
+        assert!(root.read(cx).people.missing && !root.read(cx).people.unlocked);
+        block_on(names.request_name(name(), RequestNameFlags::AllowReplacement.into())).unwrap();
+
+        leave(cx);
+        visit(cx);
+        unlock(cx);
+        block_on(others.request_name(name(), RequestNameFlags::ReplaceExisting.into())).unwrap();
+        assert_eq!(next(cx, &calls), given(6));
+        assert!(root.read(cx).people.missing && !root.read(cx).people.unlocked);
+        // The first one waits for the name and has it again.
+        block_on(others.release_name(name())).unwrap();
+
+        leave(cx);
+        visit(cx);
+        let (typed, password) = async_channel::bounded::<()>(1);
+        let password = Box::pin(async move { password.recv().await.unwrap() });
+        block_on(async { polkit.get_mut().await.password = Some(password) });
+        press(cx);
+        assert!(root.read(cx).people.pending);
+        block_on(names.release_name(name())).unwrap();
+        until(cx, &root, |people| people.missing);
+        typed.send_blocking(()).unwrap();
+        assert_eq!(next(cx, &calls), Call::Unlock);
+        assert_eq!(next(cx, &calls), given(7));
+        assert!(!root.read(cx).people.unlocked && !root.read(cx).people.pending);
+        block_on(names.request_name(name(), RequestNameFlags::AllowReplacement.into())).unwrap();
+
+        leave(cx);
+        visit(cx);
+        unlock(cx);
+        assert!(cx.request_close(id));
+        assert_eq!(next(cx, &calls), given(8));
+
+        let window = crate::open(cx, model, Page::Users);
+        cx.run_until_idle();
+        let (id, root) = (window.id(), window.root());
+        self::visit(cx, &root, &bus);
+        click(cx, id, "unlock-users");
+        assert_eq!(next(cx, &calls), Call::Unlock);
+        until(cx, &root, |people| people.unlocked && !people.pending);
+        keeps(true);
+        let view = root.downgrade();
+        drop(window);
+        let log = dir.path().join("log");
+        let subscriber = tracing_subscriber::fmt().with_writer(File::create(&log).unwrap()).finish();
+        let _log = tracing::subscriber::set_default(subscriber);
+        assert!(cx.request_close(id));
+        assert!(view.upgrade().is_none());
+        assert_eq!(next(cx, &calls), Call::Kept);
+        let end = Instant::now() + Duration::from_secs(20);
+        while !std::fs::read_to_string(&log).unwrap().contains("is not given back") {
+            assert!(Instant::now() < end, "nobody hears that it is still unlocked");
+            nd::system::run_pending(cx);
+            sleep(Duration::from_millis(5));
+        }
     }
 }

@@ -9,6 +9,7 @@ use dwerg_services::{
         power::{Battery, Flow, Profile},
         session::End,
     },
+    run::Mistake,
 };
 use dwerg_ui::gpui::SharedString;
 
@@ -84,6 +85,14 @@ pub const OPEN_SETTINGS_FILE: &str = "Open Settings File";
 pub const SETTINGS: &str = "Settings";
 pub const COPY_RESULT: &str = "Copy Result";
 pub const NO_RESULTS: &str = "No Results";
+/// While apps take their time.
+pub const SEARCHING: &str = "Searching…";
+
+/// What an app has found beside the results that are shown.
+pub fn more_results(count: usize) -> String {
+    format!("{count} More")
+}
+
 pub const CLEAR: &str = "Clear";
 /// An app that says neither its name nor its id.
 pub const UNKNOWN_APP: &str = "Unknown App";
@@ -241,6 +250,24 @@ pub fn lock_waits(seconds: u64) -> SharedString {
     format!("Try again in {seconds} {}", if seconds == 1 { "second" } else { "seconds" }).into()
 }
 
+/// A program that keeps a drive.
+pub fn process(name: &str, id: u32) -> SharedString {
+    format!("{name} ({id})").into()
+}
+
+/// The popup that runs a command.
+pub const RUN: &str = "Run a Command";
+pub const RUN_HINT: &str = "Press Ctrl and Enter to run it in a terminal";
+
+/// Why a line started nothing.
+pub fn mistake(mistake: &Mistake) -> SharedString {
+    match mistake {
+        Mistake::Empty => RUN_HINT.into(),
+        Mistake::OpenQuote => "A quotation mark isn’t closed".into(),
+        Mistake::NoProgram(name) => format!("“{name}” wasn’t found").into(),
+    }
+}
+
 /// The dialog of polkit.
 pub const AUTHENTICATION: &str = "Authentication Required";
 pub const AUTHENTICATE: &str = "Authenticate";
@@ -258,6 +285,28 @@ pub const SHARE: &str = "Share Your Screen?";
 pub const SHARE_ONE: &str = "Choose a display or a window that this app can see until you stop it.";
 pub const SHARE_SEVERAL: &str = "Choose the displays and windows that this app can see until you stop it.";
 pub const SHARE_YES: &str = "Share";
+/// The same for one that wants to use the user's hands, or to have what they do.
+pub const CONTROL: &str = "Allow Remote Control?";
+pub const CONTROL_AND_SHARE: &str = "Choose what this app can see. It can also use your";
+pub const CONTROL_ALONE: &str = "Until you stop it, this app can use your";
+pub const CAPTURE: &str = "Share Your Mouse and Keyboard?";
+pub const CAPTURE_TEXT: &str =
+    "When you move the pointer past the edge of a display, what you do goes to this app until you stop it.";
+
+/// What an app can use, by whether that is the keyboard, the pointer and the touchscreen.
+pub fn control(start: &str, keyboard: bool, pointer: bool, touch: bool) -> SharedString {
+    let all = [(keyboard, "keyboard"), (pointer, "mouse"), (touch, "touchscreen")];
+    let names: Vec<_> = all.into_iter().filter_map(|(has, name)| has.then_some(name)).collect();
+    let what = match &names[..] {
+        [all @ .., last] if !all.is_empty() => format!("{} and {last}", all.join(", ")),
+        names => names.concat(),
+    };
+    format!("{start} {what}.").into()
+}
+
+/// The keys that an app hears of, in the dialog where the user can press others.
+pub const PRESS_KEYS: &str = "Press Keys";
+pub const NO_KEYS: &str = "None";
 pub const REMEMBER: &str = "Remember for this app";
 /// The same for one picture and for a colour, over the whole display.
 pub const MARK_AREA: &str = "Drag over a piece of the screen, or click for all of it";
@@ -322,6 +371,9 @@ pub const VPN: &str = "VPN";
 pub const BLUETOOTH: &str = "Bluetooth";
 pub const POWER_MODE: &str = "Power Mode";
 pub const DARK_STYLE: &str = "Dark Style";
+pub const NIGHT_LIGHT: &str = "Night Light";
+pub const UNTIL_TOMORROW: &str = "Off Until Tomorrow";
+pub const NOWHERE: &str = "Location Unknown";
 pub const DO_NOT_DISTURB: &str = "Do Not Disturb";
 pub const KEEP_AWAKE: &str = "Keep Awake";
 pub const KEYBOARD_LIGHT: &str = "Keyboard Light";
@@ -341,6 +393,8 @@ pub const LOGGING_OUT: &str = "Logging Out…";
 pub const RESTART_ASKS: &str = "Restart\u{2026}";
 pub const POWER_OFF_ASKS: &str = "Power Off\u{2026}";
 pub const LOG_OUT_ASKS: &str = "Log Out\u{2026}";
+pub const SWITCH_USER_ASKS: &str = "Switch User\u{2026}";
+pub const LOGGED_IN: &str = "Logged in";
 pub const UNTIL_TURNED_OFF: &str = "Until Turned Off";
 /// What a menu says when there is nothing to choose, or it did not work.
 pub const WIFI_OFF: &str = "Wi-Fi is turned off";
@@ -500,6 +554,8 @@ pub fn ejecting(drive: &str) -> SharedString {
 
 /// The button in the bar while the screen is shared.
 pub const STOP_SHARING: &str = "Stop Sharing Your Screen";
+pub const STOP_CONTROL: &str = "Stop Remote Control";
+pub const STOP_CAPTURE: &str = "Stop Sharing Your Mouse and Keyboard";
 
 /// What apps use of the camera, the microphone and the location.
 pub fn in_use(camera: bool, microphone: bool, location: bool) -> SharedString {

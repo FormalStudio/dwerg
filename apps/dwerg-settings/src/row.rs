@@ -11,7 +11,9 @@ use nd::{
 use crate::{
     Choose, Model, UseDefault, appearance, bar,
     control::{self, Now, Set, control, open, press},
-    keyboard, prefs, shortcuts, windows, words, workspaces,
+    keyboard, prefs,
+    providers::PROVIDERS,
+    shortcuts, windows, words, workspaces,
 };
 
 /// What a row says beside its setting.
@@ -39,6 +41,7 @@ pub fn has_page(record: &Record) -> bool {
         || shortcuts::has_page(record)
         || keyboard::has_page(record)
         || bar::has_page(record)
+        || record.key == PROVIDERS
         || workspaces::has_page(record)
 }
 
@@ -63,11 +66,19 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
         return row.control(button).build(cx);
     }
     let set = set(key, model);
-    let now = Now { record, name: name.clone(), key, value: state.value(record, key), disabled: is_locked || is_idle };
+    let disabled = is_locked || is_idle || state.care.pending(key);
+    let now = Now { record, name: name.clone(), key, value: state.value(record, key), disabled };
     let source = Source::of(record, key, state, is_locked);
     row = row
         .beside(source.clone().map(|source| source.dot(key, &name, cx)))
         .menu(source.map(|source| move |menu| source.menu(menu)));
+    if key == crate::battery::LIMIT {
+        return crate::battery::limit(row, &now, model, cx);
+    }
+    if matches!(key, "power.lid" | "power.lid-docked" | "power.button") && !state.care.sleep.hibernate {
+        let control = control::without_hibernate(&now, state.file(), &set);
+        return row.control(with_retry(control, key, model, cx)).build(cx);
+    }
     if has_page(record) && !said.is_chosen {
         let open = Choose(key.to_owned().into());
         let press = open.clone();

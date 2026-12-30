@@ -10,7 +10,7 @@ use dwerg_settings::Record;
 use nd::prelude::*;
 use toml::Value;
 
-use crate::{Model, prefs, row as setting};
+use crate::{Model, Shown, View, prefs, row as setting};
 
 pub(crate) const LAYOUT: &str = "tiling.plugin";
 pub(crate) const BUILT_IN: &str = "Built-in";
@@ -64,19 +64,31 @@ fn explain(error: io::Error) -> String {
 
 #[derive(Default)]
 pub(crate) struct Plugins {
+    root: Option<PathBuf>,
     entries: Vec<Entry>,
     error: Option<String>,
     busy: bool,
 }
 
 impl Plugins {
+    pub(crate) fn at(root: PathBuf) -> Self {
+        Self { root: Some(root), ..Self::default() }
+    }
+
+    pub(crate) fn contains(&self, query: &str) -> bool {
+        self.entries.iter().any(|entry| {
+            let words = format!("{} {} plugin", entry.name, entry.id).to_lowercase();
+            query.to_lowercase().split_whitespace().all(|word| words.contains(word))
+        })
+    }
+
     fn load(root: &Path, change: Change) -> io::Result<Self> {
         let error = change.apply(root).err().map(explain);
         let mut entries = Vec::new();
         for id in api::list(root)? {
             let entry = match api::read(root, &id) {
                 Ok(plugin) => Entry {
-                    detail: format!("Version {} · {id}", plugin.manifest.version),
+                    detail: format!("Version {}", plugin.manifest.version),
                     id,
                     name: plugin.manifest.name,
                     enabled: Some(plugin.enabled),
@@ -86,7 +98,7 @@ impl Plugins {
             };
             entries.push(entry);
         }
-        Ok(Self { entries, error, busy: false })
+        Ok(Self { entries, error, busy: false, root: Some(root.into()) })
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -101,9 +113,14 @@ impl Plugins {
         self.error = None;
         cx.notify();
         let this = cx.weak_entity();
-        nd::system::spawn(async move { Self::load(&api::root()?, change) }, move |result, cx| {
+        let root = self.root.clone().map_or_else(api::root, Ok);
+        nd::system::spawn(async move { Self::load(&root?, change) }, move |result, cx| {
             let _ = this.update(cx, |this, cx| {
-                *this = result.unwrap_or_else(|error| Self { error: Some(explain(error)), ..Self::default() });
+                *this = result.unwrap_or_else(|error| Self {
+                    error: Some(explain(error)),
+                    root: this.root.clone(),
+                    ..Self::default()
+                });
                 cx.notify();
             });
         });
@@ -136,7 +153,7 @@ impl Plugins {
         }
         let (index, help) = if let Some(index) = options.iter().position(|(id, _)| id == current) {
             let help = if options.len() == 1 {
-                "Turn on a layout plugin in Apps → Plugins to change how Split places new windows."
+                "Turn on a layout plugin in Plugins to change how Split places new windows."
             } else {
                 "Controls where new windows open in Split. Free and Scrolling stay the same."
             };
@@ -190,7 +207,7 @@ pub(crate) fn groups(
     plugins: &Entity<Plugins>,
     model: &Entity<Model>,
     layout: Option<AnyElement>,
-    cx: &App,
+    cx: &Context<View>,
 ) -> Vec<prefs::Group> {
     let state = plugins.read(cx);
     let list = plugins.clone();
@@ -205,7 +222,7 @@ pub(crate) fn groups(
             });
         });
     let install = prefs::row("install-plugin-row".into(), "Install a Plugin")
-        .help(["Choose a folder containing manifest.toml and main.js. New plugins start turned off.".into()])
+        .help(["New plugins start turned off.".into()])
         .control(choose)
         .build(cx);
     let mut groups = vec![prefs::group(None).rows([install]).rows(layout)];
@@ -230,13 +247,21 @@ pub(crate) fn groups(
     groups
 }
 
-fn row(plugins: &Entity<Plugins>, entry: &Entry, busy: bool, selected: bool, cx: &App) -> AnyElement {
-    let toggle = entry.enabled.map(|enabled| {
+fn toggle(plugins: &Entity<Plugins>, entry: &Entry, busy: bool) -> Option<Switch> {
+    entry.enabled.map(|enabled| {
         let (list, id) = (plugins.clone(), entry.id.clone());
         switch(format!("enable-plugin-{id}")).label(entry.name.clone()).checked(enabled).disabled(busy).on_toggle(
             move |to: &Toggled, _, cx| list.update(cx, |list, cx| list.run(Change::Enable(id.clone(), to.checked), cx)),
         )
-    });
+    })
+}
+
+pub(crate) fn details(plugins: &Entity<Plugins>, id: &str, layout: Option<AnyElement>, cx: &App) -> Vec<prefs::Group> {
+    let state = plugins.read(cx);
+    let Some(entry) = state.entries.iter().find(|entry| entry.id == id) else {
+        return vec![prefs::group(None).rows([prefs::row("removed-plugin".into(), "Plugin Removed").build(cx)])];
+    };
+    let busy = state.busy;
     let (list, id, name) = (plugins.clone(), entry.id.clone(), entry.name.clone());
     let update = entry.enabled.map(|_| {
         let (list, id) = (list.clone(), id.clone());
@@ -263,6 +288,29 @@ fn row(plugins: &Entity<Plugins>, entry: &Entry, busy: bool, selected: bool, cx:
                 }
             });
         });
+    let on = prefs::row("plugin-state".into(), entry.name.clone())
+        .help([entry.detail.clone()])
+        .control(h_flex().children(toggle(plugins, entry, busy)))
+        .build(cx);
+    let actions = prefs::row("plugin-files".into(), "Installation")
+        .control(h_flex().items_center().gap(px(8.)).children(update).child(remove))
+        .build(cx);
+    let error = state
+        .error
+        .as_ref()
+        .map(|message| prefs::row("plugin-error".into(), "Couldn’t Update Plugin").help([message.clone()]).build(cx));
+    vec![
+        prefs::group(None).rows(error).rows([on]).rows(layout.filter(|_| entry.layout)),
+        prefs::group(None).rows([actions]),
+    ]
+}
+
+fn row(plugins: &Entity<Plugins>, entry: &Entry, busy: bool, selected: bool, cx: &Context<View>) -> AnyElement {
+    let to = Shown::Plugin(entry.id.clone(), entry.name.clone());
+    let open =
+        icon_button(format!("plugin-settings-{}", entry.id), Icon::symbolic("emblem-system-symbolic", Icon::Settings))
+            .tooltip(format!("{} Settings", entry.name))
+            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.show(to.clone(), window, cx)));
     let detail = match (entry.layout, selected) {
         (true, true) => format!("Selected for Split · {}", entry.detail),
         (true, false) => format!("Layout · {}", entry.detail),
@@ -270,7 +318,7 @@ fn row(plugins: &Entity<Plugins>, entry: &Entry, busy: bool, selected: bool, cx:
     };
     prefs::row(format!("plugin-{}-row", entry.id), entry.name.clone())
         .help([detail])
-        .control(h_flex().items_center().gap(px(8.)).children(update).children(toggle).child(remove))
+        .control(h_flex().items_center().gap(px(8.)).children(toggle(plugins, entry, busy)).child(open))
         .build(cx)
 }
 

@@ -92,12 +92,12 @@ impl Calendar {
         let (x, y, round) = DAYS;
         let cell = |row: usize, column: f32| place((x + CELL * column, y + CELL * row as f32, round, round));
         let first = more / CELL;
-        for (column, (letter, _)) in self.month.headings(self.locale).into_iter().enumerate() {
+        for (column, (letter, _)) in self.month.headings_from(self.locale, self.first_day).into_iter().enumerate() {
             let place = place((x + CELL * (first + column as f32), HEADINGS.0, round, HEADINGS.1));
             let heading = style.text(place, Type::Number).flex().items_center().justify_center();
             all.push(heading.text_color(paint.heading).child(SharedString::from(letter)).into_any_element());
         }
-        for (row, week) in self.month.weeks(self.locale).into_iter().enumerate() {
+        for (row, week) in self.month.weeks_from(self.locale, self.first_day).into_iter().enumerate() {
             if self.week_numbers {
                 let number = style.text(cell(row, 0.), Type::Caption).flex().items_center().justify_center();
                 let number = number.id(("week", row)).role(Name::RowHeader).aria_label(words::week(week.number));
