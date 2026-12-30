@@ -24,12 +24,20 @@ async fn send(bus: &Connection, id: u32, title: &str, state: &str, started: i64)
     bus.call_method(Some(NAME), PATH, Some(NAME), "Notify", &body).await?.body().deserialize()
 }
 
+fn bounded<T>(request: impl Future<Output = Option<T>>) -> Option<T> {
+    let limit = async {
+        async_io::Timer::after(Duration::from_millis(500)).await;
+        None
+    };
+    async_io::block_on(crate::leader::first(request, limit))
+}
+
 pub fn run(args: Vec<OsString>, title: Option<String>) -> ExitCode {
     let title = title.unwrap_or_else(|| {
         Path::new(&args[0]).file_name().map_or_else(|| "Command".into(), |name| name.to_string_lossy().into_owned())
     });
     let started = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
-    let live = async_io::block_on(async {
+    let live = bounded(async {
         let bus = Connection::session().await.ok()?;
         let id = send(&bus, 0, &title, "running", started).await.ok()?;
         Some((bus, id))
@@ -62,13 +70,7 @@ pub fn run(args: Vec<OsString>, title: Option<String>) -> ExitCode {
             "done" => format!("{title} finished"),
             _ => title,
         };
-        let notify = async {
-            let _ = send(&bus, id, &title, state, started).await;
-        };
-        let limit = async {
-            async_io::Timer::after(Duration::from_millis(500)).await;
-        };
-        async_io::block_on(crate::leader::first(notify, limit));
+        bounded(async { send(&bus, id, &title, state, started).await.ok() });
     }
     ExitCode::from(code as u8)
 }

@@ -109,6 +109,158 @@ async fn send(from: &Connection, title: &str, actions: &[&str], hints: Hints<'_>
     from.call_method(Some(name), path, Some(name), "Notify", &said).await.unwrap().body().deserialize().unwrap()
 }
 
+async fn replace(from: &Connection, id: u32, hints: Hints<'_>) -> zbus::Result<u32> {
+    let said = ("Boats", id, "", "Crossing", "", Vec::<&str>::new(), hints, 0_i32);
+    let name = "org.freedesktop.Notifications";
+    let path = "/org/freedesktop/Notifications";
+    from.call_method(Some(name), path, Some(name), "Notify", &said).await?.body().deserialize()
+}
+
+async fn withdraw(from: &Connection, id: u32) {
+    let name = "org.freedesktop.Notifications";
+    let path = "/org/freedesktop/Notifications";
+    from.call_method(Some(name), path, Some(name), "CloseNotification", &(id,)).await.unwrap();
+}
+
+#[test]
+fn reserved_numbers_stay_bounded_even_after_close() {
+    let bus = Bus::start();
+    bus.serve(async |_, _heard| {
+        let mut apps = Vec::new();
+        for n in 0..4 {
+            let app = bus.connect().await;
+            for id in (6 + n * 64..70 + n * 64).rev() {
+                assert_eq!(replace(&app, id, Hints::new()).await.unwrap(), id);
+                withdraw(&app, id).await;
+            }
+            assert_eq!(replace(&app, 600 + n, Hints::new()).await.unwrap(), n + 1);
+            apps.push(app);
+        }
+        let other = bus.connect().await;
+        assert_eq!(replace(&other, 261, Hints::new()).await.unwrap(), 261);
+        assert_eq!(replace(&other, u32::MAX, Hints::new()).await.unwrap(), 5);
+        assert_eq!(replace(&other, 0, Hints::new()).await.unwrap(), 262);
+        assert_eq!(replace(&other, u32::MAX, Hints::new()).await.unwrap(), u32::MAX);
+    });
+}
+
+#[test]
+fn running_records_leave_room_for_ordinary_messages() {
+    let bus = Bus::start();
+    bus.serve(async |_, _heard| {
+        let task = || Hints::from([("x-dwerg-live", "task".into())]);
+        let mut apps = Vec::new();
+        for count in [64, 64, 64, 64, 32] {
+            let app = bus.connect().await;
+            let first = replace(&app, 0, task()).await.unwrap();
+            for _ in 1..count {
+                replace(&app, 0, task()).await.unwrap();
+            }
+            // Extra work becomes an ordinary message, so a helper may withdraw it.
+            let extra = replace(&app, 0, task()).await.unwrap();
+            let other = bus.connect().await;
+            withdraw(&other, extra).await;
+            assert_eq!(replace(&other, extra, Hints::new()).await.unwrap(), extra);
+            assert_eq!(replace(&app, first, task()).await.unwrap(), first);
+            withdraw(&other, first).await;
+            assert_ne!(replace(&other, first, Hints::new()).await.unwrap(), first);
+            withdraw(&app, first).await;
+            replace(&app, 0, task()).await.unwrap();
+            apps.push(app);
+        }
+        assert_ne!(replace(&bus.connect().await, 0, Hints::new()).await.unwrap(), 0);
+    });
+}
+
+#[test]
+fn all_records_together_have_a_limit() {
+    let bus = Bus::start();
+    bus.serve(async |_, heard| {
+        let mut first = Vec::new();
+        let mut apps = Vec::new();
+        for _ in 0..2 {
+            let app = bus.connect().await;
+            for i in 0..512 {
+                let id = replace(&app, 0, Hints::new()).await.unwrap();
+                assert_eq!(heard.shown().await.id, Id::Number(id));
+                if i == 0 {
+                    first.push(id);
+                }
+            }
+            apps.push(app);
+        }
+        let more = replace(&apps[1], 0, Hints::new()).await.unwrap();
+        assert_eq!(heard.gone().await, Id::Number(first[1]));
+        assert_eq!(heard.shown().await.id, Id::Number(more));
+        let other = bus.connect().await;
+        let id = replace(&other, 0, Hints::new()).await.unwrap();
+        assert_eq!(heard.gone().await, Id::Number(first[0]));
+        assert_eq!(heard.shown().await.id, Id::Number(id));
+    });
+}
+
+#[test]
+fn only_the_owner_can_replace_by_number_or_tag() {
+    let bus = Bus::start();
+    bus.serve(async |_, _heard| {
+        let (app, other) = (bus.connect().await, bus.connect().await);
+        let tag = || Hints::from([("x-canonical-private-synchronous", "volume".into())]);
+        let id = replace(&app, 0, tag()).await.unwrap();
+        let by_tag = replace(&other, 0, tag()).await.unwrap();
+        let by_number = replace(&other, id, Hints::new()).await.unwrap();
+        assert_ne!(id, by_tag);
+        assert_ne!(id, by_number);
+        assert_eq!(replace(&app, 0, tag()).await.unwrap(), id);
+        assert_eq!(replace(&app, id, Hints::new()).await.unwrap(), id);
+    });
+}
+
+#[test]
+fn helpers_can_close_ordinary_and_finished_messages() {
+    let bus = Bus::start();
+    bus.serve(async |_, heard| {
+        let (app, other) = (bus.connect().await, bus.connect().await);
+        let plain = replace(&app, 0, Hints::new()).await.unwrap();
+        let mut task = Hints::from([("x-dwerg-live", "task".into())]);
+        let id = replace(&app, 0, task.clone()).await.unwrap();
+        withdraw(&other, id).await;
+        task.insert("x-dwerg-live-state", "done".into());
+        assert_eq!(replace(&app, id, task).await.unwrap(), id);
+        for number in [plain, id, id] {
+            assert_eq!(heard.shown().await.id, Id::Number(number));
+        }
+        assert_ne!(replace(&other, id, Hints::new()).await.unwrap(), id);
+        heard.shown().await;
+        for number in [plain, id] {
+            withdraw(&other, number).await;
+        }
+        let marker = replace(&other, 0, Hints::new()).await.unwrap();
+        for number in [plain, id] {
+            assert_eq!(heard.gone().await, Id::Number(number));
+        }
+        assert_eq!(heard.shown().await.id, Id::Number(marker));
+    });
+}
+
+#[test]
+fn helpers_can_close_after_notify_send_has_left() {
+    let bus = Bus::start();
+    bus.serve(async |_, heard| {
+        let (app, helper) = (bus.connect().await, bus.connect().await);
+        let id = replace(&app, 0, Hints::new()).await.unwrap();
+        assert_eq!(heard.shown().await.id, Id::Number(id));
+        let name = app.unique_name().unwrap().clone();
+        app.close().await.unwrap();
+        let names = DBusProxy::new(&helper).await.unwrap();
+        while names.name_has_owner(name.clone().into()).await.unwrap() {
+            Timer::after(Duration::from_millis(5)).await;
+        }
+        withdraw(&helper, id).await;
+        replace(&helper, 0, Hints::new()).await.unwrap();
+        assert_eq!(heard.gone().await, Id::Number(id));
+    });
+}
+
 async fn gtk(from: &Connection, method: &str, said: &(impl serde::Serialize + zbus::zvariant::DynamicType)) -> bool {
     let name = "org.gtk.Notifications";
     from.call_method(Some(name), "/org/gtk/Notifications", Some(name), method, said).await.is_ok()
@@ -359,5 +511,31 @@ fn a_name_stays_with_who_has_it_and_then_stays_here() {
             let failed = answer.err().map(|error| error.to_string());
             assert_eq!(failed.is_some_and(|error| error.contains("no login screen")), why.is_some());
         }
+    });
+}
+
+#[test]
+fn a_script_can_replace_before_the_departure_signal_is_read() {
+    let bus = Bus::start();
+    bus.serve(async |_, _heard| {
+        // Keep follow on this thread paused. The object server answers on its own executor.
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    block_on(async {
+                        let (app, next) = (bus.connect().await, bus.connect().await);
+                        let id = replace(&app, 0, Hints::new()).await.unwrap();
+                        let name = app.unique_name().unwrap().clone();
+                        app.close().await.unwrap();
+                        let names = DBusProxy::new(&next).await.unwrap();
+                        while names.name_has_owner(name.clone().into()).await.unwrap() {
+                            Timer::after(Duration::from_millis(5)).await;
+                        }
+                        assert_eq!(replace(&next, id, Hints::new()).await.unwrap(), id);
+                    })
+                })
+                .join()
+                .unwrap();
+        });
     });
 }

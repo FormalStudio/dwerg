@@ -140,12 +140,16 @@ impl Activities {
                     }
                 }
                 let entry = self.store.entries().iter().find(|e| e.live.source == item.source);
-                let began = entry.map(|e| e.began);
+                let began = item.progress_since.or_else(|| entry.map(|e| e.began));
                 let pending = entry.is_some_and(|e| e.pending());
                 let disabled = self.disabled.contains(&item.app);
                 let end = item.state.ended();
                 if let Some(event) = self.overflow.update(&item, end) {
-                    return event.into_iter().collect();
+                    if matches!(&event, Some(Event::Shown(n)) if matches!(n.id, Id::Number(_))) {
+                        notices.push(Event::Gone(Id::Live(item.source.clone())));
+                    }
+                    notices.extend(event);
+                    return notices;
                 }
                 if item.state == State::Cancelled {
                     self.store.remove(&item.source);
@@ -287,7 +291,10 @@ impl Activities {
 
 fn message(item: &Activity) -> Notice {
     Notice {
-        id: Id::Live(item.source.clone()),
+        id: match item.source {
+            Source::Notice(id) if item.state.ended() => Id::Number(id),
+            _ => Id::Live(item.source.clone()),
+        },
         app: Some(item.app.as_str().into()),
         app_name: item.name.as_str().into(),
         app_icon: None,
@@ -311,10 +318,10 @@ struct Overflow(std::collections::HashMap<Source, String>);
 
 impl Overflow {
     fn start(&mut self, item: &Activity) -> Option<Event> {
-        if self.0.len() >= 256 {
-            return None;
-        }
         if !item.state.ended() {
+            if self.0.len() >= 256 {
+                return None;
+            }
             self.0.insert(item.source.clone(), item.owner.clone());
         }
         let mut notice = message(item);
@@ -370,5 +377,24 @@ mod tests {
         let Some(Some(Event::Shown(last))) = overflow.update(&item, true) else { panic!("no completion") };
         assert_eq!(first.id, last.id);
         assert!(overflow.0.is_empty());
+    }
+
+    #[test]
+    fn overflow_completions_keep_the_notification_number_even_when_full() {
+        let mut overflow = Overflow::default();
+        let mut item = Activity::new(Source::Notice(1), String::new(), "Files".into(), "Files".into());
+        overflow.start(&item);
+        item.state = State::Done;
+        let Some(Some(Event::Shown(last))) = overflow.update(&item, true) else { panic!("no completion") };
+        assert_eq!(last.id, Id::Number(1));
+        item.state = State::Running;
+        for n in 2..258 {
+            item.source = Source::Notice(n);
+            overflow.start(&item);
+        }
+        item.source = Source::Notice(258);
+        item.state = State::Failed;
+        let Some(Event::Shown(last)) = overflow.start(&item) else { panic!("no room for an end") };
+        assert_eq!(last.id, Id::Number(258));
     }
 }

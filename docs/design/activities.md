@@ -90,6 +90,8 @@ A popup under the bar item, with the motion of all popups. The one in front is l
 
 **The program dies.** Its activity goes from the bar with the program's connection. If it ran for 5 s or more, the message list keeps "Stopped at 43%". If 2F shows its notice about a crash, that text is in the notice, and there is one message and not two.
 A few senders leave the bus after each message by design, `notify-send` above all. Theirs stay for 10 s after the last message, or as long as they asked for.
+For the last 256 such activities to leave the bar, Dwerg remembers the number, app name, last percentage and time of the first value.
+If the next value under that number and name has not fallen, the time between messages counts too. A final `value` of 100 follows the same banner rule as Done.
 
 **The shell restarts.** The programs live on, and the next update brings each back under the id it had. Those written with `nd` send theirs as soon as the name is back on the bus. Dwerg's own recording never stopped, since it does not run in the shell.
 
@@ -156,9 +158,19 @@ On `org.freedesktop.Notifications.Notify`. The server's capabilities have `x-dwe
 * `CloseNotification` takes it away without a trace.
 * `expire_timeout` means nothing before the end, except for a sender that has left the bus.
 * An unknown kind is a `task`. A wrong type is a hint that is not there. Neither is an error.
-* **An id the server does not know,** after a restart, is taken as it is.
+* **An id the server does not know,** after a restart, is taken as it is when there is room to reserve it. Dwerg keeps up to 64 reservations per bus connection and 256 in all ahead of its counter. A reservation lasts until the counter passes it, even if the notification closes. A further replay gets a fresh number. Use the number returned by `Notify` for the next update.
 
 This is an extension of Dwerg's under a vendor name, as the specification provides for. If the desktops agree on one, the names change in one file.
+
+### Who can replace or close a notification
+
+Any client may close an ordinary notification or the final message of an activity by number. A helper can take a message back with `CloseNotification` even after `notify-send -p` has exited. While an activity runs, only its owner may close it. Dwerg ignores another client's request and sends no `NotificationClosed` for it.
+
+For replacement by number or synchronous tag, Dwerg checks the sender's unique bus name, including for ordinary and final messages. A different sender gets a separate number. The exception is a one-shot sender that sent once under that number without buttons or a default action and left within a second. Its next invocation may replace the message or continue the activity under the same app name. Scripts choose this name themselves. The notification server can replace and close its own deliveries, and the shell can dismiss or expire them.
+
+[GNOME Shell](https://raw.githubusercontent.com/GNOME/gnome-shell/main/js/dbusServices/notifications/notificationDaemon.js) checks the owner for both operations until the sender leaves, then forgets it. Dwerg allows helpers to close ordinary and final messages sooner and keeps the replacement rule after departure. The [Desktop Notifications Specification 1.3](https://specifications.freedesktop.org/notification/latest-single/) names no caller restriction for closing in section 9.1.3. Dwerg departs from section 9.1.2 when it gives a fresh number for another sender's message or when reservations are full. Always use the number returned by `Notify`.
+
+The server tracks up to 64 running activities per connection and 288 in all. Further work arrives as ordinary notifications. The limits including ordinary messages and deliveries in flight are 512 per connection and 1,024 in all. At a limit the oldest ordinary or finished message expires, from that sender first if it reached its own limit. Running work keeps its place. An activity that ends in overflow keeps its notification number so that dismissal or expiry frees the record as usual.
 
 ### What programs send already
 
@@ -175,6 +187,7 @@ An adapter for each fills the same store:
 `dwerg-session live [--title TEXT] -- <command>` shows only the program's base name by default.
 The path and arguments stay out of the activity and the completion notice. To choose the text that appears
 in the bar, notifications and, when enabled, on the lock screen, use `dwerg-session live --title "Build photos" -- just build`.
+Connecting to the bus and sending the first notification share a 500 ms deadline. If either stalls, the command runs without an activity. If the shell handles the request after the sender has gone, it drops the running update. The final notification has its own 500 ms deadline. The command's exit status passes through in either case.
 
 **What stays outside,** and is not guessed at:
 

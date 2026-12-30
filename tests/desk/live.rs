@@ -530,6 +530,12 @@ fn a_slow_script_keeps_its_number_past_the_grace_period() {
         assert!(rows.contains(&format!("\"Fraction\":0.{}", n / 10)), "step {n} is a live activity: {rows}");
     }
     assert_eq!(ids, [first; 4]);
+    std::thread::sleep(Duration::from_secs(11));
+    let banner = || desk.stage.desk.report().surfaces.iter().any(|s| s.role == u32::from(Role::Banner) && s.open);
+    assert!(!desk.rows().contains("Backup") && !banner());
+    assert_eq!(once(&desk, "Backup", first, value(100)), first);
+    desk.stage.rest(|_| true);
+    assert!(banner(), "a long script finished without a banner");
 }
 
 #[test]
@@ -613,16 +619,30 @@ fn quit_as_a_terminal_sends_it() {
 }
 
 #[test]
-fn ctrl_c_ends_a_wrapper_whose_shell_hangs() {
-    use std::{os::unix::process::ExitStatusExt, process::Command as Run};
+fn a_stalled_shell_does_not_hold_up_the_command() {
+    use std::process::Command as Run;
     let desk = Desk::open(DARK, "1280x720");
     let shell = desk.stage.desk.report().shell.unwrap().to_string();
     assert!(Run::new("kill").args(["-STOP", &shell]).status().unwrap().success());
-    let mut run = terminal(&desk.bus).arg("true").spawn().unwrap();
-    std::thread::sleep(Duration::from_secs(2));
-    let waits = run.try_wait().unwrap().is_none();
-    assert!(Run::new("kill").args(["-s", "INT", "--", &format!("-{}", run.id())]).status().unwrap().success());
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let code = run_without_shell(terminal(&desk.bus));
+    assert!(Run::new("kill").args(["-CONT", &shell]).status().unwrap().success());
+    assert_eq!(code, Some(42), "the command waited for the first notification");
+}
+
+#[test]
+fn a_stalled_bus_does_not_hold_up_the_command() {
+    let bus = Bus::start();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("silent");
+    let _silent = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let mut wrapper = terminal(&bus);
+    wrapper.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", path.display()));
+    assert_eq!(run_without_shell(wrapper), Some(42), "the command waited for the bus handshake");
+}
+
+fn run_without_shell(mut wrapper: std::process::Command) -> Option<i32> {
+    let mut run = wrapper.args(["sh", "-c", "exit 42"]).spawn().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while run.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -631,9 +651,7 @@ fn ctrl_c_ends_a_wrapper_whose_shell_hangs() {
         run.kill().unwrap();
         run.wait().unwrap();
     }
-    assert!(Run::new("kill").args(["-CONT", &shell]).status().unwrap().success());
-    assert!(waits, "the wrapper waited for the shell");
-    assert_eq!(ended.and_then(|status| status.signal()), Some(libc::SIGINT), "the wrapper must stay interruptible");
+    ended.and_then(|status| status.code())
 }
 
 struct Calls {
@@ -925,4 +943,58 @@ fn the_bar_gives_way_at_once_then_grows_back_even_while_idle() {
     assert!(held != full && held != empty, "wait to expand even when another activity has ended");
     std::thread::sleep(Duration::from_secs(2));
     assert!(desk.bar() == full, "grow without another notification or pointer event");
+}
+
+#[test]
+fn overflow_completions_release_numbers_and_leave_other_apps_room() {
+    let desk = Desk::open(DARK, "1280x720");
+    let other = desk.bus.app();
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .interface(NAME)
+        .unwrap()
+        .member("NotificationClosed")
+        .unwrap()
+        .build();
+    let mut closed = block_on(MessageStream::for_match_rule(rule, &other, Some(2048))).unwrap();
+    let send = |id: u32, state: &str| -> zbus::Result<u32> {
+        let hints = Hints::from([("x-dwerg-live", "task".into()), ("x-dwerg-live-state", state.into())]);
+        let body = ("Files", id, "", "Copy", "", Vec::<String>::new(), hints, 0_i32);
+        block_on(desk.app.call_method(Some(NAME), PATH, Some(NAME), "Notify", &body))?.body().deserialize()
+    };
+    for _ in 0..8 {
+        send(0, "running").unwrap();
+    }
+    let mut first = Vec::new();
+    let mut completed = 0;
+    for n in 0..1025 {
+        // Both a ninth activity that ends and a completion without a start overflow.
+        let id = if n % 2 == 0 { send(0, "running") } else { Ok(0) };
+        let Ok(done) = id.and_then(|id| send(id, "done")) else { break };
+        completed += 1;
+        if n < 2 {
+            first.push(done);
+        }
+        // The list keeps ten per app. Look before even the per-sender registry limit can intervene.
+        if n == 31 {
+            block_on(or(
+                async {
+                    while !first.is_empty() {
+                        let signal = closed.next().await.unwrap().unwrap();
+                        let (id, reason) = signal.body().deserialize::<(u32, u32)>().unwrap();
+                        if reason == 1 {
+                            first.retain(|number| *number != id);
+                        }
+                    }
+                },
+                async {
+                    Timer::after(Duration::from_secs(3)).await;
+                },
+            ));
+        }
+    }
+    let id = crate::notices::send(&other, "Mail", "Arrived", "", &[], Hints::new());
+    assert_ne!(id, 0);
+    assert_eq!(completed, 1025);
+    assert!(first.is_empty(), "evicted completions still registered: {first:?}");
 }

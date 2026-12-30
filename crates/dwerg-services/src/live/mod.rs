@@ -182,6 +182,8 @@ pub struct Activity {
     pub transient: bool,
     /// Grace period for a one-shot notification sender.
     pub grace: Option<Duration>,
+    /// First value of an inferred activity, even if it has since left the bar.
+    pub progress_since: Option<Instant>,
 }
 
 impl Activity {
@@ -204,6 +206,7 @@ impl Activity {
             private: false,
             transient: false,
             grace: None,
+            progress_since: None,
         }
     }
 }
