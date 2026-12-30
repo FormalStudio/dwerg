@@ -1,6 +1,8 @@
 //! Run with STORE_SHOTS set to the destination for a light and dark print of every page.
 #![allow(clippy::unwrap_used, reason = "a missing view, renderer or picture fails the test")]
 
+#[path = "../support/pictures.rs"]
+mod pictures;
 mod presses;
 #[path = "../support/mod.rs"]
 mod support;
@@ -11,10 +13,11 @@ use gpui::HeadlessAppContext;
 use gpui_platform::{current_headless_renderer, current_platform};
 use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost};
 use nd_theme::{OsTheme, Scheme};
+use pictures::Pictures;
 use std::path::Path;
 
 // The fake's pictures live on example.org. Exercise the real decoder without a network.
-fn local_pictures(catalog: &Catalog, preview: &Path) -> Arc<Catalog> {
+fn local_pictures(catalog: &Catalog, pictures: &Pictures, preview: &Path) -> Arc<Catalog> {
     let mut machine = support::packages(5);
     for package in &mut machine {
         package.installed.update = false;
@@ -76,7 +79,7 @@ fn local_pictures(catalog: &Catalog, preview: &Path) -> Arc<Catalog> {
             } else {
                 (Path::new("../../packaging/backgrounds/thumbnails").join(format!("{scene}.webp")), (384, 240))
             };
-            picture.url = path.canonicalize().unwrap().to_string_lossy().into_owned();
+            picture.url = pictures.show(&path);
             (picture.width, picture.height) = size;
         }
     }
@@ -119,10 +122,10 @@ fn desktop(narrow: bool) -> (HeadlessAppContext, GpuiHost, WindowHandle<View>, R
     (cx, host, window, news)
 }
 
-fn render(out: &Path, narrow: bool, preview: &Path) {
+fn render(out: &Path, narrow: bool, pictures: &Pictures, preview: &Path) {
     let (mut cx, host, window, news) = desktop(narrow);
     let News::Loaded(initial) = news.recv_blocking().unwrap() else { unreachable!() };
-    let catalog = local_pictures(&initial, preview);
+    let catalog = local_pictures(&initial, pictures, preview);
     let direct = dwerg_store::fake::store(Default::default());
     let (spec, engine) = support::recorded(catalog.clone());
     *engine.entry.lock().unwrap() = Some(dwerg_store::SpecEntry {
@@ -582,9 +585,11 @@ fn pictures() {
     // llvmpipe rounds differently at different vector widths. Cargo can run other
     // tests on sibling threads, so set the environment only on the rendering process.
     if std::env::var("LP_NATIVE_VECTOR_WIDTH").as_deref() != Ok("128") {
+        let data = tempfile::tempdir().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "film::pictures", "--nocapture"])
             .env("LP_NATIVE_VECTOR_WIDTH", "128")
+            .env("ND_APP_DATA_DIR", data.path())
             .status()
             .unwrap();
         assert!(status.success(), "store picture process exited with {status}");
@@ -603,8 +608,9 @@ fn pictures() {
         .thumbnail_exact(1024, 640)
         .save(&preview)
         .unwrap();
-    render(photos.path(), false, &preview);
-    render(photos.path(), true, &preview);
+    let pictures = Pictures::serve();
+    render(photos.path(), false, &pictures, &preview);
+    render(photos.path(), true, &pictures, &preview);
 
     let files = std::fs::read_dir(photos.path()).unwrap().map(|f| f.unwrap().path()).collect::<Vec<_>>();
     let selected = std::env::var("STORE_SHOTS_ONLY").ok();

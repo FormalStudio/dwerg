@@ -4,9 +4,9 @@
 use std::{
     fs,
     io::{self, BufRead, BufReader, ErrorKind},
-    os::unix::net::UnixStream,
+    os::unix::{fs::MetadataExt, net::UnixStream},
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -33,10 +33,28 @@ use crate::{
 pub struct FormalSpec {
     environment: Arc<Environment>,
     aur: Arc<Aur>,
+    age: Arc<Age>,
     spec: PathBuf,
     file: Option<String>,
     list: StoreList,
 }
+
+/// Whether the `fspec` of the machine is too old, and which file that was found of. Another file there is asked anew.
+#[derive(Default)]
+pub struct Age(Mutex<Option<(FileId, bool)>>);
+
+#[derive(PartialEq, Eq)]
+struct FileId {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+    size: u64,
+    changed: (i64, i64),
+}
+
+/// The newest thing that the store asks of `fspec app install`. One that has it has all the rest. One without it installs
+/// what was built from the AUR and asks nobody.
+const NEWEST: &str = "--approve-built";
 
 /// Why a machine has no engine for a spec.
 pub enum NoSpec {
@@ -216,14 +234,19 @@ struct Share {
 
 impl FormalSpec {
     /// That of a machine, if it has one.
-    pub fn new(environment: Arc<Environment>, aur: Arc<Aur>, preferences: &Preferences) -> Result<Self, NoSpec> {
+    pub fn new(
+        environment: Arc<Environment>,
+        aur: Arc<Aur>,
+        age: Arc<Age>,
+        preferences: &Preferences,
+    ) -> Result<Self, NoSpec> {
         let none = || NoSpec::None(Error::Unsupported("this computer has no FormalSpec configuration".into()));
         let spec = environment.spec.clone().ok_or_else(none)?;
         environment.program("fspec").map_err(NoSpec::None)?;
         if !spec.is_file() {
             return Err(NoSpec::Broken(Error::Spec(format!("there is no spec at {}", spec.display()))));
         }
-        Ok(Self { environment, aur, spec, file: preferences.spec_file.clone(), list: preferences.spec_list })
+        Ok(Self { environment, aur, age, spec, file: preferences.spec_file.clone(), list: preferences.spec_list })
     }
 
     /// What `fspec` is given for a verb of `fspec app`.
@@ -252,7 +275,39 @@ impl FormalSpec {
         arguments
     }
 
+    /// Refuses a program that is too old. Its help says it without a look at the spec.
+    fn new_enough(&self) -> Result<(), Error> {
+        let path = self.environment.program("fspec")?;
+        let about = path.metadata().map_err(|error| Error::failed("fspec", error))?;
+        let file = FileId {
+            path,
+            device: about.dev(),
+            inode: about.ino(),
+            size: about.size(),
+            changed: (about.mtime(), about.mtime_nsec()),
+        };
+        let kept = || self.age.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = kept().as_ref().filter(|(of, _)| *of == file).map(|(_, is_old)| *is_old);
+        let is_old = match known {
+            Some(is_old) => is_old,
+            None => {
+                let mut arguments = self.plain("install");
+                arguments.push("--help".into());
+                let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
+                let is_old = match self.environment.ask("fspec", &arguments).map_err(in_its_words) {
+                    Ok(help) => !help.contains(NEWEST),
+                    Err(Error::OldFormalSpec) => true,
+                    Err(error) => return Err(error),
+                };
+                *kept() = Some((file, is_old));
+                is_old
+            }
+        };
+        if is_old { Err(Error::OldFormalSpec) } else { Ok(()) }
+    }
+
     fn ask(&self, arguments: &[String]) -> Result<String, Error> {
+        self.new_enough()?;
         let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
         self.environment.ask("fspec", &arguments).map_err(in_its_words)
     }
@@ -766,7 +821,12 @@ fn listing(hit: Hit, arch: &str) -> Option<Listing> {
 }
 
 fn in_its_words(error: Error) -> Error {
+    // Only what it says of its own arguments begins like this: its other errors begin with a capital.
+    let is_old = |said: &str| {
+        ["error: unrecognized subcommand '", "error: unexpected argument '"].iter().any(|it| said.starts_with(it))
+    };
     match error {
+        Error::Failed { said, .. } if is_old(&said) => Error::OldFormalSpec,
         Error::Failed { said, .. } => refusal(&said),
         error => error,
     }
@@ -829,8 +889,12 @@ impl Engine for FormalSpec {
         Some(format!("{} {:?}", self.file.as_deref().unwrap_or("apps.star"), self.list))
     }
 
+    fn ready(&self) -> Result<(), Error> {
+        self.new_enough()
+    }
+
     fn refusal(&self, offer: &OfferId) -> Option<Error> {
-        self.id(offer).err()
+        self.id(offer).and_then(|_| self.new_enough()).err()
     }
 
     fn scope(&self, offer: &OfferId) -> Result<Scope, Error> {
@@ -876,6 +940,7 @@ impl Engine for FormalSpec {
     }
 
     fn find(&self, query: &str) -> Result<Vec<Listing>, Error> {
+        self.new_enough()?;
         let spec = self.spec.to_string_lossy();
         // Offline leaves out the catalogs of programs that are no source here. What is typed can begin with a dash.
         let arguments = ["--spec", &spec, "search", "--json", "--offline", "--limit", FOUND, "--", query];
@@ -984,6 +1049,16 @@ mod tests {
         let offline = "Error: resolving sl (pacman:sl): GET https://me:word@b.example/sl-5.05-6-x86_64.pkg.tar.zst: io: failed to lookup address information: Temporary failure in name resolution";
         let shown = "resolving sl (pacman:sl): GET b.example: io: failed to lookup";
         assert!(matches!(refusal(offline), Error::Offline(why) if why.starts_with(shown)));
+    }
+
+    #[test]
+    fn only_what_fspec_says_of_its_own_arguments_makes_it_old() {
+        let of = |said: &str| in_its_words(Error::failed("fspec", said));
+        for said in ["unrecognized subcommand 'managed'", "unexpected argument '--approve-built' found"] {
+            assert_eq!(of(&format!("error: {said}")), Error::OldFormalSpec, "{said}");
+            let of_a_build = format!("Error: paint did not build\nerror: {said}");
+            assert!(matches!(of(&of_a_build), Error::Spec(_)), "{said}");
+        }
     }
 
     #[test]

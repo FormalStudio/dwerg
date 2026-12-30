@@ -18,9 +18,9 @@ use std::{
 
 use async_io::block_on;
 use dwerg_store::{
-    App, AppId, BuildScript, Engine, EngineKind, Environment, Error, Icon, Installed, Job, Kind, Listing, Offer,
-    OfferId, OnMachine, Outcome, Phase, Preferences, Question, Reach, Removal, Scope, Source, SourceId, SourceInfo,
-    SpecEntry, Store, StoreEngine, StoreList, Update, helper,
+    App, AppId, BuildScript, Catalog, Engine, EngineKind, Environment, Error, Icon, Installed, Job, Kind, Listing,
+    Offer, OfferId, OnMachine, Outcome, Phase, Preferences, Question, Reach, Removal, Scope, Source, SourceId,
+    SourceInfo, SpecEntry, Store, StoreEngine, StoreList, Update, helper,
 };
 use fspec_gate::{Item, Unseen};
 
@@ -1612,6 +1612,50 @@ fn a_search_asks_fspec_while_it_is_in_use() {
     store.prefer(Preferences { engine: StoreEngine::Direct, ..Preferences::default() });
     assert_eq!(search("draft"), (Vec::new(), Vec::new()));
     assert_eq!(machine.changes(), Vec::<String>::new());
+}
+
+#[test]
+fn an_fspec_that_is_too_old_is_told_as_that_and_changes_nothing() {
+    let machine = Machine::new();
+    machine.write("old", b"");
+    machine.write("flatpak-apps", older("flathub", "system").as_bytes());
+    let store = machine.store_with_spec();
+    let old = Error::OldFormalSpec;
+    let of_spec = |catalog: &Catalog| {
+        let failed = catalog.failed.iter().filter(|(name, _)| name == "FormalSpec");
+        failed.map(|(_, error)| error.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of_spec(&block_on(store.load())),
+        std::slice::from_ref(&old),
+        "it is known before anybody asks for something"
+    );
+    let (btop, paint) = (offer(&store, &distro("btop")), offer(&store, &flathub("org.example.Paint")));
+    assert!(paint.installed.is_some());
+    assert_eq!(store.engine(), EngineKind::FormalSpec, "nothing goes past the spec");
+    assert_eq!(store.refusal(&btop.id), Some(old.clone()));
+    assert_eq!(store.scope(&btop.id), Err(old.clone()));
+    assert_eq!(store.removal(&paint), Err(old.clone()));
+    assert_eq!(store.update_refusals(std::slice::from_ref(&paint.id)), [(paint.id.clone(), old.clone())]);
+    assert_eq!(store.spec_list(), Err(old.clone()));
+    assert_eq!(store.spec_file_exists("apps.star"), Err(old.clone()));
+    assert_eq!(store.init_spec_file("more.star"), Err(old.clone()));
+    assert_eq!(block_on(store.search("draft")).1, [("FormalSpec".to_owned(), old.clone())]);
+    assert_eq!(finish(&store.install(&btop), true).result, Err(old.clone()));
+    assert_eq!(finish(&store.remove(&paint), true).result, Err(old.clone()));
+    assert_eq!(finish(&store.update(std::slice::from_ref(&paint.id)), true).result, Err(old));
+    let log = fs::read_to_string(machine.path("log")).unwrap();
+    let asked: Vec<_> = log.lines().filter(|line| line.starts_with("fspec ")).collect();
+    assert!(matches!(asked[..], [one] if one.ends_with(" app install --help")), "it is asked once: {asked:?}");
+    machine.changes();
+
+    // Another program is there now, and nobody has to start the store again for it.
+    fs::remove_file(machine.path("old")).unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(5);
+    fs::File::open(machine.path("bin/fspec")).unwrap().set_modified(later).unwrap();
+    assert_eq!(of_spec(&block_on(store.load())), []);
+    assert_eq!(store.refusal(&btop.id), None);
+    assert_eq!(store.spec_list(), Ok(StoreList::User));
 }
 
 #[test]

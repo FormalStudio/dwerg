@@ -125,6 +125,11 @@ pub trait Engine: Send + Sync {
         false
     }
 
+    /// Whether it can be used at all. It is asked with each new catalog, so one that has to look keeps what it found.
+    fn ready(&self) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Why it can not install or update this, if it can not.
     fn refusal(&self, _offer: &OfferId) -> Option<Error> {
         None

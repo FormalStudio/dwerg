@@ -223,7 +223,18 @@ verb=$2
 shift 2
 file=apps.star
 if [ "$1" = --file ]; then file=$2; fi
+if [ "$1" = --help ]; then
+  echo '      --detach'
+  if [ ! -e "$M/old" ]; then echo '      --approve-built <NAME>'; fi
+  exit
+fi
 if [ -e "$M/stuck" ]; then sleep 60; fi
+if [ -e "$M/old" ]; then
+  case $verb in where|managed|review|result|update|upgrade)
+    printf "error: unrecognized subcommand '%s'\n\nUsage: fspec app [OPTIONS] <COMMAND>\n\nFor more information, try '--help'.\n" $verb >&2
+    exit 2 ;;
+  esac
+fi
 case $verb in
 where)
   if [ -e "$M/where" ]; then cat "$M/where"; exit; fi
@@ -360,7 +371,8 @@ impl Machine {
         fs::write(self.path("log"), "").unwrap();
         let reads =
             ["pacman-conf", "flatpak list", "flatpak remote-ls", "flatpak remotes", "flatpak remote-info", "pkexec"];
-        let asks = ["where", "managed", "review", "result"].map(|verb| format!("spec.star app {verb}"));
+        let asks =
+            ["where", "managed", "review", "result", "install --help"].map(|verb| format!("spec.star app {verb}"));
         let is_change = |line: &&str| {
             !reads.iter().any(|read| line.starts_with(read))
                 && !asks.iter().any(|ask| line.contains(ask))

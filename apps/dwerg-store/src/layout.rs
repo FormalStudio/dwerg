@@ -141,7 +141,7 @@ pub(crate) fn picture(shot: &Screenshot, name: &str, width: f32, height: f32) ->
         (width, height)
     };
     Some(
-        image(source.url.clone())
+        image(ImageSource::url(source.url.clone()))
             .alt(alt)
             .still()
             .contain()

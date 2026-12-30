@@ -805,6 +805,7 @@ fn create_a_missing_custom_list_only_on_request() {
         r#"#!/bin/sh
 set -eu
 [ "$1" = --spec ] && [ "$2" = "$HOME/spec.star" ] || exit 1
+if [ "$4 $5" = "install --help" ]; then echo --approve-built; exit 0; fi
 if [ "$4" = where ]; then
     printf '%s\n' '{"file":"desktop.star","list":"laptop","for":"machine","exists":false}'
     exit 0
@@ -1053,6 +1054,7 @@ fn offline_install_with_a_local_commit_reports_the_saved_change_once() {
     std::fs::write(root.path().join("spec.star"), "").unwrap();
     let script = r#"#!/bin/sh
 if [ "$1" = activity ]; then echo "${0%/*}"; exit; fi
+if [ "$5" = --help ]; then echo --approve-built; exit; fi
 case "$4" in
     where) echo '{"file":"apps.star","for":"machine","list":"laptop","exists":true}' ;;
     install) echo '{"op":"install"}' ;;

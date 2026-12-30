@@ -250,15 +250,23 @@ fn component(it: &Element, origin: &str, base: Option<&str>, icons: &Icons, lang
         let groups = it.named(group).flat_map(|group| group.named(name));
         groups.map(Element::text).filter(|word| !word.is_empty()).collect()
     };
-    let address = |url: String| match base {
-        Some(base) if !url.contains("://") => format!("{}/{url}", base.trim_end_matches('/')),
-        _ => url,
+    // Whoever shows a picture opens what stands here, and a path would be a file of the user.
+    let address = |url: String| {
+        let url = match base {
+            Some(base) if !url.contains("://") => format!("{}/{url}", base.trim_end_matches('/')),
+            _ => url,
+        };
+        if is_web(&url) {
+            return Some(url);
+        }
+        let host = url::Url::parse(&url).ok().and_then(|url| url.host_str().map(str::to_owned));
+        tracing::trace!("a picture is left out: {}", host.as_deref().unwrap_or("not a web address"));
+        None
     };
     let developer = it.named("developer").next().and_then(|it| it.best("name", languages)).map(Element::text);
     let link = |url: &Element| {
-        let is_web = |url: &String| url.starts_with("https://") || url.starts_with("http://");
         let kind = url.attribute("type").unwrap_or("homepage").to_owned();
-        Some(Link { kind, url: Some(url.text()).filter(is_web)? })
+        Some(Link { kind, url: Some(url.text()).filter(|url| is_web(url))? })
     };
     let provides: Vec<_> = it.named("provides").collect();
     let flatpak = it.named("bundle").find(|bundle| bundle.attribute("type") == Some("flatpak"));
@@ -277,10 +285,12 @@ fn component(it: &Element, origin: &str, base: Option<&str>, icons: &Icons, lang
         let mut images: Vec<_> = screenshot
             .elements()
             .filter(|image| image.name == "image" && image.rank(languages).is_some())
-            .map(|image| Image {
-                url: address(image.text()),
-                width: image.number("width").and_then(|width| width.try_into().ok()).unwrap_or(0),
-                height: image.number("height").and_then(|height| height.try_into().ok()).unwrap_or(0),
+            .filter_map(|image| {
+                Some(Image {
+                    url: address(image.text())?,
+                    width: image.number("width").and_then(|width| width.try_into().ok()).unwrap_or(0),
+                    height: image.number("height").and_then(|height| height.try_into().ok()).unwrap_or(0),
+                })
             })
             .collect();
         images.sort_by_key(|image| if image.width == 0 { u32::MAX } else { image.width });
@@ -314,8 +324,12 @@ fn component(it: &Element, origin: &str, base: Option<&str>, icons: &Icons, lang
     })
 }
 
+fn is_web(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
 /// The largest picture that is on the disk, else one of the web, else the name in the theme.
-fn icon(it: &Element, origin: &str, icons: &Icons, address: &impl Fn(String) -> String) -> Option<Icon> {
+fn icon(it: &Element, origin: &str, icons: &Icons, address: &impl Fn(String) -> Option<String>) -> Option<Icon> {
     let of_type = |kind: &'static str| it.named("icon").filter(move |icon| icon.attribute("type") == Some(kind));
     let folder = match icons {
         Icons::Sizes(folder) => folder.clone(),
@@ -332,8 +346,13 @@ fn icon(it: &Element, origin: &str, icons: &Icons, address: &impl Fn(String) -> 
         let file = folder.join(format!("{size}x{size}{}", scale.unwrap_or_default())).join(name);
         file.is_file().then_some(Icon::File(file))
     });
-    let web = || of_type("remote").max_by_key(|icon| icon.number("width")).map(|icon| Icon::Web(address(icon.text())));
-    file.or_else(web).or_else(|| of_type("stock").next().map(|icon| Icon::Named(icon.text())))
+    let web = || {
+        let icons = of_type("remote").filter_map(|icon| Some((icon.number("width"), address(icon.text())?)));
+        icons.max_by_key(|(width, _)| *width).map(|(_, url)| Icon::Web(url))
+    };
+    // Who looks a name up in the theme takes one with a slash for a file.
+    let named = || of_type("stock").map(Element::text).find(|name| !name.is_empty() && !name.contains('/'));
+    file.or_else(web).or_else(|| named().map(Icon::Named))
 }
 
 fn release(it: &Element, languages: &[String]) -> Option<Release> {
@@ -505,6 +524,50 @@ mod tests {
         assert_eq!(releases, [("1.1", Some(1_797_000_000)), ("1.0", Some(1_709_164_800))]);
         assert_eq!((packages.len(), aliases.as_slice(), *verified), (0, &["notes.desktop".to_owned()][..], true));
         assert_eq!(bundle.as_deref(), Some("app/org.example.Notes/x86_64/stable"));
+    }
+
+    #[test]
+    fn a_picture_is_on_the_web_or_is_not_there() {
+        let shown = |base: &str, address: &str| {
+            let text = format!(
+                r#"<components{base}><component type="desktop"><id>a</id><name>A</name>
+                <icon type="remote" width="64">{address}</icon><icon type="stock">a</icon>
+                <screenshots><screenshot><image>{address}</image></screenshot></screenshots></component></components>"#
+            );
+            let app = read_as(&text, &[]).remove(0).app;
+            let urls: Vec<_> = app.screenshots.into_iter().flat_map(|it| it.images).map(|it| it.url).collect();
+            (app.icon, urls)
+        };
+        let left_out = (Some(Icon::Named("a".into())), Vec::new());
+        let local =
+            ["/dev/zero", "file:///etc/hostname", "data:image/png;base64,iVBORw0KGgo=", "../x.png", "x.png", ""];
+        for address in local.into_iter().chain(["ftp://example.org/x.png", "https:/x.png"]) {
+            assert_eq!(shown("", address), left_out, "{address:?}");
+        }
+        for base in ["/dev", "file:///etc", "data:image/png"] {
+            assert_eq!(shown(&format!(r#" media_baseurl="{base}""#), "zero"), left_out, "{base}");
+        }
+        let base = r#" media_baseurl="https://media.example.org/x/""#;
+        assert_eq!(shown(base, "file:///etc/hostname"), left_out, "one with a scheme is not of the base");
+        for (base, address, url) in [
+            (base, "a/1.png", "https://media.example.org/x/a/1.png"),
+            ("", "https://example.org/1.png", "https://example.org/1.png"),
+            ("", "http://example.org/1.png", "http://example.org/1.png"),
+        ] {
+            assert_eq!(shown(base, address), (Some(Icon::Web(url.into())), vec![url.to_owned()]));
+        }
+    }
+
+    #[test]
+    fn a_name_in_the_theme_is_no_path() {
+        let icon = |names: &[&str]| {
+            let icons: String = names.iter().map(|name| format!(r#"<icon type="stock">{name}</icon>"#)).collect();
+            let text = format!(r#"<components><component type="desktop"><id>a</id>{icons}</component></components>"#);
+            read_as(&text, &[]).remove(0).app.icon
+        };
+        assert_eq!(icon(&["/etc/logo.png"]), None);
+        assert_eq!(icon(&["../../logo"]), None);
+        assert_eq!(icon(&["/etc/logo.png", "org.example.Notes"]), Some(Icon::Named("org.example.Notes".into())));
     }
 
     #[test]

@@ -147,8 +147,10 @@ impl Store {
         let direct = Direct::new(environment.clone(), alpm, aur.clone());
         let history = History::new(Some(environment.data.join("dwerg/store/history.json")));
         let lock = Some(environment.cache.join("transaction.lock"));
+        let age = Arc::default();
         let make_spec: MakeSpec = Box::new(move |preferences| {
-            Ok(Arc::new(FormalSpec::new(environment.clone(), aur.clone(), preferences)?) as Arc<dyn Engine>)
+            let spec = FormalSpec::new(environment.clone(), aur.clone(), Arc::clone(&age), preferences)?;
+            Ok(Arc::new(spec) as Arc<dyn Engine>)
         });
         Self::made(sources, make_spec, Arc::new(direct), preferences, history, lock)
     }
@@ -762,6 +764,10 @@ impl Inner {
             (listings, read.machine.iter().flat_map(|part| &part.what).cloned().collect::<Vec<_>>())
         };
         let mut catalog = Catalog::new(self.info(), listings, &machine);
+        if let Err(error) = self.engine().ready() {
+            tracing::warn!("FormalSpec: {error}");
+            catalog.failed.push(("FormalSpec".into(), error));
+        }
         let mut read = self.read();
         if read.published > ticket {
             return read.catalog.clone();

@@ -40,6 +40,10 @@ pub enum Error {
     /// FormalSpec refused. It says why.
     #[error("{0}")]
     Spec(String),
+    /// The FormalSpec of this machine is older than what the store asks of it. Nothing is changed with it, and nothing goes
+    /// past it.
+    #[error("the installed FormalSpec is too old for the store, update it first")]
+    OldFormalSpec,
     /// The scripts of a package of the AUR, or what was built with them, are not those that were said yes to, or nobody was
     /// asked.
     #[error("{0}")]

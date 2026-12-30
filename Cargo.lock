@@ -2999,7 +2999,7 @@ dependencies = [
 [[package]]
 name = "fspec-gate"
 version = "0.1.0"
-source = "git+https://github.com/FormalStudio/formalspec?rev=1ed88eb56b42df5e59523c20d0fada440aa4b8cb#1ed88eb56b42df5e59523c20d0fada440aa4b8cb"
+source = "git+https://github.com/FormalStudio/formalspec?rev=75429a131ff8508202c7128355bb5cb2c1f85d17#75429a131ff8508202c7128355bb5cb2c1f85d17"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

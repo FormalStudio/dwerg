@@ -1,3 +1,8 @@
+//! Stores and packages that are made up for the tests of the view.
+//!
+//! A picture in a catalog is always an address on the web: the library drops all else, and the view takes what is there for
+//! one. A test that shows a file of its own serves it with [`Pictures`](../support/pictures.rs) and puts the address that it
+//! gets into the catalog, for a screenshot and for an icon alike.
 use dwerg_store::{Catalog, Error, Installed, Kind, Listing, OnMachine, Reach, Source, SourceInfo, Store};
 use std::sync::{Arc, Mutex};
 
