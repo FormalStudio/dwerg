@@ -260,12 +260,14 @@ pub async fn start(address: &str, count: usize) -> (Connection, Receiver<Call>) 
 }
 
 /// A way to the bus for one connection, which the bus still sees after that has ended.
+#[allow(dead_code, reason = "the desktop tests include this file and cut no connection")]
 pub struct Relay {
     address: String,
     near: Receiver<UnixStream>,
     held: Sender<()>,
 }
 
+#[allow(dead_code, reason = "the desktop tests include this file and cut no connection")]
 impl Relay {
     pub fn start(bus: &str) -> Self {
         let far = bus.strip_prefix("unix:path=").unwrap().to_owned();
