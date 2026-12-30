@@ -1,0 +1,36 @@
+[package]
+name = "dwerg-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+blocking.workspace = true
+dwerg-settings.workspace = true
+flate2.workspace = true
+quick-xml.workspace = true
+rustix.workspace = true
+ruzstd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+async-io.workspace = true
+futures-lite.workspace = true
+tempfile.workspace = true
+
+# It can have a build of a stranger's script approved, so who answers for it is tested.
+[[example]]
+name = "transact"
+test = true
+
+[lints]
+workspace = true

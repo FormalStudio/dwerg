@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <!-- The helper does seven things, and its first argument picks the action. A yes holds for a few minutes and only for the
+       process that asked. Beyond its own action it covers just what one installation or removal needs with it, so that nobody is
+       asked twice for one thing:
+         install               also install-needed: what software of the repositories needs comes from them too.
+         install-files, install-needed-files   also each other and install-needed: packages that are built from scripts come in
+                               the order in which they need each other. Files can hold anything, so no other yes covers them.
+         remove                also take-back, which removes less: exactly the packages that are named.
+         take-back, install-needed, upgrade   nothing else. -->
+  <vendor>Dwerg</vendor>
+  <vendor_url>https://github.com/FormalStudio/dwerg</vendor_url>
+  <icon_name>org.dwerg.Store</icon_name>
+
+  <action id="org.dwerg.store.install">
+    <description>Install software</description>
+    <message>Authentication is required to install software</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dwerg/dwerg-store-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">install</annotate>
+    <annotate key="org.freedesktop.policykit.imply">org.dwerg.store.install-needed</annotate>
+  </action>
+
+  <action id="org.dwerg.store.install-needed">
+    <description>Install what other software needs</description>
+    <message>Authentication is required to install software</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dwerg/dwerg-store-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">install-needed</annotate>
+  </action>
+
+  <action id="org.dwerg.store.install-files">
+    <description>Install software that was built on this computer</description>
+    <message>Authentication is required to install software that was built on this computer</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dwerg/dwerg-store-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">install-files</annotate>
+    <annotate key="org.freedesktop.policykit.imply">org.dwerg.store.install-needed org.dwerg.store.install-needed-files</annotate>
+  </action>
+
+  <action id="org.dwerg.store.install-needed-files">
+    <description>Install what software that is built on this computer needs</description>
+    <message>Authentication is required to install software that was built on this computer</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dwerg/dwerg-store-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">install-needed-files</annotate>
+    <annotate key="org.freedesktop.policykit.imply">org.dwerg.store.install-needed org.dwerg.store.install-files</annotate>
+  </action>
+
+  <action id="org.dwerg.store.remove">
+    <description>Remove software</description>
+    <message>Authentication is required to remove software</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dwerg/dwerg-store-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">remove</annotate>
+    <annotate key="org.freedesktop.policykit.imply">org.dwerg.store.take-back</annotate>
+  </action>
+
+  <action id="org.dwerg.store.take-back">
+    <description>Undo an installation</description>
+    <message>Authentication is required to remove software</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dwerg/dwerg-store-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">take-back</annotate>
+  </action>
+
+  <action id="org.dwerg.store.upgrade">
+    <description>Update software</description>
+    <message>Authentication is required to update software</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dwerg/dwerg-store-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">upgrade</annotate>
+  </action>
+</policyconfig>

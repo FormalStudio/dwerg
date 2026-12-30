@@ -211,10 +211,10 @@ async fn install(
                         .unwrap_or_else(|| "software".into());
                     tell(phase, &item, step.done);
                 }
-                Event::Question(_) => {
+                Event::Question(question, _) => {
                     // Only the Store shows the build scripts that an approval would run.
                     review = true;
-                    job.answer(false);
+                    job.answer(question, false);
                 }
                 Event::Ended(_) if review => {
                     return Err("Review the package build scripts in Store before updating.".into());
@@ -303,6 +303,7 @@ pub(crate) fn group(
     let check = model.clone();
     let label = if failed { "Try Again" } else { "Check for Updates" };
     let check = button("check-updates", label)
+        .tab_stop(!busy)
         .disabled(busy)
         .on_click(move |_: &ClickEvent, _, cx| check.update(cx, Model::check));
     let mut rows = vec![action(row, check, narrow, cx)];
@@ -313,8 +314,8 @@ pub(crate) fn group(
             UpdateStatus::Restarting => ("Restarting…", "Restart to Finish"),
             _ => ("Restart required", "Restart to Finish"),
         };
-        let button =
-            button("restart-updates", label).accent().disabled(busy).on_click(move |_: &ClickEvent, window, cx| {
+        let button = button("restart-updates", label).accent().tab_stop(!busy).disabled(busy).on_click(
+            move |_: &ClickEvent, window, cx| {
                 let restart = restart.clone();
                 window.confirm(
                     cx,
@@ -327,7 +328,8 @@ pub(crate) fn group(
                         }
                     },
                 );
-            });
+            },
+        );
         rows.push(action(prefs::row("restart-row".into(), title.to_owned()), button, narrow, cx));
     }
     if let UpdateStatus::Installing(label, done) = &software.status {
@@ -349,9 +351,11 @@ pub(crate) fn group(
             ("Install available updates", "Update All")
         };
         let install = model.clone();
-        let update = button("update-all", label).accent().disabled(busy).on_click(move |_: &ClickEvent, _, cx| {
-            install.update(cx, Model::install);
-        });
+        let update = button("update-all", label).accent().tab_stop(!busy).disabled(busy).on_click(
+            move |_: &ClickEvent, _, cx| {
+                install.update(cx, Model::install);
+            },
+        );
         rows.push(action(prefs::row("install-row".into(), title.to_owned()), update, narrow, cx));
     }
     rows.push(schedule);
@@ -366,6 +370,7 @@ pub(crate) fn group(
         let press = open.clone();
         let button = icon_button(format!("notes-{}", fw.device), Icon::ChevronRight)
             .tooltip(format!("{} Release Notes", fw.name))
+            .focusable()
             .on_click(move |_: &ClickEvent, window, cx| open(window, cx));
         rows.push(
             prefs::row(format!("firmware-{}", fw.device), fw.name.clone())

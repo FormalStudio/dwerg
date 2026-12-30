@@ -1,0 +1,4 @@
+# The tests of the store start programs and wait for them. One that waits for good is ended, and fails.
+[[profile.default.overrides]]
+filter = "package(dwerg-store) | package(dwerg-store-app)"
+slow-timeout = { period = "60s", terminate-after = 3 }
