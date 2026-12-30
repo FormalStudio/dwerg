@@ -39,6 +39,9 @@ const TOKEN: &str = "fprintd:password-switch:";
 /// How long to wait before each time that something is tried once more. After the last one nothing is, since a timer
 /// would wake the machine for ever.
 pub const AGAIN: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(9)];
+/// How long the bus, logind or polkit may take for one thing. A start that has waited for longer is begun anew, on a
+/// connection of its own.
+const LIMIT: Duration = Duration::from_secs(10);
 /// More than this is no line of the helper's.
 const LONGEST_LINE: usize = 64 * 1024;
 
@@ -85,6 +88,7 @@ pub enum Event {
 pub struct Agent {
     bus: Connection,
     session: String,
+    limit: Duration,
 }
 
 /// What polkitd says to an [`Agent`].
@@ -100,15 +104,30 @@ pub struct Events {
     again: Option<Timer>,
 }
 
+/// Waits for one step of an [`Agent`]'s for no longer than this, and has the journal say which one it was.
+async fn within<T>(limit: Duration, step: &str, does: impl Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
+    tracing::debug!("polkit's agent waits until {step}");
+    let late = async {
+        Timer::after(limit).await;
+        tracing::error!("polkit's agent has waited {limit:?} until {step}");
+        Err(zbus::Error::InputOutput(Arc::new(io::ErrorKind::TimedOut.into())))
+    };
+    future::or(does, late).await
+}
+
 impl Agent {
     /// Has one ask in the session that the user sees, from when polkitd is there and has no other. An error says that
-    /// there is no bus or no session.
+    /// there is no bus or no session, or that somebody has not answered in time.
     pub async fn start(places: &Places) -> zbus::Result<(Self, Events)> {
+        Self::start_within(places, LIMIT).await
+    }
+
+    async fn start_within(places: &Places, limit: Duration) -> zbus::Result<(Self, Events)> {
         let bus = match &places.bus {
             Some(address) => Builder::address(&**address)?,
             None => Builder::system()?,
         };
-        let bus = bus.build().await?;
+        let bus = within(limit, "the system bus takes a connection", bus.build()).await?;
         let messages = MessageStream::from(&bus);
         let comes_and_goes = MatchRule::builder()
             .msg_type(Type::Signal)
@@ -116,30 +135,32 @@ impl Agent {
             .member("NameOwnerChanged")?
             .arg(0, POLKIT)?
             .build();
-        DBusProxy::new(&bus).await?.add_match_rule(comes_and_goes).await?;
+        let watch =
+            async { DBusProxy::new(&bus).await?.add_match_rule(comes_and_goes).await.map_err(zbus::Error::from) };
+        within(limit, "the system bus tells when polkit comes and goes", watch).await?;
         // The shell runs under the user's manager, which is in no session, so logind has to say which one is seen.
         let user = rustix::process::getuid().as_raw();
         let manager = "org.freedesktop.login1.Manager";
         let found =
             bus.call_method(Some("org.freedesktop.login1"), "/org/freedesktop/login1", Some(manager), "GetUser", &user);
-        let user: zbus::zvariant::OwnedObjectPath = found.await?.body().deserialize()?;
-        let display = bus
-            .call_method(
-                Some("org.freedesktop.login1"),
-                user,
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &("org.freedesktop.login1.User", "Display"),
-            )
-            .await?;
+        let user = within(limit, "logind knows the user", found).await?;
+        let user: zbus::zvariant::OwnedObjectPath = user.body().deserialize()?;
+        let display = bus.call_method(
+            Some("org.freedesktop.login1"),
+            user,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &("org.freedesktop.login1.User", "Display"),
+        );
+        let display = within(limit, "logind says which session is seen", display).await?;
         let display: OwnedValue = display.body().deserialize()?;
         let (session, _): (String, zbus::zvariant::OwnedObjectPath) = display.try_into()?;
         // One that may not have it, or that fprintd does not know, has the reader's time run out first.
         let name = format!("{SWITCH}.Agent.p{}", std::process::id());
-        if let Err(error) = bus.request_name(name).await {
+        if let Err(error) = within(limit, "the system bus gives fprintd's name for us", bus.request_name(name)).await {
             tracing::debug!("fprintd does not learn that a password can end a scan: {error}");
         }
-        let agent = Self { bus, session };
+        let agent = Self { bus, session, limit };
         let mut events = Events { agent: agent.clone(), messages, owner: None, refused: 0, again: None };
         events.register(POLKIT).await?;
         Ok((agent, events))
@@ -153,7 +174,8 @@ impl Agent {
         let what = &(("unix-session", session), language, PATH);
         let authority = "org.freedesktop.PolicyKit1.Authority";
         let answer =
-            self.bus.call_method(Some(polkit), AUTHORITY, Some(authority), "RegisterAuthenticationAgent", what).await?;
+            self.bus.call_method(Some(polkit), AUTHORITY, Some(authority), "RegisterAuthenticationAgent", what);
+        let answer = within(self.limit, "polkit takes the agent", answer).await?;
         Ok(answer.header().sender().map(ToString::to_string))
     }
 
@@ -203,7 +225,10 @@ impl Events {
     async fn register(&mut self, polkit: &str) -> zbus::Result<()> {
         self.again = None;
         match self.agent.register(polkit).await {
-            Ok(owner) => (self.owner, self.refused) = (owner, 0),
+            Ok(owner) => {
+                tracing::info!("polkit asks here for session {}", self.agent.session);
+                (self.owner, self.refused) = (owner, 0);
+            }
             Err(zbus::Error::MethodError(error, ..)) if ABSENT.contains(&error.as_str()) => {}
             Err(error @ zbus::Error::MethodError(..)) if self.owner.is_none() => {
                 self.again = AGAIN.get(self.refused).map(|wait| Timer::after(*wait));
@@ -414,7 +439,12 @@ fn plain(line: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use zbus::zvariant::ObjectPath;
+
     use super::*;
+    use crate::bus::tests::{answer, private};
 
     #[test]
     fn a_line_of_the_helpers_is_what_pam_said() {
@@ -428,5 +458,72 @@ mod tests {
         assert!(matches!(said(b"PAM_TEXT_INFO fprintd:password-switch:"), Said::Tells(_)));
         assert_eq!(said(b"PAM_ERROR_MSG no\\1234\\"), Said::Warns("noS4".into()));
         assert_eq!((said(b"SUCCESS"), said(b"FAILURE"), said(b"SUCCESSOR")), (Said::Right, Said::Wrong, Said::Wrong));
+    }
+
+    const SOON: Duration = Duration::from_millis(300);
+
+    fn is_late(started: &zbus::Result<(Agent, Events)>) {
+        assert!(matches!(started, Err(zbus::Error::InputOutput(error)) if error.kind() == io::ErrorKind::TimedOut));
+    }
+
+    /// Calls of this member get no answer during the first start. That has to end, and the next one has to register.
+    fn is_begun_anew(silent: &str) {
+        private(async |address| {
+            let service = Builder::address(address).unwrap().build().await.unwrap();
+            let mut calls = MessageStream::from(&service);
+            service.request_name("org.freedesktop.login1").await.unwrap();
+            service.request_name(POLKIT).await.unwrap();
+            let is_silent = Cell::new(true);
+            let serves = async {
+                while let Some(Ok(call)) = calls.next().await {
+                    let header = call.header();
+                    let Some(member) = header.member().filter(|_| call.message_type() == Type::MethodCall) else {
+                        continue;
+                    };
+                    if member.as_str() == silent && is_silent.get() {
+                        continue;
+                    }
+                    let path = |path| ObjectPath::try_from(path).unwrap();
+                    let answer = match member.as_str() {
+                        "GetUser" => answer(&call, &path("/user")),
+                        "Get" => answer(&call, &Value::from(("c7", path("/session")))),
+                        "RegisterAuthenticationAgent" => answer(&call, &()),
+                        other => panic!("{other}"),
+                    };
+                    service.send(&answer).await.unwrap();
+                }
+                panic!("the bus is gone");
+            };
+            let starts = async {
+                let places = Places { bus: Some(address.into()), ..Places::default() };
+                is_late(&Agent::start_within(&places, SOON).await);
+                is_silent.set(false);
+                let (agent, events) = Agent::start(&places).await.unwrap();
+                assert_eq!((&*agent.session, events.owner), ("c7", service.unique_name().map(ToString::to_string)));
+            };
+            future::or(starts, serves).await;
+        });
+    }
+
+    #[test]
+    fn a_start_that_logind_does_not_answer_is_begun_anew() {
+        is_begun_anew("GetUser");
+        is_begun_anew("Get");
+    }
+
+    #[test]
+    fn a_start_that_polkit_does_not_answer_is_begun_anew() {
+        is_begun_anew("RegisterAuthenticationAgent");
+    }
+
+    #[test]
+    fn a_bus_that_takes_no_connection_is_not_waited_for() {
+        private(async |_| {
+            let folder = tempfile::tempdir().unwrap();
+            let socket = folder.path().join("bus");
+            let _silent = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            let places = Places { bus: Some(format!("unix:path={}", socket.display())), ..Places::default() };
+            is_late(&Agent::start_within(&places, SOON).await);
+        });
     }
 }

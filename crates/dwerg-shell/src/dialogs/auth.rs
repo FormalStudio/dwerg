@@ -207,8 +207,9 @@ pub fn start(desktop: Entity<Desktop>, places: Places, cx: &mut App) -> anyhow::
                 }
                 Err(error) => {
                     let Some(wait) = waits.next() else {
-                        return tracing::warn!("polkit can not ask the user in this session: {error}");
+                        return tracing::error!("polkit can not ask the user in this session: {error}");
                     };
+                    tracing::warn!("polkit's agent has not started and is tried again in {wait:?}: {error}");
                     cx.background_executor().timer(*wait).await;
                 }
             }
