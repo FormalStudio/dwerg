@@ -32,7 +32,8 @@ permissions:
 
 env:
   DWERG_CACHE: /home/runner/dwerg-cache
-  DWERG_PUBLISH: 1
+  # A command someone typed publishes nothing.
+  DWERG_PUBLISH: ${{ inputs.run && '' || '1' }}
   CARGO_INCREMENTAL: 0
   # The target directory is in the cache already, and both do not fit into what a repository may keep.
   RUSTC_WRAPPER: ""
@@ -42,7 +43,8 @@ env:
 jobs:
   ci:
     name: ${{ matrix.arch }}
-    if: ${{ !inputs.package }}
+    # A typed command only runs on the branches dev/ci-run makes, never on one whose cache or image others take.
+    if: ${{ !inputs.package && (!inputs.run || startsWith(github.ref, 'refs/heads/ci-run/')) }}
     strategy: &both
       fail-fast: false
       matrix:
@@ -90,10 +92,10 @@ jobs:
           retention-days: 7
       # Only main writes it, since a pull request cannot read what another one wrote. The container's files are root's.
       - name: Make the cache readable
-        if: github.ref == 'refs/heads/main' && !cancelled() && steps.cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && !inputs.run && !cancelled() && steps.cache.outputs.cache-hit != 'true'
         run: sudo chown -R "$USER" ~/dwerg-cache target
       - uses: actions/cache/save@v6
-        if: github.ref == 'refs/heads/main' && !cancelled() && steps.cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && !inputs.run && !cancelled() && steps.cache.outputs.cache-hit != 'true'
         with:
           path: |
             ~/dwerg-cache
