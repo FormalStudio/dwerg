@@ -30,7 +30,7 @@ use crate::{
     stage::{ESCAPE, LEFT, MIDDLE, RIGHT_BUTTON, Scene, Stage},
     windows::{BLUE, rgba},
     x11::{
-        client::{X11App, x11_app},
+        client::{X11App, x11_app, x11_app_of_nobody},
         faults::{signal, xwayland},
         stall::Drawn,
     },
@@ -358,8 +358,14 @@ fn a_window_with_an_icon_is_known_without_a_wait_for_xwayland() {
     let desk = Desk::start(&["800x600"]);
     let app = x11_app(&desk);
     let icon = app.bare("icon", (20, 20, 16, 16), BLUE);
-    app.text(icon, app.atom("_NET_STARTUP_ID"), "_DWERG_TRAY_ICON");
     app.sync();
+    let tray = x11_app(&desk);
+    let [owner, frame] = ["tray", "frame"].map(|title| tray.bare(title, (0, 0, 1, 1), BLUE));
+    let (name, mark) = (app.atom("_NET_STARTUP_ID"), format!("_DWERG_TRAY_ICON {frame}"));
+    tray.text(owner, name, "_DWERG_TRAY");
+    tray.text(frame, name, &mark);
+    tray.text(icon, name, &mark);
+    tray.sync();
     let mut drawn = Drawn::open(&desk);
     desk.settle();
     let server = xwayland(&desk).unwrap();
@@ -373,11 +379,101 @@ fn a_window_with_an_icon_is_known_without_a_wait_for_xwayland() {
     app.sync();
     desk.frame();
     assert_eq!(desk.capture(1).bounds(rgba(BLUE)), None, "it is for the bar");
-    // The same window without the mark is seen.
-    app.connection.unmap_window(icon).unwrap();
-    app.text(icon, app.atom("_NET_STARTUP_ID"), "");
-    app.show(icon);
-    desk.until("it is a window", |_| desk.capture(1).bounds(rgba(BLUE)) == Some([20., 20., 16., 16.]));
+    // The same window is seen without the mark, and with one that the tray has no frame for.
+    for mark in [String::new(), "_DWERG_TRAY_ICON".into(), format!("_DWERG_TRAY_ICON {icon}")] {
+        app.connection.unmap_window(icon).unwrap();
+        app.sync();
+        desk.until("it is gone", |_| desk.capture(1).bounds(rgba(BLUE)).is_none());
+        app.text(icon, name, &mark);
+        app.show(icon);
+        desk.until(&mark, |_| desk.capture(1).bounds(rgba(BLUE)) == Some([20., 20., 16., 16.]));
+    }
+}
+
+#[test]
+fn a_window_with_the_number_of_an_icon_that_has_gone_is_left_alone() {
+    let bar = open(DARK);
+    let desk = &bar.stage.desk;
+    let app = x11_app(desk);
+    desk.until("X11 has a tray", |_| owner(&app) != x11rb::NONE);
+    let window = app.bare("icon", (0, 0, 16, 16), 0x33_d17a);
+    let (tray, opcode) = (owner(&app), app.atom("_NET_SYSTEM_TRAY_OPCODE"));
+    // All of it goes out at once, so the tray hears of nothing before it is done.
+    let word = ClientMessageEvent::new(32, tray, opcode, [0, 0, window, 0, 0]);
+    app.connection.send_event(false, tray, EventMask::NO_EVENT, word).unwrap();
+    app.replace(window, "next", (0, 0, 100, 100), 0x33_d17a);
+    app.decorated(window, false);
+    // By then it has done with the first one.
+    let _old = Old::dock(desk, Look::Alpha);
+    app.show(window);
+    bar.place([100., 100.]);
+    bar.icon();
+    assert_eq!(app.property_text(window, "_NET_STARTUP_ID"), "");
+}
+
+#[test]
+fn a_click_on_an_icon_is_for_its_own_program_alone() {
+    let bar = open(DARK);
+    let desk = &bar.stage.desk;
+    let old = Old::dock(desk, Look::Alpha);
+    let x = bar.icon();
+    let other = x11_app_of_nobody(desk);
+    // None of them takes the keyboard from the app of Wayland.
+    let silent = |app: &X11App, size: u16| {
+        let window = app.window("silent", (0, 0, size, size), 0x33_d17a);
+        app.numbers(window, app.atom("_NET_WM_USER_TIME"), AtomEnum::CARDINAL, &[0]);
+        app.show(window);
+        bar.place([size.into(); 2]);
+        window
+    };
+    let (its, others) = (silent(&old.app, 90), silent(&other, 80));
+    let active = || other.property(other.root, "_NET_ACTIVE_WINDOW");
+    bar.click(x, LEFT);
+    old.press(desk);
+    other.ask(others, "_NET_ACTIVE_WINDOW", [1, 0, 0, 0, 0]);
+    bar.stage.settle();
+    assert_ne!(active(), [others], "it is no app that was clicked on");
+    other.menu("other", (10, 300, 50, 50), 0x33_d17a);
+    assert_eq!(bar.place([50., 50.]), [10., 300.]);
+    bar.click(x, LEFT);
+    old.press(desk);
+    old.app.ask(its, "_NET_ACTIVE_WINDOW", [1, 0, 0, 0, 0]);
+    desk.until("its own window has the keyboard", |_| active() == [its]);
+    old.app.menu("later", (10, 400, 60, 60), 0x33_d17a);
+    assert_eq!(bar.place([60., 60.]), [10., 400.], "the click was for the window");
+}
+
+#[test]
+fn an_icon_that_its_program_takes_back_is_a_window() {
+    let bar = open(DARK);
+    let desk = &bar.stage.desk;
+    let old = Old::dock(desk, Look::Alpha);
+    bar.icon();
+    let (connection, icon) = (&old.app.connection, old.icon);
+    old.app.decorated(icon, false);
+    connection.reparent_window(icon, old.app.root, 300, 300).unwrap();
+    old.app.configure(icon, &ConfigureWindowAux::new().width(100).height(100));
+    old.app.show(icon);
+    bar.place([100., 100.]);
+    assert_eq!(old.app.property_text(icon, "_NET_STARTUP_ID"), "");
+    desk.until("the bar has no icon", |_| discs(&bar.stage.bar(1, 32), 1, RED).is_empty());
+}
+
+#[test]
+fn the_tray_waits_for_the_end_of_another_one() {
+    let bar = open(&format!("{DARK}bar.tray = \"off\"\n"));
+    let desk = &bar.stage.desk;
+    let app = x11_app(desk);
+    let (its, tray) = (app.bare("tray", (0, 0, 1, 1), BLUE), app.atom("_NET_SYSTEM_TRAY_S0"));
+    app.connection.set_selection_owner(its, tray, x11rb::CURRENT_TIME).unwrap();
+    app.sync();
+    bar.stage.follow(DARK);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(owner(&app), its);
+    app.connection.destroy_window(its).unwrap();
+    app.sync();
+    let _old = Old::dock(desk, Look::Alpha);
+    bar.icon();
 }
 
 #[test]

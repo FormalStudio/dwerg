@@ -90,6 +90,8 @@ pub struct X11 {
     outputs: Outputs,
     tray: Tray,
     texts: Texts,
+    /// How many pastes wait until Xwayland is known to answer. Each has a pipe open.
+    pastes: usize,
     /// How many calls into the module are under way.
     depth: u32,
     /// It has ended or one of them panicked, so what the module holds is not used any more and goes in a moment.
@@ -125,6 +127,7 @@ impl X11 {
             outputs: Outputs::default(),
             tray: Tray::default(),
             texts: Texts::default(),
+            pastes: 0,
             depth: 0,
             lost: false,
             #[cfg(feature = "test-control")]
@@ -400,7 +403,7 @@ impl State {
             tracing::debug!("the window manager for X11 panicked once more when it was dropped");
         }
         self.x11.lost = false;
-        waiting.into_iter().flatten().for_each(|then| then(self));
+        waiting.into_iter().flatten().for_each(|then| then(self, false));
         self.forget_x11_copied();
         for id in self.xdg.x11_windows() {
             self.remove_x11_window(id);

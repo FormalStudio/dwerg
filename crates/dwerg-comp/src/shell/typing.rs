@@ -257,6 +257,7 @@ impl State {
     /// The app hears of something else than commits next, from the user or from a program that types.
     pub(crate) fn hears_else(&mut self) {
         self.end_paste();
+        self.give_up_x11_texts();
         self.forget_commits();
     }
 

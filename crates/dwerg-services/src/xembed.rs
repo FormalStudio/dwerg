@@ -5,6 +5,10 @@
 //! mapped, since X11 has no picture of others, and the compositor shows none that is marked as an icon. A click goes to the
 //! window as events of X11, and the menu that its app opens then is placed by the compositor, which was told of the click
 //! before.
+//!
+//! A number of a window says little: once its program has ended, the next one that connects can get the same. So before a window
+//! is taken in or given back this looks whether it is still the one that was meant. Xwayland lets other programs go on while one
+//! of them has grabbed the server, so a grab would not keep a number as it is.
 
 mod item;
 mod picture;
@@ -26,12 +30,13 @@ use x11rb::{
     protocol::{
         Event,
         damage::{ConnectionExt as _, ReportLevel},
-        xfixes::{ClientDisconnectFlags, ConnectionExt as _},
+        xfixes::{ClientDisconnectFlags, ConnectionExt as _, SelectionEventMask},
         xproto::{
-            AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ButtonPressEvent, ClientMessageEvent, ColormapAlloc,
-            ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, ENTER_NOTIFY_EVENT, EnterNotifyEvent, EventMask,
-            ImageFormat, ImageOrder, KeyButMask, LEAVE_NOTIFY_EVENT, MOTION_NOTIFY_EVENT, MapState, NotifyDetail,
-            NotifyMode, PropMode, SetMode, StackMode, VisualClass, Visualid, WindowClass,
+            AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ButtonPressEvent, ChangeWindowAttributesAux,
+            ClientMessageEvent, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux,
+            ENTER_NOTIFY_EVENT, EnterNotifyEvent, EventMask, ImageFormat, ImageOrder, KeyButMask, LEAVE_NOTIFY_EVENT,
+            MOTION_NOTIFY_EVENT, MapState, NotifyDetail, NotifyMode, PropMode, SetMode, StackMode, VisualClass,
+            Visualid, WindowClass,
         },
         xtest::{self, ConnectionExt as _},
     },
@@ -62,8 +67,8 @@ const MAX_NOTICES: usize = 64;
 /// How many windows in each other a click looks through.
 const DEEPEST: u32 = 16;
 
-/// What the compositor knows the windows with the icons by, and the one that it sends `_DWERG_TRAY` to (`x11/tray.rs` in
-/// `dwerg-comp`). It is in `_NET_STARTUP_ID`, which a window manager keeps a copy of.
+/// What the compositor knows an icon and the frame around it by, with the number of the frame behind it, and the window that it
+/// sends `_DWERG_TRAY` to (`x11/tray.rs` in `dwerg-comp`). It is in `_NET_STARTUP_ID`, which a window manager keeps a copy of.
 const ICON: &str = "_DWERG_TRAY_ICON";
 const TRAY: &str = "_DWERG_TRAY";
 
@@ -91,6 +96,7 @@ x11rb::atom_manager! {
         _XEMBED_INFO,
         // The compositor sends it when the user presses beside the menu of an icon.
         _DWERG_TRAY,
+        WM_S0,
     }
 }
 
@@ -111,9 +117,7 @@ impl Bridge {
         let (does, asked) = unbounded();
         let own = does.clone();
         Builder::new().name("xembed".into()).spawn(move || {
-            let ended =
-                Tray::open(&display, scale, own).and_then(|tray| tray.map_or(Ok(()), |tray| tray.serve(&asked)));
-            if let Err(error) = ended {
+            if let Err(error) = Tray::open(&display, scale, own).and_then(|tray| tray.serve(&asked)) {
                 // It is how one hears that Xwayland has ended.
                 tracing::debug!("the tray for X11 has ended: {error}");
             }
@@ -141,6 +145,7 @@ struct Icon {
     /// Something was drawn on it since its picture was read.
     is_new: bool,
     read: Option<Instant>,
+    damage: u32,
     published: Published,
 }
 
@@ -155,6 +160,8 @@ struct Balloon {
 struct Tray {
     x: RustConnection,
     root: u32,
+    /// A window of the window manager, which puts those of programs into frames of its own.
+    manager: u32,
     atoms: Atoms,
     owner: u32,
     selection: u32,
@@ -179,8 +186,7 @@ enum Woken {
 }
 
 impl Tray {
-    /// None when there is a tray already.
-    fn open(display: &str, scale: f64, does: Sender<Do>) -> Done<Option<Self>> {
+    fn open(display: &str, scale: f64, does: Sender<Do>) -> Done<Self> {
         let (x, screen) = RustConnection::connect(Some(display))?;
         // Xwayland ends some time after its last client, and this is to be none.
         if x.xfixes_query_version(6, 0)?.reply()?.major_version >= 6 {
@@ -192,12 +198,16 @@ impl Tray {
         x.damage_query_version(1, 1)?.reply()?;
         let has_test = x.extension_information(xtest::X11_EXTENSION_NAME)?.is_some();
         let atoms = Atoms::new(&x)?.reply()?;
+        let manager = x.get_selection_owner(atoms.WM_S0)?.reply()?.owner;
         let selection = x.intern_atom(false, format!("_NET_SYSTEM_TRAY_S{screen}").as_bytes())?.reply()?.atom;
         let there = &x.setup().roots[screen];
         let root = there.root;
         let deep = there.allowed_depths.iter().filter(|depth| depth.depth == 32).flat_map(|depth| &depth.visuals);
         let visual = deep.into_iter().find(|visual| visual.class == VisualClass::TRUE_COLOR);
         let visual = visual.map_or(there.root_visual, |visual| visual.visual_id);
+        // It tells of each window that opens, before which a program that docks an icon can have ended.
+        let births = ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY);
+        x.change_window_attributes(root, &births)?;
         let [owner, beside] = [x.generate_id()?, x.generate_id()?];
         // The compositor hears of no window that takes input alone.
         for (window, kind) in [(owner, WindowClass::INPUT_OUTPUT), (beside, WindowClass::INPUT_ONLY)] {
@@ -207,9 +217,14 @@ impl Tray {
         x.change_property8(PropMode::REPLACE, owner, atoms._NET_STARTUP_ID, AtomEnum::STRING, TRAY.as_bytes())?;
         x.change_property32(PropMode::REPLACE, owner, atoms._NET_SYSTEM_TRAY_ORIENTATION, AtomEnum::CARDINAL, &[0])?;
         x.change_property32(PropMode::REPLACE, owner, atoms._NET_SYSTEM_TRAY_VISUAL, AtomEnum::VISUALID, &[visual])?;
+        let ends = SelectionEventMask::SET_SELECTION_OWNER
+            | SelectionEventMask::SELECTION_WINDOW_DESTROY
+            | SelectionEventMask::SELECTION_CLIENT_CLOSE;
+        x.xfixes_select_selection_input(owner, selection, ends)?;
         let mut tray = Self {
             x,
             root,
+            manager,
             atoms,
             owner,
             selection,
@@ -224,21 +239,27 @@ impl Tray {
             does,
             pressed: (0, 0),
         };
-        let time = tray.now()?;
-        let x = &tray.x;
+        tray.claim()?;
+        Ok(tray)
+    }
+
+    /// Becomes the tray of X11, if there is none. Another one can be there for good, or be the last one of this shell that still
+    /// gives its icons back, and is heard of when it goes.
+    fn claim(&mut self) -> Done {
+        let time = self.now()?;
+        let (x, owner, selection) = (&self.x, self.owner, self.selection);
         if x.get_selection_owner(selection)?.reply()?.owner != x11rb::NONE {
-            tracing::info!("X11 has a tray of somebody else");
-            return Ok(None);
+            tracing::info!("X11 has another tray, whose end is waited for");
+            return Ok(());
         }
         x.set_selection_owner(owner, selection, time)?;
         if x.get_selection_owner(selection)?.reply()?.owner != owner {
-            return Ok(None);
+            return Ok(());
         }
         // Programs that were there before it wait for this.
-        let news = ClientMessageEvent::new(32, root, tray.atoms.MANAGER, [time, selection, owner, 0, 0]);
-        x.send_event(false, root, EventMask::STRUCTURE_NOTIFY, news)?;
-        x.flush()?;
-        Ok(Some(tray))
+        let news = ClientMessageEvent::new(32, self.root, self.atoms.MANAGER, [time, selection, owner, 0, 0]);
+        x.send_event(false, self.root, EventMask::STRUCTURE_NOTIFY, news)?;
+        Ok(x.flush()?)
     }
 
     fn serve(mut self, asked: &Receiver<Do>) -> Done {
@@ -248,9 +269,6 @@ impl Tray {
                 if let Some(event) =
                     self.waiting.pop_front().map_or_else(|| self.x.poll_for_event(), |e| Ok(Some(e)))?
                 {
-                    if matches!(&event, Event::SelectionClear(lost) if lost.selection == self.selection) {
-                        return self.let_go();
-                    }
                     note(self.hear(event).await);
                     continue;
                 }
@@ -286,15 +304,39 @@ impl Tray {
 
     /// Gives the windows back, for a tray that comes after this one.
     fn let_go(&mut self) -> Done {
-        for (window, icon) in std::mem::take(&mut self.icons) {
-            self.x.unmap_window(window)?;
-            // Smithay keeps its copy of one that is deleted.
-            self.mark(window, "")?;
-            self.x.reparent_window(window, self.root, 0, 0)?;
-            self.x.change_save_set(SetMode::DELETE, window)?;
+        let icons = std::mem::take(&mut self.icons);
+        for (window, icon) in icons {
+            if self.parent_of_same(window)?.is_some() {
+                self.x.unmap_window(window)?;
+                self.x.reparent_window(window, self.root, 0, 0)?;
+                self.release(window)?;
+            }
             self.x.destroy_window(icon.frame)?;
         }
         Ok(self.x.sync()?)
+    }
+
+    /// The parent of a window. None when it has gone since the event that is looked at now, also when another
+    /// one has its number: that one was made or the first one ended in between, which is among the events that come next.
+    fn parent_of_same(&mut self, window: u32) -> Done<Option<u32>> {
+        let there = self.x.query_tree(window)?.reply();
+        while let Some(event) = self.x.poll_for_event()? {
+            self.waiting.push_back(event);
+        }
+        let is_other = self.waiting.iter().any(|event| match event {
+            Event::DestroyNotify(gone) => gone.window == window,
+            Event::CreateNotify(new) => new.window == window,
+            _ => false,
+        });
+        Ok(there.ok().map(|there| there.parent).filter(|_| !is_other))
+    }
+
+    /// A window is its program's again.
+    fn release(&self, window: u32) -> Done {
+        // Smithay keeps its copy of one that is deleted.
+        self.mark(window, "")?;
+        self.x.change_save_set(SetMode::DELETE, window)?;
+        Ok(())
     }
 
     fn mark(&self, window: u32, mark: &str) -> Done {
@@ -381,9 +423,18 @@ impl Tray {
                 }
             }
             Event::ReparentNotify(told) => {
-                if self.icons.get(&told.window).is_some_and(|icon| icon.frame != told.parent) {
+                if let Some(icon) = self.icons.get(&told.window).filter(|icon| icon.frame != told.parent) {
+                    // Its program has taken it, and can show it as a window from here on.
+                    self.x.damage_destroy(icon.damage)?;
                     self.forget(told.window)?;
+                    if self.parent_of_same(told.window)?.is_some() {
+                        self.release(told.window)?;
+                    }
                 }
+            }
+            Event::SelectionClear(lost) if lost.selection == self.selection => self.let_go()?,
+            Event::XfixesSelectionNotify(told) if told.selection == self.selection && told.owner != self.owner => {
+                self.claim()?;
             }
             Event::DestroyNotify(told) => self.forget(told.window)?,
             _ => {}
@@ -414,9 +465,6 @@ impl Tray {
         if self.icons.contains_key(&window) {
             return Ok(());
         }
-        let hears = EventMask::STRUCTURE_NOTIFY | EventMask::PROPERTY_CHANGE;
-        let hears = x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(hears);
-        self.x.change_window_attributes(window, &hears)?.check()?;
         let visual = self.x.get_window_attributes(window)?.reply()?.visual;
         let depth = self.x.get_geometry(window)?.reply()?.depth;
         let size = self.size_for(window)?;
@@ -437,12 +485,12 @@ impl Tray {
             .background_pixel(if depth == 32 { 0 } else { BEHIND });
         let kind = WindowClass::INPUT_OUTPUT;
         self.x.create_window(depth, frame, self.root, 0, 0, size.0, size.1, 0, kind, visual, &more)?;
-        for window in [frame, window] {
-            self.mark(window, ICON)?;
+        let taken = self.take_in(window, frame);
+        if !matches!(taken, Ok(true)) {
+            self.x.destroy_window(frame)?;
+            self.x.flush()?;
+            return taken.map(|_| tracing::debug!("the program of an old icon has gone before that was taken in"));
         }
-        // Without this the end of the shell would be that of the window, and many a program does not make another.
-        self.x.change_save_set(SetMode::INSERT, window)?;
-        self.x.reparent_window(window, frame, 0, 0)?.check()?;
         let place = ConfigureWindowAux::new().x(0).y(0).width(u32::from(size.0)).height(u32::from(size.1));
         self.x.configure_window(window, &place.border_width(0))?;
         self.x.configure_window(frame, &ConfigureWindowAux::new().stack_mode(StackMode::BELOW))?;
@@ -455,9 +503,34 @@ impl Tray {
         let (id, title) = self.names(window)?;
         let face = Face { id, title, ..Face::default() };
         let published = Published::new(window, face, self.does.clone()).await?;
-        let icon = Icon { frame, size, shown: false, is_new: false, read: None, published };
+        let icon = Icon { frame, size, shown: false, is_new: false, read: None, damage, published };
         self.icons.insert(window, icon);
         self.follow_wish(window)
+    }
+
+    /// Puts a window into its frame. False when it is not the one that asked for that.
+    fn take_in(&mut self, window: u32, frame: u32) -> Done<bool> {
+        let Some(parent) = self.parent_of_same(window)? else { return Ok(false) };
+        // Nobody tells of a window that opens in another one. That of a program is in one of the window manager's at most.
+        let mask = self.x.setup().resource_id_mask;
+        if parent != self.root && parent & !mask != self.manager & !mask {
+            return Ok(false);
+        }
+        let hears = EventMask::STRUCTURE_NOTIFY | EventMask::PROPERTY_CHANGE;
+        self.x.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(hears))?;
+        self.x.reparent_window(window, frame, 0, 0)?.check()?;
+        for window in [frame, window] {
+            self.mark(window, &format!("{ICON} {frame}"))?;
+        }
+        // Without this the end of the shell would be that of the window, and many a program does not make another.
+        self.x.change_save_set(SetMode::INSERT, window)?;
+        if self.parent_of_same(window)?.is_some() {
+            return Ok(true);
+        }
+        // Another one can have got the number just before it was put in here, and the end of the frame would be its own.
+        self.x.reparent_window(window, parent, 0, 0)?;
+        self.release(window)?;
+        Ok(false)
     }
 
     /// Shows a window as its program wants it. One that says nothing wants to be seen.

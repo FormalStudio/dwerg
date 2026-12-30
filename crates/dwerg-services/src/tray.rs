@@ -139,7 +139,7 @@ impl Icons {
     }
 }
 
-/// Whether an icon is the window of an old program, which [`xembed`] has put here.
-pub fn is_old(item: &Item) -> bool {
-    item.path == xembed::PATH
+/// The window of an old program that an icon is, if [`xembed`] has put it here.
+pub fn old_window(item: &Item) -> Option<u32> {
+    item.path.strip_prefix(xembed::PATH)?.strip_prefix('/')?.parse().ok()
 }

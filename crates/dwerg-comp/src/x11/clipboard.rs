@@ -24,6 +24,8 @@ use crate::{
     protocols::selection::{Copied, MOST, index},
 };
 
+/// How many pastes from X11 apps can wait at once. A clipboard history asks for every type of a copy at the same time.
+const PASTES: usize = 64;
 const BOTH: [SelectionTarget; 2] = [SelectionTarget::Clipboard, SelectionTarget::Primary];
 
 impl State {
@@ -91,7 +93,14 @@ impl State {
     /// Has the X11 app that copied it write it, once Xwayland is known to answer: the window manager can have to ask it for the
     /// number of the name.
     pub(crate) fn read_from_x11(&mut self, of: SelectionTarget, copy: u64, name: String, to: OwnedFd) {
-        self.after_x11(move |state| state.read_x11_copy(of, copy, name, to));
+        if self.x11.pastes >= PASTES {
+            return tracing::debug!("too many pastes wait for Xwayland, so this one is empty");
+        }
+        self.x11.pastes += 1;
+        self.after_x11(move |state| {
+            state.x11.pastes -= 1;
+            state.read_x11_copy(of, copy, name, to);
+        });
     }
 
     fn read_x11_copy(&mut self, of: SelectionTarget, copy: u64, name: String, to: OwnedFd) {

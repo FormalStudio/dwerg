@@ -4,7 +4,8 @@ use std::{
     io::{Read, pipe},
     os::fd::{AsFd, OwnedFd},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-    thread::{scope, sleep},
+    sync::mpsc::channel,
+    thread::{scope, sleep, spawn},
     time::Instant,
 };
 
@@ -39,7 +40,10 @@ use super::{
     stall::Drawn,
 };
 use crate::{
-    protocols::clipboard::{TEXT, offered, source, with_clipboard},
+    protocols::{
+        clipboard::{TEXT, offered, source, with_clipboard},
+        paste::Picker,
+    },
     windows::{
         BLUE, GREEN, app, click,
         client::{App, Made},
@@ -356,6 +360,54 @@ fn a_paste_from_an_x11_app_waits_for_no_xwayland() {
         content
     });
     assert_eq!(pasted, b"one");
+}
+
+/// Nothing on the desktop waits for it, so nothing else would notice.
+#[test]
+fn what_waits_for_an_xwayland_that_never_answers_ends_with_it() {
+    for is_killed in [true, false] {
+        let desk = Desk::start(&["640x480"]);
+        let mut picker = Picker::new(&desk);
+        let (x11, window) = with_window(&desk);
+        let (mut second, _, device) = clicked(&desk, "second");
+        x11.copy(window, "CLIPBOARD");
+        let (kinds, enough) = ([x11.atom("image/png")], AtomicBool::new(false));
+        scope(|scope| {
+            scope.spawn(|| x11.serve(&kinds, b"one", &enough));
+            told(&mut second, "it is offered", |app| offered(app, &device).is_some());
+            enough.store(true, Ordering::Relaxed);
+        });
+        let Some(Made::Offer(offer)) = second.made(&device).pop() else { panic!() };
+        let server = xwayland(&desk).unwrap();
+        signal(server, Signal::STOP);
+        let (mut out, into) = pipe().unwrap();
+        offer.receive("image/png".into(), into.as_fd());
+        drop(into);
+        second.sync();
+        click(&desk, 350., 150.);
+        picker.open(&desk);
+        picker.asks("é");
+        picker.asks("a");
+        assert_eq!(picker.answers(), [""; 0], "nobody knows yet");
+        if is_killed {
+            signal(server, Signal::KILL);
+        }
+        let (ends, ended) = channel();
+        spawn(move || {
+            let mut content = Vec::new();
+            ends.send(out.read_to_end(&mut content).map(|_| content)).ok();
+        });
+        let pasted = ended.recv_timeout(ms(25_000)).expect("the paste has no end");
+        assert_eq!(pasted.unwrap(), b"");
+        let mut answers = Vec::new();
+        desk.until("the popup hears of both texts", |_| {
+            answers.extend(picker.answers());
+            answers.len() == 2
+        });
+        assert_eq!(answers, ["Committed { way: Value(NotDelivered) }"; 2]);
+        desk.until("it has ended", |_| xwayland(&desk) != Some(server));
+        x11_app(&desk).sync();
+    }
 }
 
 /// It puts all of it into one property, and the next thing over it before that is read.

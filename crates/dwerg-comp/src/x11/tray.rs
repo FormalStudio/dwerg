@@ -28,9 +28,9 @@ use crate::State;
 const OPENS: Duration = Duration::from_secs(5);
 /// No menu is as small as this, in points of X11. Some programs have such a window for other things.
 const SPECK: i32 = 8;
-/// What the tray has in `_NET_STARTUP_ID` of the windows with its icons, and of the one that hears of a press beside a menu,
-/// as `xembed.rs` in `dwerg-services` writes it. Smithay has a copy of that property. Any other would have to be asked for,
-/// and the desktop would stand still until Xwayland answers.
+/// What the tray has in `_NET_STARTUP_ID` of an icon and of the frame around it, with the number of the frame behind it, and of
+/// the window that hears of a press beside a menu, as `xembed.rs` in `dwerg-services` writes it. Smithay has a copy of that
+/// property. Any other would have to be asked for, and the desktop would stand still until Xwayland answers.
 const ICON: &str = "_DWERG_TRAY_ICON";
 const TRAY: &str = "_DWERG_TRAY";
 
@@ -49,18 +49,18 @@ struct Click {
     at: Point,
     free: Rect,
     since: Instant,
+    /// The icon, once that is known. What its app opens is all that the click is for.
+    icon: Option<X11Surface>,
 }
 
-/// Whether a window is one of the tray's, with an icon in it. The bar shows that.
-pub(super) fn has_icon(window: &X11Surface) -> bool {
-    window.startup_id().is_some_and(|id| id == ICON)
+/// The number of the frame that a window is in, or is, as the tray says. Any app can write the same.
+pub(super) fn frame_of(window: &X11Surface) -> Option<u32> {
+    window.startup_id()?.strip_prefix(ICON)?.trim_start().parse().ok()
 }
 
-impl Tray {
-    /// Whether the user has just clicked on an icon, and on nothing since.
-    pub fn is_used(&self) -> bool {
-        self.click.as_ref().is_some_and(|click| click.since.elapsed() < OPENS)
-    }
+/// Whether it is the window that the tray hears with.
+pub(super) fn is_tray(window: &X11Surface) -> bool {
+    window.startup_id().is_some_and(|id| id == TRAY)
 }
 
 impl State {
@@ -78,8 +78,8 @@ impl State {
         }
     }
 
-    /// The menu that a program opens next belongs to this point of the desktop. Gives the nearest free one in X11: a program
-    /// does not hear of a menu that was moved, so the best is one that needs no move.
+    /// The user clicks on an icon at this point of the desktop, and its menu belongs there. Gives the nearest free one in X11: a
+    /// program does not hear of a menu that was moved, so the best is one that needs no move.
     pub(crate) fn hang_x11_menus(&mut self, at: Point, on: OutputId) -> (i32, i32) {
         let screens = &self.x11.screens;
         let free = self.desktop.layout().work_area(on).or_else(|| self.outputs.rect(on)).unwrap_or_default();
@@ -87,8 +87,33 @@ impl State {
         let at = screens.to_x11(Rect::new(at.x, at.y, 1., 1.)).loc;
         let within = |at: i32, from: f64, length: f64| f64::from(at).min(from + length - 1.).max(from);
         let at = Point::new(within(at.x, free.x, free.width), within(at.y, free.y, free.height));
-        self.x11.tray.click = Some(Click { at, free, since: Instant::now() });
+        self.x11.tray.click = Some(Click { at, free, since: Instant::now(), icon: None });
         (at.x as i32, at.y as i32)
+    }
+
+    /// The last click was on the icon in this window of X11.
+    pub(crate) fn x11_icon_clicked(&mut self, icon: u32) {
+        let icon = self.x11.manager().and_then(|manager| manager.window(icon)).cloned();
+        if let Some(click) = &mut self.x11.tray.click {
+            click.icon = icon;
+        }
+    }
+
+    /// Whether the user has just clicked on the icon of a window's app, and on nothing since.
+    fn is_of_icon(&mut self, window: &X11Surface) -> bool {
+        let click = self.x11.tray.click.as_ref().filter(|click| click.since.elapsed() < OPENS);
+        let Some(icon) = click.and_then(|click| click.icon.clone()).filter(X11Surface::alive) else { return false };
+        let manager = self.x11.manager();
+        manager.is_some_and(|manager| manager.are_of_one_app(icon.window_id(), window.window_id()))
+    }
+
+    /// The same, for a window that is to have the focus for that. A click gives it to one.
+    pub(super) fn is_what_icon_opens(&mut self, window: &X11Surface) -> bool {
+        let is = self.is_of_icon(window);
+        if is {
+            self.x11.tray.click = None;
+        }
+        is
     }
 
     /// Puts a window that opens to the icon that was clicked on, if it is the menu of that. Gives its place on the desktop.
@@ -100,7 +125,7 @@ impl State {
             || matches!(window.window_type(), Some(Dnd | Notification | Tooltip))
             || rect.size.w < SPECK
             || rect.size.h < SPECK
-            || !self.x11.tray.is_used()
+            || !self.is_of_icon(window)
         {
             return None;
         }
@@ -152,8 +177,8 @@ impl State {
     fn close_x11_menu(&mut self) {
         let told = self.in_x11(|state| -> Result<(), ConnectionError> {
             let Some(manager) = state.x11.manager() else { return Ok(()) };
-            let is_tray = |window: &&X11Surface| window.startup_id().is_some_and(|id| id == TRAY);
-            let Some(tray) = manager.windows().find(is_tray).map(X11Surface::window_id) else { return Ok(()) };
+            let tray = manager.windows().find(|window| is_tray(window)).map(X11Surface::window_id);
+            let Some(tray) = tray else { return Ok(()) };
             let word = ClientMessageEvent::new(32, tray, manager.atoms._DWERG_TRAY, [0; 5]);
             let connection = manager.wm.connection();
             connection.send_event(false, tray, EventMask::NO_EVENT, word)?;

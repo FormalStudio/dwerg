@@ -30,9 +30,16 @@ pub(super) struct Bound(Vec<Binding>);
 /// A keycode and the keysym that it was given.
 type Binding = (u8, u32);
 
+/// How much can wait for a text that is on its way.
+const MOST: usize = 64;
+
 /// What popups have asked for since a text that is still on its way, which is the first. They hear of each in that order.
 #[derive(Default)]
-pub(super) struct Texts(VecDeque<(DwergInputMethodV1, Next)>);
+pub(super) struct Texts {
+    waiting: VecDeque<(DwergInputMethodV1, Next)>,
+    /// How many times all of it was given up. An answer of Xwayland to a question from before that is for none of these.
+    given_up: u64,
+}
 
 enum Next {
     /// These characters go to the app that had the keyboard then.
@@ -110,7 +117,7 @@ impl State {
 
     /// Whether a text for an X11 app is still on its way, before which nothing else may come to it.
     pub(crate) fn types_into_x11(&self) -> bool {
-        !self.x11.texts.0.is_empty()
+        !self.x11.texts.waiting.is_empty()
     }
 
     /// Pastes the clipboard after that text, if the same app has the keyboard then.
@@ -127,15 +134,31 @@ impl State {
         }
     }
 
+    /// The app hears of something else first, so a text that is still on its way does not go there any more: a key of the user
+    /// would come before what was typed before it.
+    pub(crate) fn give_up_x11_texts(&mut self) {
+        let texts = &mut self.x11.texts;
+        texts.given_up += 1;
+        for (popup, next) in std::mem::take(&mut texts.waiting) {
+            popup.committed(match next {
+                Next::Type(..) | Next::Paste(_) => Way::NotDelivered,
+                Next::Say(way) => way,
+            });
+        }
+    }
+
     fn next_for_x11(&mut self, popup: &DwergInputMethodV1, next: Next) {
-        self.x11.texts.0.push_back((popup.clone(), next));
-        if self.x11.texts.0.len() == 1 {
+        if self.x11.texts.waiting.len() >= MOST {
+            self.give_up_x11_texts();
+        }
+        self.x11.texts.waiting.push_back((popup.clone(), next));
+        if self.x11.texts.waiting.len() == 1 {
             self.type_next_into_x11();
         }
     }
 
     fn type_next_into_x11(&mut self) {
-        while let Some((popup, next)) = self.x11.texts.0.front() {
+        while let Some((popup, next)) = self.x11.texts.waiting.front() {
             let way = match next {
                 Next::Type(..) => return self.bind_for_x11(),
                 Next::Paste(focus) if self.keyboard_focus().as_ref() == Some(focus) => None,
@@ -145,7 +168,7 @@ impl State {
             let popup = popup.clone();
             let way = way.unwrap_or_else(|| self.paste_clipboard());
             popup.committed(way);
-            self.x11.texts.0.pop_front();
+            self.x11.texts.waiting.pop_front();
         }
     }
 
@@ -156,16 +179,24 @@ impl State {
         }
         // Xwayland reads the Wayland socket after it has answered this and before the next request, and a keymap that waits
         // there would take the bindings away.
-        self.after_x11(|state| {
+        let given_up = self.x11.texts.given_up;
+        self.after_x11(move |state| {
             state.ask_x11(
                 |connection, _| {
                     let (first, last) = (connection.setup().min_keycode, connection.setup().max_keycode);
                     connection.get_keyboard_mapping(first, last.saturating_sub(first).saturating_add(1))
                 },
-                |state, map| {
+                move |state, map| {
+                    if state.x11.texts.given_up != given_up {
+                        return;
+                    }
                     let codes = map.and_then(|map| state.bind_x11_keys(&map));
                     // A key goes over another socket, on which it could come before its binding.
-                    state.after_x11(move |state| state.press_for_x11(codes));
+                    state.after_x11(move |state| {
+                        if state.x11.texts.given_up == given_up {
+                            state.press_for_x11(codes);
+                        }
+                    });
                 },
             );
         });
@@ -173,7 +204,7 @@ impl State {
 
     /// The keycodes for the text whose turn it is.
     fn bind_x11_keys(&mut self, map: &GetKeyboardMappingReply) -> Option<Vec<u8>> {
-        let Some((_, Next::Type(_, letters))) = self.x11.texts.0.front() else { return None };
+        let Some((_, Next::Type(_, letters))) = self.x11.texts.waiting.front() else { return None };
         let letters = letters.clone();
         let bound = self.in_x11(|state| state.x11.manager().map(|manager| manager.bind(&letters, map)));
         match bound.flatten()? {
@@ -185,7 +216,7 @@ impl State {
     }
 
     fn press_for_x11(&mut self, codes: Option<Vec<u8>>) {
-        let Some((popup, next)) = self.x11.texts.0.pop_front() else { return };
+        let Some((popup, next)) = self.x11.texts.waiting.pop_front() else { return };
         let there = match &next {
             Next::Type(focus, _) => self.x11.manager().is_some() && self.keyboard_focus().as_ref() == Some(focus),
             Next::Paste(_) | Next::Say(_) => false,

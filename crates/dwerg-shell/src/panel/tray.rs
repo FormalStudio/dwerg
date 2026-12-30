@@ -68,8 +68,8 @@ pub struct Face {
     has_menu: bool,
     /// Whether a click opens the menu too.
     is_menu: bool,
-    /// Whether it is the window of an old program.
-    is_old: bool,
+    /// The window of an old program that it is.
+    old: Option<u32>,
 }
 
 /// Where in the bar a menu hangs.
@@ -249,8 +249,8 @@ impl Tray {
             };
             let has_menu = item.has_menu();
             let is_menu = has_menu && item.item_is_menu;
-            let is_old = tray::is_old(&item);
-            self.faces.push(Face { id, name, picture, key: item.key, app: item.id, has_menu, is_menu, is_old });
+            let old = tray::old_window(&item);
+            self.faces.push(Face { id, name, picture, key: item.key, app: item.id, has_menu, is_menu, old });
         }
         let is_gone = |key: &str| !self.faces.iter().any(|face| face.key == key);
         match self.open.as_ref().map(|open| &open.of) {
@@ -292,9 +292,9 @@ impl Tray {
         if self.closes(&seat, cx) {
             return;
         }
-        if face.is_old {
+        if face.old.is_some() {
             let press = async move |at| icons.press(&face.key, None, at).await.map(drop);
-            return ask_at(&seat, face.name, press, cx);
+            return ask_at(&seat, face.name, face.old, press, cx);
         }
         let (tray, asked) = (cx.weak_entity(), self.asked);
         activation_token(&face.app, cx, move |token, cx| {
@@ -318,7 +318,7 @@ impl Tray {
     /// Does what a click on an icon with the middle button is for.
     pub fn press_middle(&self, id: u32, seat: &Seat, cx: &mut App) {
         let (Some(face), Some(icons)) = (self.face(id).cloned(), self.icons.clone()) else { return };
-        ask_at(seat, face.name, async move |at| icons.press_middle(&face.key, at).await, cx);
+        ask_at(seat, face.name, face.old, async move |at| icons.press_middle(&face.key, at).await, cx);
     }
 
     /// Opens the menu of an icon, or closes it.
@@ -328,7 +328,7 @@ impl Tray {
             return;
         }
         if !face.has_menu {
-            return ask_at(&seat, face.name, async move |at| icons.context_menu(&face.key, at).await, cx);
+            return ask_at(&seat, face.name, face.old, async move |at| icons.context_menu(&face.key, at).await, cx);
         }
         let (asked, since) = (self.asked, Instant::now());
         cx.spawn(async move |tray, cx| {
@@ -486,8 +486,9 @@ impl Tray {
     }
 }
 
-/// Asks an app for something of its own at its icon. One of X11 is told where that is, and what it opens comes to be there.
-fn ask_at<T, E>(seat: &Seat, name: SharedString, ask: T, cx: &mut App)
+/// Asks an app for something of its own at its icon. One of X11 is told where that is. What an old program opens comes to be
+/// there.
+fn ask_at<T, E>(seat: &Seat, name: SharedString, old: Option<u32>, ask: T, cx: &mut App)
 where
     T: AsyncFnOnce((i32, i32)) -> Result<(), E> + 'static,
     E: std::fmt::Display,
@@ -502,7 +503,7 @@ where
         })
         .detach();
     };
-    seat.desktop.update(cx, |desktop, cx| desktop.place_x11(seat.bar.role(), at.into(), then, cx));
+    seat.desktop.update(cx, |desktop, cx| desktop.place_x11(seat.bar.role(), at.into(), old, then, cx));
 }
 
 /// Makes the rows of an app's menu, with those of each menu in it that is unfolded below its own.

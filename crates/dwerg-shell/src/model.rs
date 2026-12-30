@@ -955,11 +955,13 @@ impl Desktop {
         self.newer(11, |desktop| desktop.offer_colour_profile(output, file));
     }
 
-    /// Has the next menu of X11 open at a point of the bar, and says where that is in X11. Without X11 that is nowhere.
+    /// Says where a point of the bar is in X11. Without X11 that is nowhere. The next menu of the old program with this icon
+    /// opens there.
     pub(crate) fn place_x11(
         &mut self,
         panel: &DwergSurfaceV1,
         (x, y): (f64, f64),
+        icon: Option<u32>,
         then: impl FnOnce((i32, i32), &mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -968,6 +970,9 @@ impl Desktop {
         }
         self.x11_places.push_back(Box::new(then));
         self.command(|desktop| desktop.place_x11(panel, x, y));
+        if let Some(icon) = icon {
+            self.newer(13, |desktop| desktop.x11_icon_clicked(icon));
+        }
     }
 
     /// Opens or closes the popup of this name on the output in use, as its key does.

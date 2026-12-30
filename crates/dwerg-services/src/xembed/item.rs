@@ -5,7 +5,7 @@ use zbus::{Connection, connection::Builder, fdo, interface, object_server::Signa
 
 use super::{Do, picture::Picture};
 
-/// Where such an item is on its connection, by which the bar knows one.
+/// Where such an item is on its connection, by which the bar knows one. The number of its window comes after this.
 pub(crate) const PATH: &str = "/StatusNotifierItem/XEmbed";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 
@@ -103,6 +103,7 @@ impl Item {
 /// An icon on the bus. Each has a connection of its own, since the end of that is how a tray hears that an icon is gone.
 pub(super) struct Published {
     pub bus: Connection,
+    path: String,
     face: Face,
     is_known: bool,
 }
@@ -110,13 +111,15 @@ pub(super) struct Published {
 impl Published {
     pub async fn new(window: u32, face: Face, does: Sender<Do>) -> zbus::Result<Self> {
         let item = Item { window, face: face.clone(), does };
-        Ok(Self { bus: Builder::session()?.serve_at(PATH, item)?.build().await?, face, is_known: false })
+        let path = format!("{PATH}/{window}");
+        let bus = Builder::session()?.serve_at(&*path, item)?.build().await?;
+        Ok(Self { bus, path, face, is_known: false })
     }
 
     /// Says what there is to see now. The tray hears of the icon with its first picture.
     pub async fn show(&mut self, face: Face) -> zbus::Result<()> {
         if self.face != face {
-            let item = self.bus.object_server().interface::<_, Item>(PATH).await?;
+            let item = self.bus.object_server().interface::<_, Item>(&*self.path).await?;
             item.get_mut().await.face = face.clone();
             let before = std::mem::replace(&mut self.face, face);
             if self.is_known {
@@ -134,7 +137,7 @@ impl Published {
         }
         if !self.is_known && self.face.picture.is_some() {
             let path = "/StatusNotifierWatcher";
-            self.bus.call_method(Some(WATCHER), path, Some(WATCHER), "RegisterStatusNotifierItem", &PATH).await?;
+            self.bus.call_method(Some(WATCHER), path, Some(WATCHER), "RegisterStatusNotifierItem", &self.path).await?;
             self.is_known = true;
         }
         Ok(())

@@ -147,6 +147,22 @@ fn a_window_opens_where_there_is_room_or_where_its_app_wants_it() {
     assert_eq!(open(&desk, &app, covers, "covers"), (0, -1, 800, 601));
 }
 
+#[test]
+fn a_window_that_nobody_asked_for_opens_without_the_keyboard() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let active = || app.property(app.root, "_NET_ACTIVE_WINDOW");
+    let used = app.window("used", (0, 0, 100, 100), BLUE);
+    open(&desk, &app, used, "used");
+    assert_eq!(active(), [used]);
+    for (title, time) in [("silent", 0), ("asked for", 1)] {
+        let window = app.window(title, (0, 0, 100, 100), GREEN);
+        app.numbers(window, app.atom("_NET_WM_USER_TIME"), AtomEnum::CARDINAL, &[time]);
+        open(&desk, &app, window, title);
+        assert_eq!(active(), [if time == 0 { used } else { window }], "{title}");
+    }
+}
+
 /// A commit of Xwayland is held back like that of any app: a large picture is read by a thread, and one that a GPU draws is
 /// waited for.
 #[test]

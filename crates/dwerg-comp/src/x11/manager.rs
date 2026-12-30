@@ -45,11 +45,12 @@ use super::{
     place::reachable,
     said::{Said, said_by},
     screen::Screen,
-    tray::has_icon,
+    tray::{frame_of, is_tray},
     typing::Bound,
 };
 use crate::{
     State,
+    access::Program,
     surface::{OfX11, root_of},
     xdg::Limits,
 };
@@ -68,7 +69,6 @@ x11rb::atom_manager! {
         _NET_SUPPORTED,
         _NET_FRAME_EXTENTS,
         _DWERG_TRAY,
-        _DWERG_ANSWERED,
     }
 }
 
@@ -105,6 +105,10 @@ struct Window {
     answers: bool,
     /// It has said that the user did not ask for it, by when it opened last.
     silent: bool,
+    /// The tray has it in a frame of its own, or had until the tray ended.
+    is_icon: bool,
+    /// It has asked to be shown since it is one.
+    wants_out: bool,
     /// The number of the process at the other end of its connection.
     number: Option<u32>,
     /// That process. Held from its first opening on, since the number of one that has ended can be that of another later.
@@ -126,9 +130,12 @@ impl Manager {
         // x11rb waits for this at the first request to each, and here it comes with the answer below.
         connection.prefetch_extension_information(res::X11_EXTENSION_NAME)?;
         connection.prefetch_extension_information(render::X11_EXTENSION_NAME)?;
+        // And for this at the first request that is larger than X11 had room for at first, as a large pointer is.
+        connection.prefetch_maximum_request_bytes();
         let atoms = Atoms::new(connection)?.reply()?;
+        connection.maximum_request_bytes();
         let root = connection.setup().roots.first().map_or(x11rb::NONE, |screen| screen.root);
-        let asks = Asks::new(connection, root, atoms._DWERG_ANSWERED)?;
+        let asks = Asks::new(connection, root)?;
         let (windows, screen, bound) = Default::default();
         let manager = Self { wm, atoms, asks, is_open: false, windows, focused: None, screen, bound };
         manager.support()?;
@@ -149,6 +156,33 @@ impl Manager {
     /// The X11 client that a window is of. Each has a range of numbers to itself.
     fn client(&self, window: u32) -> u32 {
         window & !self.wm.connection().setup().resource_id_mask
+    }
+
+    /// Whether two windows are of one app: of the same X11 client, or of processes that are the same or were started as one app.
+    /// Wine has the icons of its programs in a process of its own.
+    pub fn are_of_one_app(&self, one: u32, other: u32) -> bool {
+        let clients = [one, other].map(|window| self.client(window));
+        if clients[0] == clients[1] {
+            return true;
+        }
+        // The answer for a window that has just come can be on its way.
+        let number = |client: u32| {
+            let mut its = self.windows.iter().filter(|(window, _)| self.client(**window) == client);
+            its.find_map(|(_, known)| known.number)
+        };
+        let [Some(one), Some(other)] = clients.map(number) else { return false };
+        // Only what starts an app names its unit like this. That of the session has everything in it.
+        let unit = |process: u32| Program::of_process(process).unit.filter(|unit| unit.starts_with("app-"));
+        one == other || unit(one).is_some_and(|its| unit(other) == Some(its))
+    }
+
+    /// Whether the tray says that it has this window in a frame, and that is there and the tray's.
+    pub fn is_in_tray(&self, window: &X11Surface) -> bool {
+        let tray = self.windows().find(|window| is_tray(window)).map(X11Surface::window_id);
+        frame_of(window)
+            .filter(|frame| self.windows.contains_key(frame))
+            .zip(tray)
+            .is_some_and(|(frame, tray)| self.client(frame) == self.client(tray))
     }
 
     /// Whether a window is of the X11 client whose window fills a display in the output for games.
@@ -267,6 +301,49 @@ pub(super) fn note(done: Option<Result<(), impl std::fmt::Display>>) {
 }
 
 impl State {
+    fn open_x11_window(&mut self, surface: WlSurface, window: &X11Surface) {
+        if is_picture(window) && self.wants_x11_picture() {
+            return self.hang_x11_picture(window, surface);
+        }
+        let hangs = self.hang_x11_menu(window);
+        let (mut said, scale) = self.say_x11_window(window);
+        said.place = hangs.or(said.place);
+        let of = OfX11 { scale, limits: Manager::limits(window) };
+        let id = self.xdg.add_x11_window(surface.clone(), window.window_id(), said, of);
+        if let Some(known) = self.x11_window(window) {
+            known.id = id;
+            known.hold_process();
+        }
+        if hangs.is_some() {
+            self.x11_menu_hangs(id);
+        }
+        // It can have a picture already.
+        self.commit_window(&surface);
+    }
+
+    fn map_x11_window(&mut self, window: &X11Surface) {
+        self.ask_for_silence(window.window_id());
+        note(Some(window.set_mapped(true)));
+    }
+
+    /// The tray has taken a window in, or given it back.
+    fn x11_window_marked(&mut self, window: &X11Surface) {
+        let Some(manager) = self.x11.manager() else { return };
+        let is_icon = manager.is_in_tray(window);
+        let Some(known) = manager.windows.get_mut(&window.window_id()) else { return };
+        let was_icon = std::mem::replace(&mut known.is_icon, is_icon);
+        let (wants_out, is_open) = (std::mem::take(&mut known.wants_out), known.id.is_some());
+        if !was_icon || is_icon || is_open {
+            return;
+        }
+        // It can have opened as a window before the tray got to that.
+        if wants_out {
+            self.map_x11_window(window);
+        } else if let Some(surface) = window.wl_surface() {
+            self.open_x11_window(surface, window);
+        }
+    }
+
     fn x11_window(&mut self, window: &X11Surface) -> Option<&mut Window> {
         self.x11.manager()?.windows.get_mut(&window.window_id())
     }
@@ -429,21 +506,31 @@ impl State {
     }
 
     /// Ends the connection of a window's app, and all of its windows with that. Then the app's process can go, if that is known.
+    /// Nothing ends when the window goes before that, since its number can then be that of another app's window.
     pub(crate) fn end_x11_client(&mut self, window: u32, then: impl FnOnce(Option<OwnedFd>) + 'static) {
-        let process = self.x11.manager().and_then(|manager| manager.process(window));
+        let Some(manager) = self.x11.manager() else { return };
+        let Some(surface) = manager.window(window).cloned() else { return };
+        let process = manager.process(window);
         let name = AtomEnum::WM_CLIENT_MACHINE;
         self.ask_x11(
             move |connection, _| connection.get_property(false, window, name, AtomEnum::ANY, 0, 64),
             move |state, machine| {
-                // For an app on another machine it is `ssh`, with which the session there would end, and the numbers can be
-                // the same by chance.
-                let process = process.filter(|_| machine.is_some_and(|it| it.value == uname().nodename().to_bytes()));
-                let ended = state.in_x11(|state| {
-                    let manager = state.x11.manager();
-                    manager.map_or(Ok(()), |manager| manager.wm.connection().kill_client(window).map(drop))
+                // Xwayland tells of the end of a window before it answers for the next one with its number.
+                if machine.is_none() || !surface.alive() {
+                    return tracing::debug!("the window of an app that is to end has gone by itself");
+                }
+                let ended = state.in_x11(|state| -> Result<(), ConnectionError> {
+                    let Some(manager) = state.x11.manager() else { return Ok(()) };
+                    let connection = manager.wm.connection();
+                    connection.kill_client(window)?;
+                    connection.flush()
                 });
                 note(ended);
-                // Before that the window's number could be that of another app by the time Xwayland gets to it.
+                // For an app on another machine it is `ssh`, with which the session there would end, and the numbers can be the
+                // same by chance.
+                let is_here = machine.is_some_and(|it| it.value == uname().nodename().to_bytes());
+                let process = process.filter(|_| is_here);
+                // Not before its connection, which takes its windows along even when it is slow to end.
                 state.after_x11(move |_| then(process));
             },
         );
@@ -564,26 +651,9 @@ impl XWaylandShellHandler for State {
 
     fn surface_associated(&mut self, _: XwmId, surface: WlSurface, window: X11Surface) {
         self.unmap_x11_window(&window);
-        if has_icon(&window) {
-            return;
+        if self.x11_window(&window).is_none_or(|known| !known.is_icon) {
+            self.open_x11_window(surface, &window);
         }
-        if is_picture(&window) && self.wants_x11_picture() {
-            return self.hang_x11_picture(&window, surface);
-        }
-        let hangs = self.hang_x11_menu(&window);
-        let (mut said, scale) = self.say_x11_window(&window);
-        said.place = hangs.or(said.place);
-        let of = OfX11 { scale, limits: Manager::limits(&window) };
-        let id = self.xdg.add_x11_window(surface.clone(), window.window_id(), said, of);
-        if let Some(known) = self.x11_window(&window) {
-            known.id = id;
-            known.hold_process();
-        }
-        if hangs.is_some() {
-            self.x11_menu_hangs(id);
-        }
-        // It can have a picture already.
-        self.commit_window(&surface);
     }
 }
 
@@ -616,6 +686,8 @@ impl XwmHandler for State {
                 bar: None,
                 answers: false,
                 silent: false,
+                is_icon: false,
+                wants_out: false,
                 number: None,
                 process: None,
             };
@@ -655,10 +727,11 @@ impl XwmHandler for State {
 
     fn map_window_request(&mut self, _: XwmId, window: X11Surface) {
         // X11 itself shows the icons again when the tray that had them is gone.
-        if !has_icon(&window) {
-            self.ask_for_silence(window.window_id());
-            note(Some(window.set_mapped(true)));
+        if let Some(known) = self.x11_window(&window).filter(|known| known.is_icon) {
+            known.wants_out = true;
+            return;
         }
+        self.map_x11_window(&window);
     }
 
     /// It is there with its surface.
@@ -669,6 +742,7 @@ impl XwmHandler for State {
         // The next time it opens is another one.
         if let Some(known) = self.x11_window(&window) {
             known.asked = false;
+            known.wants_out = false;
         }
     }
 
@@ -759,7 +833,10 @@ impl XwmHandler for State {
 
     fn property_notify(&mut self, _: XwmId, window: X11Surface, property: WmWindowProperty) {
         if self.x11.manager().is_some_and(|manager| manager.asks.is_its(window.window_id())) {
-            return self.x11_answers();
+            return self.x11_answers(&property);
+        }
+        if matches!(property, WmWindowProperty::StartupId) {
+            return self.x11_window_marked(&window);
         }
         let Some(id) = self.x11_window(&window).and_then(|known| known.id) else { return };
         match property {
@@ -881,7 +958,7 @@ impl XwmHandler for State {
         let Some(id) = self.laid_x11_window(&window) else { return };
         let used = self.desktop.layout().focus();
         // A click on its icon in the bar says that the user wants it.
-        if self.x11.tray.is_used() || used.is_none_or(|used| self.xdg.x11_window(used).is_some()) {
+        if self.is_what_icon_opens(&window) || used.is_none_or(|used| self.xdg.x11_window(used).is_some()) {
             self.apply_for_an_app(Command::ActivateWindow(id));
         } else {
             self.ask_for_attention(id);

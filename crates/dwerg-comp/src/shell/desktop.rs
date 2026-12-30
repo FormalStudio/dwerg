@@ -402,6 +402,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 let (x, y) = at.map_or((0, 0), |(at, on)| state.hang_x11_menus(Point::new(at.x, at.y), on));
                 object.x11_place(x, y);
             }
+            Request::X11IconClicked { window } => state.x11_icon_clicked(window),
             Request::VisualAlert => state.flash(),
             Request::Lock => state.lock_slowly(),
             Request::SetLayout { index } => state.set_layout(index),

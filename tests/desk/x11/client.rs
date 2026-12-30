@@ -2,7 +2,7 @@
 
 use std::{
     os::{fd::OwnedFd, unix::process::CommandExt},
-    process::Command,
+    process::{Child, Command},
 };
 
 use dwerg_test::Desk;
@@ -44,18 +44,25 @@ pub fn x11_app(desk: &Desk) -> X11App {
 }
 
 /// One whose process has ended, with the connection in the hands of another, as a launcher leaves it.
-#[allow(clippy::disallowed_methods, reason = "this process is no compositor that has to protect what it starts")]
 pub fn x11_app_of_nobody(desk: &Desk) -> X11App {
+    let (app, mut launcher) = x11_app_of(desk, &mut Command::new("true"));
+    assert!(launcher.wait().unwrap().success());
+    app
+}
+
+/// One that is another process than this for all who ask.
+#[allow(clippy::disallowed_methods, reason = "this process is no compositor that has to protect what it starts")]
+pub fn x11_app_of(desk: &Desk, program: &mut Command) -> (X11App, Child) {
+    plain(desk);
     let number = display(desk);
     let place = SocketAddrUnix::new(format!("/tmp/.X11-unix/X{}", number.trim_start_matches(':'))).unwrap();
     let stream: OwnedFd = socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
     let own = stream.try_clone().unwrap();
-    let mut launcher = Command::new("true");
     // SAFETY: it only makes one system call, with what was allocated before.
-    unsafe { launcher.pre_exec(move || Ok(connect(&own, &place)?)) };
-    assert!(launcher.status().unwrap().success());
+    unsafe { program.pre_exec(move || Ok(connect(&own, &place)?)) };
+    let process = program.spawn().unwrap();
     let (stream, _) = DefaultStream::from_unix_stream(stream.into()).unwrap();
-    X11App::on(RustConnection::connect_to_stream(stream, 0).unwrap(), 0)
+    (X11App::on(RustConnection::connect_to_stream(stream, 0).unwrap(), 0), process)
 }
 
 impl X11App {
@@ -101,14 +108,25 @@ impl X11App {
         self.create(title, place, color, true)
     }
 
-    fn create(&self, title: &str, (x, y, width, height): Place, color: u32, bare: bool) -> u32 {
+    fn create(&self, title: &str, place: Place, color: u32, bare: bool) -> u32 {
+        let window = self.connection.generate_id().unwrap();
+        self.create_as(window, title, place, color, bare);
+        window
+    }
+
+    /// Ends a window and makes another one with its number, as the next app does that gets the numbers of one that has ended.
+    pub fn replace(&self, window: u32, title: &str, place: Place, color: u32) {
+        self.connection.destroy_window(window).unwrap();
+        self.create_as(window, title, place, color, false);
+    }
+
+    fn create_as(&self, window: u32, title: &str, (x, y, width, height): Place, color: u32, bare: bool) {
         let events = EventMask::FOCUS_CHANGE
             | EventMask::KEY_PRESS
             | EventMask::KEY_RELEASE
             | EventMask::BUTTON_PRESS
             | EventMask::BUTTON_RELEASE
             | EventMask::STRUCTURE_NOTIFY;
-        let window = self.connection.generate_id().unwrap();
         let more = CreateWindowAux::new()
             .background_pixel(color & 0xff_ffff)
             .event_mask(events)
@@ -118,7 +136,6 @@ impl X11App {
             .unwrap();
         self.text(window, AtomEnum::WM_NAME.into(), title);
         self.text(window, AtomEnum::WM_CLASS.into(), &format!("{title}\0{title}\0"));
-        window
     }
 
     pub fn text(&self, window: u32, property: Atom, text: &str) {

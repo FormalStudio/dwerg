@@ -63,7 +63,7 @@ dwerg-settings.workspace = true
 dwerg-theme.workspace = true
 pipewire.workspace = true
 reis.workspace = true
-x11rb = { workspace = true, features = ["xinput", "xkb"] }
+x11rb = { workspace = true, features = ["sync", "xinput", "xkb"] }
 xkbcommon.workspace = true
 zbus.workspace = true
 

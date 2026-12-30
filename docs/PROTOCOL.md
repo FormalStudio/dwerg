@@ -38,7 +38,9 @@ The search entry has the focus whenever the overview opens, so it is `touched` o
 Version 11 has the shell serve X11 programs that dock a window as their icon (`xembed.rs` in `dwerg-services`). `x11(scale)` says that Xwayland runs and how many
 points it has for each of the desktop's, or 0. The shell must not connect before that, since a connection starts it. Before a click on such an
 icon goes to its program the shell sends `place_x11(panel, x, y)`, and the compositor answers `x11_place(x, y)`: the point in X11's coordinates where the
-click is to be. The first menu of X11 that opens after that, within 5 s and before another press, comes to be at that point.
+click is to be. Version 13 has the shell send `x11_icon_clicked(window)` right after it, with the icon's window in X11. The first menu that a program of that icon's
+app opens after that, within 5 s and before another press, comes to be at that point, and a window of it that asks for the focus gets it. The click counts for one of
+the two and for no other app. Without `x11_icon_clicked`, as for a StatusNotifier item of an app that is no old program, the point is only told.
 
 ## Bar menus
 
