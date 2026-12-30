@@ -34,6 +34,7 @@ use crate::{
     a11y::keys::Wants,
     access::{Kind, Program},
     backend::{self, headless::Headless},
+    desktop::Uploads,
     fifo::may_tear,
     frame::Log,
     input::{HandEvent, Scroll, ToolDid, ToolEvent},
@@ -350,6 +351,8 @@ pub enum Command {
     Sampled(u32),
     /// Close a GPU by its number, as when it is taken out of the machine. Its displays are to be lost before.
     CloseGpu(u32),
+    /// Have another session take the displays, or give them back.
+    Away(bool),
     /// Have the next frame drawn from the clients' pictures alone, as if nothing had been drawn before it.
     DrawAfresh,
     /// Say how many outputs there are. For somebody who waits for one: a [`Report`](Self::Report) keeps the thread that draws
@@ -587,6 +590,8 @@ pub struct Report {
     /// How many bytes of the compositor's own pictures went to GPUs since the last reset: the most in one turn of the event
     /// loop, and all.
     pub sent: [usize; 2],
+    /// What the compositor's own pictures cost since the start.
+    pub uploads: Uploads,
     /// How many pictures of wallpapers are kept for the displays.
     pub wallpapers: usize,
     /// How many pictures each GPU has that is open, by its number.
@@ -1011,6 +1016,10 @@ impl State {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.close(DeviceId(gpu));
                 self.gpu_closed(DeviceId(gpu));
             }
+            Command::Away(away) => {
+                self.backend::<Headless>().ok_or("not a headless compositor")?.away = away;
+                self.replan();
+            }
             Command::DrawAfresh => {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.forget();
                 self.redraw_all();
@@ -1037,6 +1046,7 @@ impl State {
             Some((device.0, [memory.pictures, memory.caches]))
         };
         let memory = devices.filter_map(memory).collect();
+        let uploads = self.uploads();
         let log = self.frames.log.as_ref();
         let surface = |s: crate::shell::SurfaceInfo| Surface {
             role: s.role,
@@ -1131,6 +1141,7 @@ impl State {
             rectangles: log.map_or(0, |log| log.rectangles.get()),
             corners: self.framing.reads,
             sent: log.map_or([0; 2], |log| [log.sent[1], log.sent[2]]),
+            uploads,
             wallpapers: self.wallpapers(),
             actions: self.input.done.clone(),
             heard_keys: log.map_or_else(Vec::new, |log| log.heard_keys.clone()),

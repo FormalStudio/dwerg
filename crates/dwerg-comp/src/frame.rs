@@ -303,6 +303,7 @@ impl State {
     /// begun. For the backend, when it can say more than at the last plan: a GPU is free again, or frames cost something
     /// else.
     pub fn replan(&mut self) {
+        self.art_follows_seat();
         let now = self.now();
         let wants = self.frames.outputs.iter().filter(|(_, progress)| progress.wants());
         let waits = self.input.waiting.waits(now);
@@ -852,6 +853,7 @@ impl State {
                 self.last_picture_seen(output, is_whole);
             }
         }
+        self.art_seen(output);
         // Another output may have waited for this one, when the GPU had no room for both.
         self.replan();
     }

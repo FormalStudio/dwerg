@@ -9,7 +9,10 @@ use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::Rect;
 use dwerg_scene::{Color, Content, ContentId, Corners, Node, NodeId, Shadow, Value};
 
-use super::{Layer, upload::Pixels};
+use super::{
+    Layer,
+    upload::{Pixels, Room},
+};
 use crate::State;
 
 const COMES: Style = Style::new(200, Curve::EaseOutQuad);
@@ -85,7 +88,7 @@ impl State {
             },
             move |state, pixels| {
                 let size = (f64::from(pixels.size.0) / scale, f64::from(pixels.size.1) / scale);
-                state.upload_picture(device, Arc::new(pixels), false, move |state, id| {
+                state.upload_picture(device, Arc::new(pixels), Room::Loose, move |state, id| {
                     state.show_words(output, id, size, scale);
                 });
             },

@@ -12,7 +12,7 @@ use dwerg_layout::OutputId;
 use dwerg_scene::{Content, ContentId, Node, NodeId, Rect, Value};
 use dwerg_settings::ScreensaverStyle;
 
-use crate::{State, TimerId};
+use crate::{State, TimerId, desktop::Room};
 
 pub(super) struct Saver {
     cover: NodeId,
@@ -23,6 +23,11 @@ pub(super) struct Saver {
     banner: Option<Arc<Banner>>,
     effect: Option<&'static str>,
     player: Option<Player>,
+    /// Whether the time for the effect's next frame has come, and whether a display showed one since the last.
+    due: bool,
+    seen: bool,
+    /// Another session has the displays, and nothing is made until they are back.
+    rests: bool,
     region: Option<Rect>,
 }
 
@@ -79,6 +84,9 @@ impl State {
             banner: None,
             effect: None,
             player: None,
+            due: false,
+            seen: false,
+            rests: self.backend.is_away(),
             region: None,
         };
         self.idle.art.insert(output, saver);
@@ -96,7 +104,29 @@ impl State {
         }
     }
 
+    /// Ends what makes the artwork when another session gets the displays, and begins again when they are back.
+    pub(crate) fn art_follows_seat(&mut self) {
+        if self.idle.art.is_empty() {
+            return;
+        }
+        let is_away = self.backend.is_away();
+        let mut turned = Vec::new();
+        for (output, saver) in self.idle.art.iter_mut().filter(|(_, saver)| saver.rests != is_away) {
+            saver.rests = is_away;
+            // The effect's process ends with it.
+            saver.player = None;
+            turned.push((*output, saver.timer.take()));
+        }
+        for (output, timer) in turned {
+            timer.into_iter().for_each(|timer| self.cancel(timer));
+            self.paint_art(output);
+        }
+    }
+
     fn paint_art(&mut self, output: OutputId) {
+        if self.backend.is_away() {
+            return;
+        }
         let Some(saver) = self.idle.art.get(&output) else { return };
         let Some((device, scale)) = self.outputs.info(output).map(|info| (info.device, info.scale)) else { return };
         let Some(on) = self.outputs.rect(output) else { return };
@@ -135,13 +165,16 @@ impl State {
             let Some((pixels, region)) = pixels else { return };
             saver.region = region;
             let size = pixels.size;
-            state.upload_picture(device, Arc::new(pixels), false, move |state, id| {
+            state.upload_picture(device, Arc::new(pixels), Room::Loose, move |state, id| {
                 state.show_art(output, cover, id, size);
             });
         });
     }
 
     fn animate_banner(&mut self, output: OutputId, grid: effects::Grid) {
+        if self.backend.is_away() {
+            return;
+        }
         let Some(saver) = self.idle.art.get_mut(&output) else { return };
         let Some(banner) = saver.banner.clone() else { return };
         let cover = saver.cover;
@@ -158,7 +191,7 @@ impl State {
             saver.region = Some(region);
             let Some(device) = state.outputs.info(output).map(|info| info.device) else { return };
             let size = pixels.size;
-            state.upload_picture(device, Arc::new(pixels), false, move |state, id| {
+            state.upload_picture(device, Arc::new(pixels), Room::Loose, move |state, id| {
                 state.show_art(output, cover, id, size)
             });
         });
@@ -188,13 +221,35 @@ impl State {
             self.scene.remove(old);
             self.remove_picture(previous);
         }
+        if let Some(saver) = self.idle.art.get_mut(&output) {
+            (saver.due, saver.seen) = (false, false);
+        }
         self.redraw(output);
         self.next_art(output);
     }
 
+    /// A display has shown a frame. While none does, the effect stands still.
+    pub(crate) fn art_seen(&mut self, output: OutputId) {
+        if let Some(saver) = self.idle.art.get_mut(&output) {
+            saver.seen = true;
+            self.play_on(output);
+        }
+    }
+
+    fn play_on(&mut self, output: OutputId) {
+        if let Some(saver) = self.idle.art.get_mut(&output).filter(|saver| saver.due && saver.seen)
+            && let Some(player) = &saver.player
+        {
+            saver.due = false;
+            player.next();
+        }
+    }
+
     fn next_art(&mut self, output: OutputId) {
+        if self.backend.is_away() {
+            return;
+        }
         let saver = &self.idle.art[&output];
-        // A single outstanding frame bounds both the worker queue and texture memory.
         let delay = match saver.kind {
             ScreensaverStyle::Clock => Duration::from_secs(
                 60 - std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
@@ -207,8 +262,9 @@ impl State {
         let timer = self.after(delay, move |state| {
             let Some(saver) = state.idle.art.get_mut(&output) else { return };
             saver.timer = None;
-            if let Some(player) = &saver.player {
-                player.next();
+            if saver.player.is_some() {
+                saver.due = true;
+                state.play_on(output);
                 return;
             }
             saver.step = saver.step.wrapping_add(1);
@@ -226,9 +282,9 @@ impl State {
             }
             state.paint_art(output);
         });
-        if let Some(saver) = self.idle.art.get_mut(&output) {
-            saver.timer = Some(timer);
-        }
+        // There is one already when a picture from before the session was away comes after its return.
+        let before = self.idle.art.get_mut(&output).and_then(|saver| saver.timer.replace(timer));
+        before.into_iter().for_each(|before| self.cancel(before));
     }
 }
 

@@ -22,7 +22,9 @@ pub(crate) use grip::Hand;
 pub(crate) use hands::{DRAGS, FLING, Swiped};
 pub(crate) use message::{Text, write};
 pub(crate) use nodes::Seen;
-pub(crate) use upload::Pixels;
+pub(crate) use upload::{Pixels, Room};
+#[cfg(feature = "test-control")]
+pub use upload::Uploads;
 
 use self::wallpaper::Ground;
 use crate::{State, TimerId, strip::LongPress};
@@ -136,6 +138,7 @@ pub struct DesktopState {
     hands: hands::Hands,
     pub(crate) long_press: Option<LongPress>,
     wallpaper: wallpaper::Wallpaper,
+    sent: upload::Sent,
     worker: worker::Worker,
     rests: Option<TimerId>,
 }
@@ -165,6 +168,7 @@ impl DesktopState {
             hands: hands::Hands::default(),
             long_press: None,
             wallpaper: wallpaper::Wallpaper::default(),
+            sent: upload::Sent::default(),
             worker: worker::Worker::default(),
             rests: None,
         }

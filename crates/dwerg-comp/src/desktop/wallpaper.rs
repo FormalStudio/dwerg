@@ -15,7 +15,7 @@ use self::{
     look::Curtain,
     place::Part,
 };
-use super::upload::Pixels;
+use super::upload::{Pixels, Room};
 use crate::State;
 use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{OutputId, Rect};
@@ -411,13 +411,14 @@ impl State {
         let wallpaper = &mut self.desktop.wallpaper;
         wallpaper.papers.retain(|(on, _), _| *on != device);
         wallpaper.wanted.retain(|(on, _)| *on != device);
+        self.desktop.sent.forget(device);
     }
 
     fn send_paper(&mut self, change: u64, place: (DeviceId, Part), pixels: Arc<Pixels>) {
         if change != self.desktop.wallpaper.change {
             return;
         }
-        self.upload_picture(place.0, pixels, true, move |state, paper| {
+        self.upload_picture(place.0, pixels, Room::Opaque, move |state, paper| {
             if change != state.desktop.wallpaper.change {
                 return state.remove_picture(paper);
             }

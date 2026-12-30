@@ -1,7 +1,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
-    ops::Sub,
+    ops::{Range, Sub},
     rc::Rc,
     time::Duration,
 };
@@ -16,7 +16,7 @@ use smithay::{
             Bind as _, Color32F, ContextId, ExportMem as _, Frame as _, Offscreen as _, Renderer as _, Texture as _,
             damage::OutputDamageTracker,
             element::Id,
-            gles::{GlesError, GlesRenderer, GlesTexture},
+            gles::{GlesError, GlesRenderer, GlesTexture, ffi},
             sync::SyncPoint,
             utils::{CommitCounter, DamageBag},
         },
@@ -236,6 +236,35 @@ impl Renderer {
     pub fn remove_picture(&mut self, id: ContentId) {
         self.pictures.remove(&id);
         self.copies.retain(|copy| copy.of != id);
+    }
+
+    /// Writes rows of a picture into the upper left corner of a texture of ours with four bytes for a pixel, which can be
+    /// larger. Smithay's `update_memory` takes the pixels to be as wide as the texture.
+    pub fn write_rows(
+        &mut self,
+        texture: &GlesTexture,
+        pixels: &[u8],
+        width: i32,
+        rows: Range<i32>,
+    ) -> Result<(), GlesError> {
+        let row = width.max(0) as usize * 4;
+        let there = pixels.get(rows.start.max(0) as usize * row..rows.end.max(0) as usize * row);
+        let size = texture.size();
+        let Some(pixels) = there.filter(|_| width <= size.w && rows.end <= size.h) else {
+            return Err(GlesError::UnexpectedSize);
+        };
+        self.gles.with_context(|gl| {
+            let (format, kind) = (ffi::RGBA, ffi::UNSIGNED_BYTE);
+            // SAFETY: the context is current, the texture belongs to it and has room for the rows, and `pixels` is all of them.
+            unsafe {
+                gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
+                let high = rows.end - rows.start;
+                gl.TexSubImage2D(ffi::TEXTURE_2D, 0, 0, rows.start, width, high, format, kind, pixels.as_ptr().cast());
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+            }
+        })
     }
 
     /// How many contents have pixels here.

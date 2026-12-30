@@ -2,6 +2,7 @@
 //! and who holds all that off.
 
 mod saver;
+mod saver_memory;
 
 use std::time::{Duration, Instant};
 

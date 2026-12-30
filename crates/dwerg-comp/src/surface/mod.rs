@@ -681,6 +681,7 @@ impl State {
                 renderer.remove_picture(content);
             }
         }
+        self.free_textures_later();
     }
 
     fn import(&mut self, surface: &WlSurface, before: Option<CommitCounter>, gpus: &[DeviceId]) -> Option<Imported> {
