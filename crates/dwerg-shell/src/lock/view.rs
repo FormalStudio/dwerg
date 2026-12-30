@@ -331,7 +331,14 @@ impl Render for Screen {
         if lock.picture.is_some() {
             return div().relative().size_full().text_color(white()).children(clock).into_any_element();
         }
-        let layout = style.text(div(), Type::Title).absolute().top(style.em(7.)).right(style.em(16.));
+        let layout = style.text(div(), Type::Title).child(lock.layout.clone());
+        // The sign that the bar has for it while the session is not locked.
+        let seen = lock.seen.then(|| {
+            let icon = Glyph::symbolic(Icon::Share, "screen-shared-symbolic");
+            let sign = style.bar_icons([icon], dwerg_ui::bar::in_use(white()));
+            sign.id("seen").role(Name::Status).aria_label(words::LOCK_SEEN)
+        });
+        let corner = div().absolute().top(style.em(7.)).right(style.em(16.)).flex().items_center().gap(style.em(8.));
         let switch = show_switch.then(|| {
             let busy = lock.switch == Switch::Busy;
             let label = if busy { "Switching users…" } else { words::SWITCH_USER_ASKS };
@@ -418,7 +425,7 @@ impl Render for Screen {
             .size_full()
             .relative()
             .text_color(white())
-            .child(layout.child(lock.layout.clone()))
+            .child(corner.children(seen).child(layout))
             .children(clock)
             .children(
                 lock.profile

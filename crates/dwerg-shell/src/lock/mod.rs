@@ -101,6 +101,8 @@ struct Lock {
     user: SharedString,
     profile: Option<crate::face::Profile>,
     layout: SharedString,
+    /// A program is given pictures of it.
+    seen: bool,
     screens: HashMap<DisplayId, AnyWindowHandle>,
     /// Whether the prompt is there and not only the time.
     prompt: bool,
@@ -168,6 +170,7 @@ pub fn start(settings: &Settings, cx: &mut App) {
         user: user(own_id()).map_or_else(SharedString::default, |(_, shown)| shown.into()),
         profile: None,
         layout: cx.keyboard_layout().name().to_owned().into(),
+        seen: false,
         screens: HashMap::new(),
         prompt: false,
         waking_space: false,
@@ -293,6 +296,10 @@ fn cover(lock: &Entity<Lock>, cx: &mut App) {
             hears.update(cx, |lock, cx| lock.wait(Duration::from_millis(milliseconds.into()), cx));
         }
         LockEvent::Woke => hears.update(cx, Lock::read_finger_anew),
+        LockEvent::Seen { on } => hears.update(cx, |lock, cx| {
+            lock.seen = on != 0;
+            cx.notify();
+        }),
         _ => {}
     });
     match way {

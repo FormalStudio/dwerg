@@ -458,6 +458,12 @@ table! {
             note: "These programs can record the screen, type and read the clipboard.",
             words: "record screen type clipboard permission", plugin: Plugin::Never, opens: true,
         },
+        /// Those of the allowed programs that are given pictures of the lock too, so that somebody at another machine can
+        /// unlock this one. Without it nobody is given any while the session is locked.
+        pub allowed_at_lock: Vec<PathBuf> = Vec::new() => Privacy / Shown: "Allowed at the Lock Screen" {
+            note: "These of the allowed programs can also show the lock screen, to unlock from elsewhere.",
+            words: "record screen remote desktop unlock permission", plugin: Plugin::Never, opens: true,
+        },
         /// Whether the login screen shows the user's wallpaper, and their picture from the home folder, to whoever stands in
         /// front of it. Without it that is so unless the home folder is encrypted by itself: nothing may leave it then.
         pub show_at_login: Option<bool> = None => Privacy / Shown: "Wallpaper on the Login Screen" {

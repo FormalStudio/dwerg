@@ -421,7 +421,7 @@ impl State {
             }
         };
         let seen_at = presented.at;
-        let captured = self.capture(output, &frame);
+        let captured = self.capture(output, &frame, locked.is_some());
         let scanout = self.scanout(output, shown, way);
         *self.frames.scanouts.entry((output, scanout)).or_default() += u64::from(changed);
         if let Some(progress) = self.frames.outputs.get_mut(&output) {
@@ -739,7 +739,7 @@ impl State {
         self.lay_committed();
         if let Some(mut frame) = self.scene.sample(output, self.now()) {
             frame.cursor = self.cursor_node(output);
-            self.capture(output, &frame);
+            self.capture(output, &frame, false);
         }
     }
 

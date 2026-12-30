@@ -5,6 +5,7 @@ mod greeter;
 mod passage;
 mod process;
 mod screen;
+mod seen;
 mod sleep;
 mod typing;
 

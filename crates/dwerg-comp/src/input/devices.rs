@@ -20,7 +20,7 @@ use ::input::{
     },
 };
 use dwerg_anim::Time;
-use dwerg_layout::{OutputId, Point};
+use dwerg_layout::{OutputId, Point, Rect};
 use dwerg_settings::{
     Settings,
     keys::{Acceleration, Button, Enabled, ScrollMethod, SecondaryClick},
@@ -565,10 +565,7 @@ impl State {
 
     /// A place on the desktop by its share of all of that.
     fn across_desktop(&self, (x, y): (f64, f64)) -> Point {
-        let rects = self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id));
-        let end = rects.map(|rect| (rect.x + rect.width, rect.y + rect.height));
-        let (right, bottom) = end.fold((0., 0.), |(x, y): (f64, f64), end| (x.max(end.0), y.max(end.1)));
-        Point::new(x * right, y * bottom)
+        across(self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id)), (x, y))
     }
 
     /// The output that udev names for a device.
@@ -586,6 +583,15 @@ impl State {
         let (x, y) = self.outputs.info(output)?.on_turned(at(1, 1));
         Some(Point::new(rect.x + x * rect.width, rect.y + y * rect.height))
     }
+}
+
+/// A place by its share of all these together. A display can be left of the first one or above it.
+fn across(rects: impl Iterator<Item = Rect>, (x, y): (f64, f64)) -> Point {
+    let all = rects.map(|rect| [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height]);
+    let all =
+        all.reduce(|[a, b, c, d], [left, top, right, bottom]| [a.min(left), b.min(top), c.max(right), d.max(bottom)]);
+    let [left, top, right, bottom] = all.unwrap_or_default();
+    Point::new(left + x * (right - left), top + y * (bottom - top))
 }
 
 /// Which tool it is, and what is new about how it is held.
@@ -610,6 +616,14 @@ const SLOWEST: f64 = 0.005;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_share_of_the_desktop_reaches_a_display_that_is_above_the_first_one() {
+        let rects = [Rect::new(0., 0., 2560., 1440.), Rect::new(2560., -432., 2048., 1152.)];
+        let at = |x, y| across(rects.into_iter(), (x, y));
+        assert_eq!([at(0., 0.), at(1., 1.)], [Point::new(0., -432.), Point::new(4608., 1440.)]);
+        assert_eq!(across([].into_iter(), (0.5, 0.5)), Point::new(0., 0.));
+    }
 
     #[test]
     fn devices_that_do_not_come_back_are_tried_five_times_in_ten_seconds() {

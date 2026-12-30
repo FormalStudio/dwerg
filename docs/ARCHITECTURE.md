@@ -174,6 +174,19 @@ list, borrow keys and type. So:
   A file is looked at only when its path is an allowed one, since a program can run from a file system that it answers for itself, and keep whoever asks waiting.
   It protects from a copy under the same name, a link, a program that is handed a connection of another one, one whose process ended before it was looked
   at, and one in a mount or user namespace of its own (`tests/desk/access.rs`).
+  A path in the settings may be a link, which is followed anew at each check, so a program keeps its rights when an update puts another file behind it.
+  Only one that root alone can change is followed: the link, what it leads to and every folder on the way. The file at the end is what is compared.
+* **While the session is locked nobody is given a picture of it.** Who asks waits for the unlock. The one exception is for a desktop that is used from
+  another machine, which could not be unlocked from there: a program that is allowed and is also in `privacy.allowed-at-lock` is given what a display
+  shows of the lock. That list is empty by default, and `allowed-programs` alone never gives it.
+  * It gets whole displays only, through `ext-image-copy-capture-v1`, and only once every display shows the lock. A frame in which the desktop still
+    leaves, the gap after a crash of the lock, a window, the pointer's picture, a display that is off and what the portal shares are not given, to it
+    or to anybody.
+  * The lock shows the sign of a shared screen for as long as such a program follows a display.
+  * Off the list, its pictures end at once, locked or not.
+  * What was copied stays in the session. Whoever follows the clipboard reads nothing of it until the unlock, on this list or not.
+  * It is no way to type. A virtual keyboard and an input method are dropped at the lock as before, so such a program needs a device of the kernel's
+    (`/dev/uinput`), which the system gives or not. What that types reaches the lock alone, like any keyboard.
 * **A program in the home folder can be allowed too,** by its full path in the settings. What that costs, and what the settings say beside it:
   any program of the user can replace that file and so gets the same access.
 * **A sandboxed app** is marked by `security-context-v1`, with an app id that its sandbox vouches for. It gets none of the five and goes through the

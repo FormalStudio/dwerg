@@ -292,7 +292,7 @@ different:
 * A token lasts while the app runs, and nobody is asked about that. When the app wants one that outlasts it, the dialog has a switch for it, which is
   off, and only `remember` before the answer gives it one. A share that is restored without a question makes no token last longer than it did.
 * An app that got no yes ten times in ten minutes is refused without a question. The user begins a share in the app, so that is more than for the others.
-* A question waits until the session is unlocked. Nothing of the session is in a picture while it is locked, and a cast goes on after that.
+* A question waits until the session is unlocked. Nothing of the session is in a picture while it is locked, and a cast goes on after that. The [one exception](ARCHITECTURE.md#who-may-use-it) is no share, and shows the lock alone.
 * `share` and `share_gone` say what is shared as a cast, for the sign in the bar. A new shell hears it after its first `done`.
 * `end_share` is done by the compositor: it stops the pictures and then tells the portal, so one that hangs shows nothing more. The same happens when a
   window closes and nothing else is shared with it. A display that goes has ten seconds to come back.

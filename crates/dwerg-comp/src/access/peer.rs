@@ -2,14 +2,15 @@
 //! that it still runs, so it cannot be read of another process that got its number.
 
 use std::{
-    ffi::OsStr,
+    collections::VecDeque,
+    ffi::{OsStr, OsString},
     fs,
     io::Read,
     os::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
         unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream},
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -18,6 +19,9 @@ use super::Program;
 
 /// How much of a file in `/proc` is read, whose length the process decides.
 const MOST: u64 = 1 << 20;
+
+/// How many links there can be on the way to a file, which is what the kernel follows.
+const MOST_LINKS: usize = 40;
 
 /// The programs that Wine and Proton run Windows ones in.
 const WINES: [&str; 4] = ["wine", "wine64", "wine-preloader", "wine64-preloader"];
@@ -116,11 +120,49 @@ fn read(path: &Path) -> Option<Vec<u8>> {
 /// Whether nobody but root can write to a file or to a folder above it. A list of further users who may is counted as the
 /// group, since that is where the mode shows it.
 fn only_roots(path: &Path) -> bool {
-    let guarded = |path: &Path| {
-        fs::symlink_metadata(path)
-            .is_ok_and(|about| about.uid() == 0 && about.mode() & 0o022 == 0 && !about.is_symlink())
-    };
+    let guarded = |path: &Path| fs::symlink_metadata(path).is_ok_and(|about| is_roots(&about) && !about.is_symlink());
     path.is_absolute() && path.ancestors().all(guarded)
+}
+
+/// Whether nobody but root can change this. A link has a mode that says nothing.
+fn is_roots(about: &fs::Metadata) -> bool {
+    about.uid() == 0 && (about.is_symlink() || about.mode() & 0o022 == 0)
+}
+
+/// The file that a path of the settings leads to now. A link counts only while nobody but root can change it, a folder on the
+/// way or the file behind it. Of any other path it is that path itself, and `/proc` names no program by a link. Nothing below
+/// the first folder that is somebody else's is looked at: a file system of theirs could keep whoever asks waiting.
+pub(super) fn follow(path: &Path) -> PathBuf {
+    followed(path).unwrap_or_else(|| path.to_owned())
+}
+
+fn followed(path: &Path) -> Option<PathBuf> {
+    let parts = |path: &Path| path.components().map(|part| part.as_os_str().to_owned()).collect::<VecDeque<OsString>>();
+    let (mut file, mut rest, mut links) = (PathBuf::new(), parts(path), 0);
+    if !path.is_absolute() {
+        return None;
+    }
+    while let Some(part) = rest.pop_front() {
+        if Path::new(&part).components().next() == Some(Component::ParentDir) {
+            file.pop();
+            continue;
+        }
+        // The first part is the root, which takes the place of all before it.
+        let next = file.join(&part);
+        let about = fs::symlink_metadata(&next).ok().filter(is_roots)?;
+        if about.is_symlink() {
+            links += 1;
+            if links > MOST_LINKS {
+                return None;
+            }
+            let mut to = parts(&fs::read_link(&next).ok()?);
+            to.append(&mut rest);
+            rest = to;
+        } else {
+            file = next;
+        }
+    }
+    Some(file)
 }
 
 pub(super) fn pidfd(stream: &UnixStream) -> Option<OwnedFd> {

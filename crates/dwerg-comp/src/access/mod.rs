@@ -73,6 +73,8 @@ pub enum Restricted {
     ScreenCapture,
     /// `ext-image-copy-capture-v1` itself, which shows nothing without a source.
     Copies,
+    /// No global: pictures of the lock, for who sees those of the screen already.
+    LockCapture,
     /// `dwerg_share_v1`, which gives the portal the sources that the user has chosen.
     Share,
     /// `input-method-v2`.
@@ -98,6 +100,8 @@ pub enum Restricted {
 pub struct Grants {
     /// Programs that see the five privileged globals, by the full path of their file.
     pub programs: Vec<PathBuf>,
+    /// Those of them that are given pictures of the lock as well.
+    pub at_lock: Vec<PathBuf>,
     /// Sandboxed apps that see layer-shell, by app id.
     pub overlays: Vec<String>,
 }
@@ -116,6 +120,18 @@ impl Kind {
             Self::App(program) | Self::Sandboxed { maker: program, .. } => Some(program),
             Self::Shell | Self::Lock => None,
         }
+    }
+}
+
+impl Grants {
+    /// With the files that the paths lead to now: `/proc` names the file itself, and the settings may name a link of root's.
+    fn followed(&self) -> Self {
+        let files = |programs: &[PathBuf]| programs.iter().map(|program| peer::follow(program)).collect();
+        Self { programs: files(&self.programs), at_lock: files(&self.at_lock), overlays: self.overlays.clone() }
+    }
+
+    fn has(programs: &[PathBuf], program: &Program) -> bool {
+        program.executable.as_ref().is_some_and(|path| programs.contains(path))
     }
 }
 
@@ -149,6 +165,10 @@ pub fn allows(kind: &Kind, global: Restricted, grants: &Grants) -> bool {
         (Kind::Shell | Kind::Lock, Restricted::Role) => true,
         (_, Restricted::Role) => false,
         (kind, Restricted::Share) => kind.is_portal(),
+        (Kind::App(program), Restricted::LockCapture) => {
+            Grants::has(&grants.programs, program) && Grants::has(&grants.at_lock, program)
+        }
+        (_, Restricted::LockCapture) => false,
         (Kind::Shell, _) => true,
         (Kind::Lock, _) => false,
         (
@@ -156,8 +176,7 @@ pub fn allows(kind: &Kind, global: Restricted, grants: &Grants) -> bool {
             Restricted::LayerShell | Restricted::SecurityContext | Restricted::Hotkeys | Restricted::Displays,
         ) => true,
         (Kind::App(program), _) => {
-            (program.is_portal() && global != Restricted::ScreenCapture)
-                || program.executable.as_ref().is_some_and(|path| grants.programs.contains(path))
+            (program.is_portal() && global != Restricted::ScreenCapture) || Grants::has(&grants.programs, program)
         }
         (Kind::Sandboxed { app_id, .. }, Restricted::LayerShell) => {
             app_id.as_ref().is_some_and(|id| grants.overlays.contains(id))
@@ -179,6 +198,8 @@ pub(crate) fn is_own(process: &OwnedFd) -> bool {
 /// What the filters of all globals ask.
 pub struct Access {
     grants: Arc<RwLock<Grants>>,
+    /// The same as the settings have it, with programs that are named by a link.
+    named: Grants,
     /// The sandboxed apps that have globals of their own for overlays.
     offered: BTreeSet<String>,
     /// The user's folder, where programs are allowed that others than root can write to.
@@ -201,6 +222,7 @@ impl Access {
             questions: question::Questions::default(),
             offered: BTreeSet::new(),
             grants,
+            named: Grants::default(),
         };
         windows::offer(display, access.filter_unsandboxed());
         #[cfg(feature = "test-control")]
@@ -216,8 +238,15 @@ impl Access {
         filter(&self.grants, global)
     }
 
+    /// Whether a client of this kind is given pictures of the lock.
+    pub(crate) fn sees_lock(&self, kind: &Kind) -> bool {
+        allows(kind, Restricted::LockCapture, &self.grants.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Who is at the other end of a connection to the public socket.
     pub(crate) fn recognise(&self, stream: &UnixStream) -> Program {
+        // An update puts another file behind a link, and the settings do not change with it.
+        *self.grants.write().unwrap_or_else(PoisonError::into_inner) = self.named.followed();
         let grants = self.grants.read().unwrap_or_else(PoisonError::into_inner);
         let own = [PORTAL.0, SETTINGS].map(Path::new);
         let known = |path: &Path| own.contains(&path) || grants.programs.iter().any(|program| program == path);
@@ -232,15 +261,10 @@ impl Access {
     }
 
     /// Takes what the user allows. For globals a client has seen already it changes nothing.
-    pub fn set_grants(&mut self, display: &DisplayHandle, mut grants: Grants) {
-        // `/proc` names the file itself, and the settings may name a link to it.
-        for program in &mut grants.programs {
-            if let Ok(file) = program.canonicalize() {
-                *program = file;
-            }
-        }
+    pub fn set_grants(&mut self, display: &DisplayHandle, grants: Grants) {
         let new: Vec<_> = grants.overlays.iter().filter(|app| self.offered.insert((*app).clone())).cloned().collect();
-        *self.grants.write().unwrap_or_else(PoisonError::into_inner) = grants;
+        *self.grants.write().unwrap_or_else(PoisonError::into_inner) = grants.followed();
+        self.named = grants;
         for app in new {
             let filter = || {
                 let (allowed, app) = (self.filter(Restricted::LayerShell), app.clone());
@@ -347,7 +371,7 @@ mod tests {
 
     #[test]
     fn a_program_sees_the_five_only_when_its_file_is_allowed() {
-        let grants = Grants { programs: vec!["/usr/bin/obs".into()], overlays: vec![] };
+        let grants = Grants { programs: vec!["/usr/bin/obs".into()], ..Grants::default() };
         let app = |path: Option<&str>| Kind::App(Program { executable: path.map(Into::into), ..Program::default() });
         for global in PRIVILEGED {
             assert!(allows(&Kind::Shell, global, &grants));
@@ -356,6 +380,21 @@ mod tests {
             assert!(!allows(&app(None), global, &grants));
             assert!(!allows(&Kind::Lock, global, &grants));
         }
+    }
+
+    #[test]
+    fn the_lock_is_given_only_to_a_program_that_is_named_for_it_and_allowed() {
+        let sees = |programs: &[&str], at_lock: &[&str]| {
+            let paths = |of: &[&str]| of.iter().map(Into::into).collect();
+            let grants = Grants { programs: paths(programs), at_lock: paths(at_lock), overlays: vec![] };
+            let app = |path: &str| Kind::App(Program { executable: Some(path.into()), ..Program::default() });
+            let kinds =
+                [app("/usr/bin/obs"), app("/usr/bin/other"), app(PORTAL.0), Kind::portal(), Kind::Shell, Kind::Lock];
+            kinds.map(|kind| allows(&kind, Restricted::LockCapture, &grants))
+        };
+        assert_eq!(sees(&["/usr/bin/obs"], &["/usr/bin/obs"]), [true, false, false, false, false, false]);
+        assert_eq!(sees(&["/usr/bin/obs"], &[]), [false; 6], "the other list is not enough");
+        assert_eq!(sees(&["/usr/bin/other"], &["/usr/bin/obs"]), [false; 6], "nor is this one");
     }
 
     #[test]
@@ -384,7 +423,7 @@ mod tests {
 
     #[test]
     fn a_sandboxed_app_gets_layer_shell_after_the_user_allowed_it_and_nothing_else() {
-        let grants = Grants { programs: vec![], overlays: vec!["com.discordapp.Discord".into()] };
+        let grants = Grants { overlays: vec!["com.discordapp.Discord".into()], ..Grants::default() };
         let app = |id: &str| Kind::Sandboxed {
             engine: Some("org.flatpak".into()),
             app_id: Some(id.into()),

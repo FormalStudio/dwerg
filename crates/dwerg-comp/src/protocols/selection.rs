@@ -4,7 +4,8 @@
 //! writes without an end, or never, costs the one that reads. Only the names of the types are kept, for as long as their
 //! source is the selection.
 //!
-//! The lock has no part in it: a clipboard pasted into the field of a locked screen could be read there, by anybody.
+//! The lock has no part in it: a clipboard pasted into the field of a locked screen could be read there, by anybody. Programs
+//! that see all of it read nothing until the session is unlocked.
 
 use std::{os::fd::OwnedFd, sync::Arc, time::Duration};
 
@@ -161,6 +162,12 @@ impl SelectionHandler for State {
                 self.handle.insert_idle(move |state| state.read_from_x11(of, copy, name, to));
             }
         }
+    }
+
+    /// What was copied is of the session, and nothing of that is given to anybody while it is locked. The shell keeps it for
+    /// after that.
+    fn may_follow(&mut self, client: &ClientId) -> bool {
+        !self.is_locked() || self.is_shell(client)
     }
 
     fn new_selection(&mut self, of: SelectionTarget, source: Option<SelectionSource>, _: Seat<Self>) {

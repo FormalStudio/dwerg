@@ -24,8 +24,15 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
-use super::{BLACK, ENTER, ESCAPE, RED, button, key, point, tap};
+use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::Options;
+
+use super::{
+    BLACK, ENTER, ESCAPE, RED, button, key, point,
+    seen::{allow, program as program_of},
+    tap,
+};
 use crate::{
+    protocols::capture::Stream,
     stage::around,
     windows::{app, client::App, window_at},
 };
@@ -497,6 +504,34 @@ fn a_click_on_any_display_brings_the_prompt() {
     lock.write("right");
     tap(&lock.desk, ENTER);
     lock.opens();
+}
+
+/// Who is in front of it sees that somebody else can as well.
+#[test]
+fn it_has_the_sign_of_a_shared_screen_while_a_program_sees_it() {
+    let lock = Lock::start();
+    let corner = |picture: &Image| picture.part((1660, 0, 260, 40));
+    let without = corner(&lock.rest());
+    allow(&lock.desk, true, true);
+    let mut stream = Stream::of_output(program_of(&lock.desk), Options::empty());
+    stream.ask(None);
+    let is_orange = |picture: &Image| {
+        let mut pixels = picture.pixels.as_chunks::<4>().0.iter();
+        pixels.any(|pixel| matches!(pixel, [230..=255, 100..=150, 0..=60, _]))
+    };
+    assert!(!is_orange(&without));
+    lock.desk.until("the sign is there", |_| is_orange(&corner(&lock.desk.capture(1))));
+    golden!("lock", "seen", corner(&lock.rest()));
+    lock.desk.until("the program sees it too", |_| {
+        if stream.is_answered() {
+            let shown = is_orange(&corner(&stream.image()));
+            stream.ask(None);
+            return shown;
+        }
+        false
+    });
+    allow(&lock.desk, true, false);
+    lock.desk.until("the sign has gone", |_| corner(&lock.desk.capture(1)) == without);
 }
 
 /// It may have lost its power, and its process would wait for it for ever.

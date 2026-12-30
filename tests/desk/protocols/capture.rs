@@ -59,14 +59,14 @@ const GLOBALS: [&str; 4] = [
 ];
 
 /// A buffer of a program, which it can read.
-struct Buffer {
+pub(crate) struct Buffer {
     file: File,
-    buffer: WlBuffer,
+    pub(crate) buffer: WlBuffer,
     size: (u32, u32),
 }
 
 impl Buffer {
-    fn new(app: &App, size: (u32, u32), format: Format) -> Self {
+    pub(crate) fn new(app: &App, size: (u32, u32), format: Format) -> Self {
         let file = File::from(rustix::fs::memfd_create("dwerg-test", MemfdFlags::CLOEXEC).unwrap());
         let (width, height) = (size.0 as i32, size.1 as i32);
         file.set_len(u64::from(size.0 * size.1 * 4)).unwrap();
@@ -91,16 +91,29 @@ fn numbers(event: &str) -> Vec<i32> {
 
 /// A program that follows something.
 pub(crate) struct Stream {
-    app: App,
-    session: ExtImageCopyCaptureSessionV1,
-    frame: Option<ExtImageCopyCaptureFrameV1>,
+    pub(crate) app: App,
+    pub(crate) session: ExtImageCopyCaptureSessionV1,
+    pub(crate) frame: Option<ExtImageCopyCaptureFrameV1>,
     buffer: Buffer,
 }
 
 impl Stream {
-    fn new(mut app: App, source: &ExtImageCaptureSourceV1, options: Options) -> Self {
+    pub(crate) fn new(app: App, source: &ExtImageCaptureSourceV1, options: Options) -> Self {
         let copies: ExtImageCopyCaptureManagerV1 = app.bind();
         let session = copies.create_session(source, options, &app.handle, ());
+        Self::of_session(app, session)
+    }
+
+    /// Of the pointer by itself, on the first display.
+    pub(crate) fn of_pointer(app: App) -> Self {
+        let source = app.bind::<ExtOutputImageCaptureSourceManagerV1>().create_source(&app.output(0), &app.handle, ());
+        let copies: ExtImageCopyCaptureManagerV1 = app.bind();
+        let pointer = copies.create_pointer_cursor_session(&source, &app.pointer, &app.handle, ());
+        let session = pointer.get_capture_session(&app.handle, ());
+        Self::of_session(app, session)
+    }
+
+    fn of_session(mut app: App, session: ExtImageCopyCaptureSessionV1) -> Self {
         app.sync();
         let size = Self::size(&app, &session);
         let buffer = Buffer::new(&app, size, Format::Xrgb8888);
@@ -108,7 +121,10 @@ impl Stream {
     }
 
     pub(crate) fn output(desk: &Desk, options: Options) -> Self {
-        let app = shell(desk);
+        Self::of_output(shell(desk), options)
+    }
+
+    pub(crate) fn of_output(app: App, options: Options) -> Self {
         let source = app.bind::<ExtOutputImageCaptureSourceManagerV1>().create_source(&app.output(0), &app.handle, ());
         Self::new(app, &source, options)
     }
@@ -152,6 +168,12 @@ impl Stream {
         self.frame = Some(frame);
     }
 
+    /// The answer to what was asked for, if there is one by now.
+    pub(crate) fn is_answered(&mut self) -> bool {
+        self.app.sync();
+        self.frame.as_ref().is_some_and(|frame| is_answered(&self.app, frame))
+    }
+
     /// Whether the picture that was asked for comes within some frames.
     pub(crate) fn comes(&mut self, desk: &Desk) -> bool {
         let frame = self.frame.clone().unwrap();
@@ -178,7 +200,7 @@ impl Stream {
     }
 }
 
-fn window_source(app: &mut App) -> ExtImageCaptureSourceV1 {
+pub(crate) fn window_source(app: &mut App) -> ExtImageCaptureSourceV1 {
     let list: ExtForeignToplevelListV1 = app.bind();
     app.sync();
     let Some(Made::Window(window)) = app.made(&list).into_iter().next() else { panic!("no window") };
@@ -186,7 +208,7 @@ fn window_source(app: &mut App) -> ExtImageCaptureSourceV1 {
 }
 
 /// Without alpha, which a buffer of the format of a display does not have.
-fn opaque(mut image: Image) -> Image {
+pub(crate) fn opaque(mut image: Image) -> Image {
     image.pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel[3] = 255);
     image
 }
@@ -423,7 +445,7 @@ fn a_window_of_another_size_is_asked_for_with_another_buffer() {
     assert_eq!(stream.next(&desk).bounds(rgba(BLUE)), Some([0., 0., 120., 60.]));
 }
 
-fn is_answered(app: &App, frame: &impl Proxy) -> bool {
+pub(crate) fn is_answered(app: &App, frame: &impl Proxy) -> bool {
     app.last(frame, "Failed").or(app.last(frame, "Ready")).is_some()
 }
 
@@ -501,7 +523,7 @@ fn nobody_else_is_told_that_the_screen_can_be_seen() {
 }
 
 /// Of the protocol that came before.
-fn old_frame(app: &App, overlay: i32) -> ZwlrScreencopyFrameV1 {
+pub(crate) fn old_frame(app: &App, overlay: i32) -> ZwlrScreencopyFrameV1 {
     app.bind::<ZwlrScreencopyManagerV1>().capture_output(overlay, &app.output(0), &app.handle, ())
 }
 

@@ -38,7 +38,7 @@ use smithay::{
 };
 
 use super::share::From;
-use crate::{State, access::Access, backend::Gpu, seat::Below, surface::mapped::can_reach};
+use crate::{State, access::Access, backend::Gpu, seat::Below, state::ClientState, surface::mapped::can_reach};
 
 /// How many streams there can be. Each has a picture of its own.
 const MOST: usize = 64;
@@ -106,6 +106,8 @@ struct Stream {
     share: Option<From>,
     shows: Shows,
     owner: Owner,
+    /// Who asked for its last picture.
+    client: Option<ClientId>,
     /// How its picture is turned, and the size of that.
     transform: Transform,
     size: Size<i32, Pixels>,
@@ -266,9 +268,9 @@ fn pixels(size: f64) -> i32 {
 }
 
 impl State {
-    /// Nothing of the screen or a window is given to anybody while it is locked. Copies that are under way fail. Who asks
-    /// waits for the end of the lock: a recorder that is refused asks again at once, or ends. For the lock, when it begins
-    /// and when it ends.
+    /// Nothing of the session is given to anybody while it is locked. Copies that are under way fail. Who asks waits for the
+    /// end of the lock: a recorder that is refused asks again at once, or ends. A program that the user has named for it is
+    /// given what a display shows of the lock. For the lock, when it begins and when it ends.
     pub(crate) fn lock_captures(&mut self) {
         if self.is_locked() {
             self.protocols.captures.frozen = None;
@@ -277,7 +279,46 @@ impl State {
                 stream.fail_copies();
             }
         }
+        self.lock_sight_changed();
         self.redraw_all();
+    }
+
+    /// Whether who follows this may have a picture of it now. Of a locked session there is none before every display shows
+    /// the lock.
+    fn is_given(&self, stream: &Stream) -> bool {
+        let is_lit = || matches!(stream.of, Of::Output(output) if !self.is_off(output));
+        !self.is_locked() || self.shows_lock() && is_lit() && self.is_of_lock(stream)
+    }
+
+    /// Whether this goes on while the session is locked. That is a whole display alone, and never a share: those are for other
+    /// apps.
+    fn is_of_lock(&self, stream: &Stream) -> bool {
+        let is_whole = matches!((&stream.owner, stream.of), (Owner::Session(_), Of::Output(_)));
+        is_whole && stream.share.is_none() && stream.client.as_ref().is_some_and(|client| self.sees_lock(client))
+    }
+
+    fn sees_lock(&self, client: &ClientId) -> bool {
+        let data = self.display.backend_handle().get_client_data(client.clone()).ok();
+        let kind = data.as_ref().and_then(|data| data.downcast_ref::<ClientState>()).map(|data| &data.kind);
+        kind.is_some_and(|kind| self.access.sees_lock(kind))
+    }
+
+    /// Whether somebody follows the lock, which it says then.
+    pub(crate) fn is_lock_seen(&self) -> bool {
+        self.is_locked() && self.protocols.captures.streams.iter().any(|stream| self.is_of_lock(stream))
+    }
+
+    /// Those with a stream who may see the lock.
+    pub(crate) fn captures_of_lock(&self) -> Vec<ClientId> {
+        let clients = self.protocols.captures.streams.iter().filter_map(|stream| stream.client.clone());
+        clients.filter(|client| self.sees_lock(client)).collect()
+    }
+
+    /// Ends all streams of those who may not any more, whether the session is locked or not.
+    pub(crate) fn end_captures_of_lock(&mut self, mut saw: Vec<ClientId>) {
+        saw.retain(|client| !self.sees_lock(client));
+        self.end_streams(|stream| stream.client.as_ref().is_some_and(|client| saw.contains(client)));
+        self.lock_sight_changed();
     }
 
     /// Has no copy be done from now on, or lets them.
@@ -361,6 +402,7 @@ impl State {
             share,
             shows,
             owner,
+            client: None,
             transform,
             size,
             picture,
@@ -376,16 +418,18 @@ impl State {
 
     /// Notes that a client wants a picture. Its display is drawn again: something may have changed since the last one.
     fn want(&mut self, is: impl Fn(&Stream) -> bool, wanted: Wanted) {
-        let locked = self.is_locked();
         let captures = &mut self.protocols.captures;
         let waits = captures.streams.iter().map(|stream| stream.waits(&wanted.client)).sum::<usize>();
         let has_room = waits < MOST_WANTED;
         let Some(stream) = captures.streams.iter_mut().find(|stream| has_room && is(stream)) else {
             return wanted.answer.fail();
         };
+        stream.client = Some(wanted.client.clone());
         stream.wanted.push(wanted);
-        let of = stream.of;
-        if !locked && let Some(output) = self.captured_with(of) {
+        let (of, number) = (stream.of, stream.number);
+        self.lock_sight_changed();
+        let is_given = self.protocols.captures.streams.iter().any(|own| own.number == number && self.is_given(own));
+        if is_given && let Some(output) = self.captured_with(of) {
             self.redraw(output);
         }
     }
@@ -414,6 +458,9 @@ impl State {
 
     fn end_streams(&mut self, ends: impl Fn(&Stream) -> bool) {
         let ended: Vec<_> = self.protocols.captures.streams.extract_if(.., |stream| ends(stream)).collect();
+        if !ended.is_empty() {
+            self.lock_sight_changed();
+        }
         for mut stream in ended {
             stream.fail_all();
             for device in self.backend.devices() {
@@ -435,7 +482,7 @@ impl State {
     pub(crate) fn wants_capture(&self, output: OutputId) -> bool {
         let captures = &self.protocols.captures;
         let waits = |stream: &Stream| !stream.wanted.is_empty() && self.captured_with(stream.of) == Some(output);
-        !self.is_locked() && captures.streams.iter().any(waits)
+        captures.streams.iter().any(|stream| waits(stream) && self.is_given(stream))
     }
 
     /// There is no picture of an output that is off.
@@ -447,9 +494,10 @@ impl State {
     }
 
     /// Draws what is asked for of an output and of the windows on it, after a frame of that output, and says what that
-    /// cost.
-    pub(crate) fn capture(&mut self, output: OutputId, frame: &Frame) -> Counters {
-        if self.is_locked() || self.protocols.captures.streams.is_empty() {
+    /// cost. `of_lock` is whether the frame has nothing in it but the lock.
+    pub(crate) fn capture(&mut self, output: OutputId, frame: &Frame, of_lock: bool) -> Counters {
+        let locked = self.is_locked();
+        if locked && !of_lock || self.protocols.captures.streams.is_empty() {
             return Counters::default();
         }
         let before = self.drawn_for(output);
@@ -457,7 +505,7 @@ impl State {
         let mut streams = std::mem::take(&mut self.protocols.captures.streams);
         let mut shared = None;
         for stream in &mut streams {
-            if self.captured_with(stream.of) != Some(output) {
+            if self.captured_with(stream.of) != Some(output) || locked && !self.is_given(stream) {
                 continue;
             }
             // Print uses the shell's own ext session. A portal source is always for others.
@@ -468,7 +516,9 @@ impl State {
             if self.copy_snapshot(stream, local, &mut begun) {
                 continue;
             }
-            let picture = if !local
+            // What others see is sampled from the whole scene, which still has the windows under the lock.
+            let picture = if !locked
+                && !local
                 && stream.of == Of::Output(output)
                 && stream.shows != Shows::PointerOnly
                 && !stream.wanted.is_empty()

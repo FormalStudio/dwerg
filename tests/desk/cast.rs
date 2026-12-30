@@ -509,6 +509,10 @@ fn a_pointer_that_is_told_is_beside_the_picture() {
 #[test]
 fn nothing_goes_out_under_the_lock_and_it_goes_on_after_that() {
     let desk = Desk::start(&["320x240@60"]);
+    // What the portal gets is for other apps, also when somebody names it for the lock.
+    let portal = "/usr/lib/xdg-desktop-portal-dwerg";
+    let toml = format!("[privacy]\nallowed-programs = [{portal:?}]\nallowed-at-lock = [{portal:?}]");
+    desk.control(&Command::Settings { toml });
     let _pipewire = PipeWire::start(desk.dir());
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (60., 50.), (120, 80), RED);

@@ -470,10 +470,15 @@ pub enum Client {
     Portal,
     /// An app in the unit [`APP_UNIT`].
     App,
+    /// The program at [`PROGRAM`], which is allowed what the settings say.
+    Program,
 }
 
 /// The unit of a [`Client::App`].
 pub const APP_UNIT: &str = "app-dwerg-org.example.Notes@1.service";
+
+/// Where a test's program is said to be.
+pub const PROGRAM: &str = "/usr/bin/dwerg-test-program";
 
 /// The answer to a command.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -771,6 +776,7 @@ impl State {
                     Client::Portal => Kind::portal(),
                     Client::App => Kind::App(Program { unit: Some(APP_UNIT.into()), ..Program::default() }),
                     Client::Lock => Kind::Lock,
+                    Client::Program => Kind::App(Program { executable: Some(PROGRAM.into()), ..Program::default() }),
                     Client::Sandboxed => Kind::Sandboxed {
                         engine: None,
                         app_id: Some("org.example.Sandboxed".into()),

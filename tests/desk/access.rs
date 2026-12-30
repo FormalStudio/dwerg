@@ -130,10 +130,75 @@ fn a_program_is_allowed_by_the_path_of_its_file_and_by_nothing_else() {
     std::os::unix::fs::symlink(&allowed, &link).unwrap();
     allow(&desk, &[&link]);
     assert_eq!([&allowed, &link, &copy].map(|path| sees(&desk, path)), [true, true, false]);
+    // An update puts another file behind it.
+    let (_d, updated) = copy_in(Path::new(ROOTS));
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&updated, &link).unwrap();
+    assert_eq!([&updated, &link, &allowed].map(|path| sees(&desk, path)), [true, true, false]);
+    allow(&desk, &[&allowed]);
 
     // Others may write to it now.
     std::fs::set_permissions(&allowed, PermissionsExt::from_mode(0o775)).unwrap();
     assert!(!sees(&desk, &allowed));
+}
+
+/// A link lends its right to whatever it leads to, so nobody but root may be able to change it or a folder on its way.
+#[test]
+fn a_program_is_allowed_by_a_link_only_when_that_is_roots_all_the_way() {
+    use std::os::unix::fs::{lchown, symlink};
+    let desk = Desk::start(&["640x480"]);
+    let (dir, program) = copy_in(Path::new(ROOTS));
+    let (_other, another) = copy_in(Path::new(ROOTS));
+    let (own, owned) = copy_in(&home());
+    // Whoever runs this is root, and so is what they make.
+    lchown(own.path(), Some(1000), None).unwrap();
+    let shared = tempfile::tempdir_in("/tmp").unwrap();
+    let is_lent = |link: &Path, to: &Path| {
+        allow(&desk, &[link]);
+        sees(&desk, to)
+    };
+    let link = |from: &Path, to: &Path| {
+        _ = std::fs::remove_file(from);
+        symlink(to, from).unwrap();
+    };
+    let roots = dir.path().join("link");
+    link(&roots, &program);
+    assert!(is_lent(&roots, &program));
+
+    // By a folder that is a link, one after another and from where the link is.
+    let folder = dir.path().join("current");
+    link(&folder, Path::new("../current-2"));
+    let second = dir.path().with_file_name("current-2");
+    link(&second, dir.path());
+    let through = is_lent(&folder.join("link"), &program);
+    std::fs::remove_file(&second).unwrap();
+    assert!(through);
+    assert!(!is_lent(&folder.join("link"), &program), "it leads nowhere now");
+
+    // The user can have it lead to any program, and so can any program of the user's.
+    for place in [own.path(), shared.path()] {
+        let theirs = place.join("theirs");
+        for to in [&program, &another] {
+            link(&theirs, to);
+            assert!(!is_lent(&theirs, to), "{theirs:?}");
+        }
+        link(&roots, &theirs);
+        assert!(!is_lent(&roots, &another), "root's own link leads through it");
+    }
+    link(&roots, &owned);
+    assert!(!is_lent(&roots, &owned), "the user can write to that file");
+    assert!(is_lent(&owned, &owned), "which is allowed by its own name alone");
+
+    link(&roots, &program);
+    lchown(&roots, Some(1000), None).unwrap();
+    assert!(!is_lent(&roots, &program), "it is somebody else's");
+    link(&roots, &program);
+    assert!(is_lent(&roots, &program));
+    std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(0o775)).unwrap();
+    assert!(!sees(&desk, &program), "others can put another link there now");
+    std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(0o755)).unwrap();
+    link(&roots, &roots);
+    assert!(!is_lent(&roots, &program), "round and round");
 }
 
 /// Has a program connect and hand its connection to another one. The compositor looks at it before the first has ended,

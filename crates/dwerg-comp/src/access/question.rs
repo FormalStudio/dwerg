@@ -302,6 +302,9 @@ impl State {
         let mut overlays: Vec<_> = self.settings.apps.keys().chain(asked).cloned().collect();
         overlays.retain(|id| self.said(About::Overlays, &Who::Vouched(id.clone())) == Some(true));
         let programs = self.settings.privacy.allowed_programs.clone();
-        self.access.set_grants(&self.display, Grants { programs, overlays });
+        let at_lock = self.settings.privacy.allowed_at_lock.clone();
+        let saw_lock = self.captures_of_lock();
+        self.access.set_grants(&self.display, Grants { programs, at_lock, overlays });
+        self.end_captures_of_lock(saw_lock);
     }
 }

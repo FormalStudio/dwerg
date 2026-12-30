@@ -52,6 +52,8 @@ pub struct Lock {
     /// The connection that can end the lock: that of the last process there was.
     client: Option<ClientId>,
     objects: Vec<DwergLockV1>,
+    /// They were told last that a program is given pictures of it.
+    seen: bool,
     /// The desktop on its way behind the lock, or back.
     passage: Option<passage::Passage>,
     /// The wallpaper behind the lock's surfaces, on each output.
@@ -365,12 +367,19 @@ impl State {
         // them can show it. The first picture they get back is a new one, and has the lock.
         let is_safe = all || self.backend.is_away();
         let Some(covers) = &mut self.lock.covers else { return };
-        if std::mem::replace(&mut covers.all, all) != all && all {
+        let is_first = std::mem::replace(&mut covers.all, all) != all && all;
+        let tells = is_safe && !std::mem::replace(&mut covers.told, true);
+        if is_first {
             self.lock.objects.iter().for_each(DwergLockV1::covered);
         }
-        if is_safe && !std::mem::replace(&mut covers.told, true) {
+        if tells {
             self.tell_bus(|bus| bus.locked(true));
             self.start_waiting_lock();
+        }
+        if is_first {
+            // Who may see the lock has waited for the last display.
+            let waited: Vec<_> = outputs.into_iter().filter(|output| self.wants_capture(*output)).collect();
+            waited.into_iter().for_each(|output| self.redraw(output));
         }
         self.lets_sleep();
         self.check_last_picture();
@@ -400,7 +409,18 @@ impl State {
             object.covered();
         }
         self.send_layouts_to_lock(&object);
+        if self.lock.seen {
+            tell_seen(&object, true);
+        }
         self.lock.objects.push(object);
+    }
+
+    /// A program began or ended to follow a display, or may see the lock now or not any more.
+    pub(crate) fn lock_sight_changed(&mut self) {
+        let seen = self.is_lock_seen();
+        if std::mem::replace(&mut self.lock.seen, seen) != seen {
+            self.lock.objects.iter().for_each(|object| tell_seen(object, seen));
+        }
     }
 
     /// All of the layouts, or which one is in use.
@@ -412,6 +432,12 @@ impl State {
                 object.active_layout(self.layout_in_use());
             }
         }
+    }
+}
+
+fn tell_seen(object: &DwergLockV1, seen: bool) {
+    if object.version() >= dwerg_lock_v1::EVT_SEEN_SINCE {
+        object.seen(seen.into());
     }
 }
 

@@ -7,7 +7,7 @@ use std::{
     thread,
 };
 
-use dwerg_comp::control::Command;
+use dwerg_comp::control::{Command, PROGRAM};
 use dwerg_test::{Client, Desk};
 use wayland_client::{
     Proxy,
@@ -46,7 +46,7 @@ pub fn source(app: &mut App, manager: &WlDataDeviceManager, types: &[&str], cont
 }
 
 /// What comes out of a pipe that is handed in, with the owner of the content at work.
-pub(super) fn paste(reader: &mut App, owner: &mut App, receive: impl FnOnce(&OwnedFd)) -> Vec<u8> {
+pub fn paste(reader: &mut App, owner: &mut App, receive: impl FnOnce(&OwnedFd)) -> Vec<u8> {
     let (mut out, into) = pipe().unwrap();
     let into = OwnedFd::from(into);
     receive(&into);
@@ -143,6 +143,29 @@ fn the_lock_neither_sees_the_clipboard_nor_changes_it() {
     assert!(!globals.into_iter().any(|global| lock.sees(global)));
     let app = desk.connect();
     assert_eq!(globals.map(|global| app.sees(global)), [true, true, false]);
+}
+
+/// What was copied is of the session too.
+#[test]
+fn nobody_reads_the_clipboard_of_a_locked_session() {
+    let desk = Desk::start(&["640x480"]);
+    let toml = format!("[privacy]\nallowed-programs = [{PROGRAM:?}]\nallowed-at-lock = [{PROGRAM:?}]");
+    desk.control(&Command::Settings { toml });
+    let (mut app, manager, device) = with_clipboard(&desk, "first", 0.);
+    let copied = source(&mut app, &manager, &[TEXT], b"secret");
+    device.set_selection(Some(&copied), 0);
+    app.sync();
+    let mut follower = App::new(desk.connect_as(Client::Program).connection.clone());
+    let control: ExtDataControlManagerV1 = follower.bind();
+    let all = control.get_data_device(&follower.seat, &follower.handle, ());
+    follower.sync();
+    let Some(Made::Control(offer)) = follower.made(&all).pop() else { panic!() };
+    let mut read = || paste(&mut follower, &mut app, |pipe| offer.receive(TEXT.into(), pipe.as_fd()));
+    assert_eq!(read(), b"secret");
+    desk.control(&Command::Lock(true));
+    assert_eq!(read(), b"");
+    desk.control(&Command::Lock(false));
+    assert_eq!(read(), b"secret");
 }
 
 #[test]
