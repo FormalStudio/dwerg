@@ -6,21 +6,21 @@
 //! asked from here and not by the portal itself, which would pass on what both say.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io,
     path::Path,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
 use async_io::Async;
+use dwerg_calls::signals::{Inbox, hear_from};
 use dwerg_settings::{Proxy, ProxyStore, Scheme, Settings, Watch};
 use rustix::{
     fs::inotify::{CreateFlags, WatchFlags, add_watch, init},
     io::Errno,
 };
 use zbus::{
-    Connection, MatchRule, MessageStream, connection,
-    export::ordered_stream::OrderedStreamExt,
+    Connection, MatchRule, Message, MessageStream, connection,
     fdo::{self, RequestNameFlags},
     interface,
     message::{Header, Type},
@@ -284,6 +284,27 @@ async fn tell_qt(bus: &Connection, folder: &Path) -> zbus::Result<()> {
     }
 }
 
+/// How many keys of GTK's wait.
+const MAX_KEYS: usize = 1024;
+
+/// What GTK's backend has said of its keys and no app was told yet: of each the last.
+#[derive(Default)]
+struct Others(VecDeque<(String, String, OwnedValue)>);
+
+impl Inbox for Others {
+    fn put(&mut self, message: &Message) {
+        let body = message.body();
+        let read = body.deserialize::<(String, String, OwnedValue)>();
+        let Some((namespace, key, value)) = read.ok().filter(|(namespace, ..)| namespace != APPEARANCE) else { return };
+        self.0.retain(|(of, name, _)| *of != namespace || *name != key);
+        if self.0.len() == MAX_KEYS {
+            tracing::warn!("GTK changes more settings than can be told of");
+            self.0.pop_front();
+        }
+        self.0.push_back((namespace, key, value));
+    }
+}
+
 /// What keeps to itself.
 async fn serve_others(bus: &Connection) -> zbus::Result<()> {
     let server = bus.object_server();
@@ -303,8 +324,9 @@ async fn serve_others(bus: &Connection) -> zbus::Result<()> {
     bus.executor().spawn(inhibit.clone().follow_frontend(bus.clone()), "the frontend").detach();
     bus.executor().spawn(inhibit.follow_saver(bus.clone()), "the screensaver").detach();
     let notifications = Notification::default();
-    server.at(PATH, notifications.clone()).await?;
-    bus.executor().spawn(notifications.follow(bus.clone()), "notifications").detach();
+    let heard = notifications.listen(bus).await?;
+    server.at(PATH, notifications).await?;
+    bus.executor().spawn(Notification::follow(bus.clone(), heard), "notifications").detach();
     Ok(())
 }
 
@@ -342,7 +364,7 @@ pub async fn serve() -> zbus::Result<()> {
     let bus = connection::Builder::session()?.serve_at(PATH, Screenshot)?.build().await?;
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(GTK)?.path(PATH)?;
     let rule = rule.interface(SETTINGS)?.member("SettingChanged")?.build();
-    let mut others = MessageStream::for_match_rule(rule, &bus, None).await?;
+    let mut others = hear_from(&bus, GTK, [rule], Others::default()).await?;
     let proxy = Told::default();
     bus.object_server().at(PATH, Backend { now, proxy: proxy.clone() }).await?;
     {
@@ -375,20 +397,11 @@ pub async fn serve() -> zbus::Result<()> {
         };
         own.executor().spawn(tells, "Qt's colours").detach();
     }
-    // GTK's changes are taken as they come. They would pile up behind the next answer, and hold it up.
     let own = bus.clone();
     let tells = async move {
         let to = SignalEmitter::new(&own, PATH)?;
-        while let Some(signal) = others.next().await {
-            let signal = signal?;
-            if !dwerg_calls::is_from(&own, &signal, GTK).await {
-                continue;
-            }
-            let body = signal.body();
-            let (namespace, key, value) = body.deserialize::<(&str, &str, Value<'_>)>()?;
-            if namespace != APPEARANCE {
-                Backend::setting_changed(&to, namespace, key, value).await?;
-            }
+        while let Some((namespace, key, value)) = others.next_of(|others| others.0.pop_front()).await {
+            Backend::setting_changed(&to, &namespace, &key, value.into()).await?;
         }
         zbus::Result::Ok(())
     };

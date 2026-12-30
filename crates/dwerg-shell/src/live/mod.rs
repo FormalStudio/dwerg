@@ -273,9 +273,9 @@ impl Activities {
             Source::Awake => self.desktop.read(cx).keep_awake(None),
             _ => {
                 if let Some(server) = self.server.clone() {
-                    let (source, key) = (source.clone(), key.to_owned());
+                    let (source, turn, key) = (source.clone(), entry.live.turn, key.to_owned());
                     let send = move |token: Option<String>, cx: &mut App| {
-                        cx.background_spawn(async move { server.press(&source, &key, token.as_deref()).await })
+                        cx.background_spawn(async move { server.press(&source, turn, &key, token.as_deref()).await })
                             .detach();
                     };
                     if entry.live.opens {
@@ -295,6 +295,7 @@ fn message(item: &Activity) -> Notice {
             Source::Notice(id) if item.state.ended() => Id::Number(id),
             _ => Id::Live(item.source.clone()),
         },
+        turn: item.turn,
         app: Some(item.app.as_str().into()),
         app_name: item.name.as_str().into(),
         app_icon: None,

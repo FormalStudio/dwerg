@@ -108,6 +108,7 @@ fn notice(app: Arc<str>, id: Arc<str>, said: &Said) -> Notice {
     };
     Notice {
         id: Id::Named(app.clone(), id),
+        turn: 0,
         app: Some(app),
         app_name: "".into(),
         app_icon: None,

@@ -9,9 +9,10 @@ use std::{
 
 use async_channel::{Receiver, Sender};
 use async_io::Timer;
+use dwerg_calls::signals::{Inbox, hear_from};
 use futures_lite::future::or;
 use zbus::{
-    Connection, MatchRule, Message, MessageStream, ObjectServer,
+    Connection, MatchRule, Message, ObjectServer,
     export::ordered_stream::OrderedStreamExt,
     fdo, interface,
     message::{Header, Type},
@@ -215,13 +216,9 @@ impl Inhibit {
         let tells = async {
             let rule = MatchRule::builder().msg_type(Type::Signal).sender(SAVER)?.path(SAVER_PATH)?;
             let rule = rule.interface(SAVER)?.member("ActiveChanged")?.build();
-            let mut changes = MessageStream::for_match_rule(rule, &bus, None).await?;
-            while let Some(change) = changes.next().await {
-                let change = change?;
-                if !dwerg_calls::is_from(&bus, &change, SAVER).await {
-                    continue;
-                }
-                self.now().saver = change.body().deserialize()?;
+            let mut changes = hear_from(&bus, SAVER, [rule], IsActive::default()).await?;
+            while let Some(is_active) = changes.next_of(|last| last.0.take()).await {
+                self.now().saver = is_active;
                 self.tell_all(&bus).await?;
             }
             zbus::Result::Ok(())
@@ -229,6 +226,16 @@ impl Inhibit {
         if let Err(error) = tells.await {
             tracing::error!("apps are not told of the screensaver: {error}");
         }
+    }
+}
+
+/// Whether the screensaver is there, as it was said last.
+#[derive(Default)]
+struct IsActive(Option<bool>);
+
+impl Inbox for IsActive {
+    fn put(&mut self, message: &Message) {
+        self.0 = message.body().deserialize().ok().or(self.0);
     }
 }
 

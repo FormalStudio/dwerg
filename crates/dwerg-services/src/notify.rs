@@ -6,6 +6,8 @@ use std::{
     num::NonZeroU32,
 };
 
+pub(crate) use dwerg_calls::notices::Shown;
+use dwerg_calls::notices::{Early, NAME, News, PATH, Reader, Said};
 use futures_lite::future;
 use zbus::{
     Connection, MatchRule, Message,
@@ -13,16 +15,13 @@ use zbus::{
     zvariant::{DynamicType, Value},
 };
 
-use crate::bus::{self, Heard, Inbox, PATIENCE, hear, owner, owners};
-
-const NAME: &str = "org.freedesktop.Notifications";
-const PATH: &str = "/org/freedesktop/Notifications";
+use crate::bus::{self, Heard, Inbox, PATIENCE, hear_from};
 
 /// A notification.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Notification<'a> {
-    /// The number of the one that it takes the place of, or 0.
-    pub replaces: u32,
+    /// The one that it takes the place of.
+    pub replaces: Option<&'a Shown>,
     pub icon: &'a str,
     pub title: &'a str,
     pub body: &'a str,
@@ -36,9 +35,10 @@ pub(crate) struct Notification<'a> {
     pub app: Option<&'a str>,
 }
 
-/// The arguments of `Notify`.
-fn arguments(what: Notification<'_>) -> impl serde::Serialize + DynamicType {
+/// The arguments of `Notify` for this connection.
+fn arguments(what: Notification<'_>, to: &str) -> impl serde::Serialize + DynamicType {
     let Notification { replaces, icon, title, body, buttons, stays, progress, app } = what;
+    let replaces = replaces.map_or(0, |shown| shown.number_at(to));
     let mut hints = HashMap::<&str, Value<'_>>::new();
     if let Some(progress) = progress {
         hints.insert("value", i32::from(progress).into());
@@ -58,131 +58,80 @@ fn is_not_told(error: &zbus::Error) {
     tracing::warn!("the user is not told of something: {}", bus::name_of(error));
 }
 
-/// Shows one and returns its number, or 0 when nobody shows any.
-pub(crate) async fn show(user: &Connection, what: Notification<'_>) -> u32 {
-    let said = user.call_method(Some(NAME), PATH, Some(NAME), "Notify", &arguments(what)).await;
-    said.and_then(|said| said.body().deserialize()).unwrap_or_else(|error| {
+/// Whether it is the bus that says why there is no answer: whoever was asked has gone.
+fn has_gone(error: &Message) -> bool {
+    error.message_type() == Type::Error
+        && error.header().sender().is_some_and(|sender| sender.as_str() == "org.freedesktop.DBus")
+}
+
+/// Shows one and returns which it is, or none when nobody shows any.
+pub(crate) async fn show(user: &Connection, what: Notification<'_>) -> Shown {
+    let shows = async || {
+        let to = dwerg_calls::owner_or_start(user, NAME).await?;
+        dwerg_calls::ask(user, &to, [PATH, NAME, "Notify"], &arguments(what, &to)).await
+    };
+    let mut answer = shows().await;
+    if let Err(zbus::Error::MethodError(_, _, error)) = &answer
+        && has_gone(error)
+    {
+        // Somebody else can show it now.
+        answer = shows().await;
+    }
+    answer.and_then(|answer| Shown::answered(&answer)).unwrap_or_else(|error| {
         is_not_told(&error);
-        0
+        Shown::default()
     })
 }
 
 /// Takes one away. The user may have done it.
-pub(crate) async fn close(user: &Connection, notice: u32) {
-    if notice != 0 {
-        user.call_method(Some(NAME), PATH, Some(NAME), "CloseNotification", &notice).await.ok();
+pub(crate) async fn close(user: &Connection, notice: &Shown) {
+    if !notice.is_none() {
+        user.call_method(Some(notice.by()), PATH, Some(NAME), "CloseNotification", &notice.number()).await.ok();
     }
 }
 
 /// A button that the user has pressed.
 #[derive(Debug)]
 pub(crate) struct Press {
-    pub notice: u32,
+    pub notice: Shown,
     pub action: String,
     /// What lets an app come to the front.
     pub token: String,
 }
 
-/// Whoever shows the notifications. Any program can send a signal to one connection alone, which no rule keeps out, so what
-/// is pressed counts only from here.
-#[derive(Default)]
-struct Shower(Option<String>);
-
-impl Shower {
-    /// Takes in who it is now, when this says that.
-    fn changes(&mut self, message: &Message) -> bool {
-        let new = owner(message).filter(|(name, _)| name == NAME).map(|(_, new)| new);
-        let is_new = new.is_some();
-        self.0 = new.or(self.0.take());
-        is_new
-    }
-
-    fn has_sent(&self, message: &Message) -> bool {
-        message.header().sender().is_some_and(|sender| Some(sender.as_str()) == self.0.as_deref())
-    }
-}
-
-/// An inbox for what the user does with notifications.
-trait OfUser: Inbox {
-    fn shower(&mut self) -> &mut Shower;
-}
-
-/// Hears what the user does with notifications, and what `more` brings.
-async fn hear_user<I: OfUser>(user: &Connection, more: Vec<MatchRule<'static>>, inbox: I) -> zbus::Result<Heard<I>> {
-    let mut rules = more;
-    let says = MatchRule::builder().msg_type(Type::Signal).sender(NAME)?.interface(NAME)?.build();
-    rules.extend([owners(NAME)?, says]);
-    let heard = hear(user, rules, inbox).await?;
-    let now = zbus::fdo::DBusProxy::new(user).await?.get_name_owner(NAME.try_into()?).await;
-    // A change that was heard is at least as new.
-    heard.with(|inbox| {
-        inbox.shower().0.get_or_insert_with(|| now.map(|name| name.to_string()).unwrap_or_default());
-    });
-    Ok(heard)
+/// What whoever shows notifications says of them.
+fn says() -> zbus::Result<MatchRule<'static>> {
+    Ok(MatchRule::builder().msg_type(Type::Signal).sender(NAME)?.interface(NAME)?.build())
 }
 
 /// Presses that wait, each of another button. Whoever has them reads them between two answers, and only the user presses.
 const MAX_WAITING: usize = 256;
-const MAX_ACTION: usize = 255;
-const MAX_TOKEN: usize = 1024;
-
-/// The last token that was given, with the notification that it is of. It comes right before the press.
-#[derive(Default)]
-struct Token(Option<(u32, String)>);
-
-impl Token {
-    fn put(&mut self, message: &Message) {
-        self.0 = message.body().deserialize().ok().filter(|(_, token): &(_, String)| token.len() <= MAX_TOKEN);
-    }
-
-    fn take(&mut self, notice: u32) -> String {
-        self.0.take_if(|(of, _)| *of == notice).map(|(_, token)| token).unwrap_or_default()
-    }
-}
 
 /// The buttons that were pressed.
 #[derive(Default)]
 struct Waiting {
-    shower: Shower,
-    token: Token,
+    reader: Reader,
     pressed: VecDeque<Press>,
     /// There was no room for one.
     is_missed: bool,
 }
 
-impl OfUser for Waiting {
-    fn shower(&mut self) -> &mut Shower {
-        &mut self.shower
-    }
-}
-
 impl Inbox for Waiting {
     fn put(&mut self, message: &Message) {
-        if self.shower.changes(message) || !self.shower.has_sent(message) {
+        let Some(News::Of(number, Said::Pressed { key, token })) = self.reader.read(message) else { return };
+        let header = message.header();
+        let Some(by) = header.sender() else { return };
+        let notice = Shown::new(by, number);
+        // One that is pressed again before anybody has looked is pressed.
+        if let Some(press) = self.pressed.iter_mut().find(|it| it.notice == notice && it.action == key) {
+            press.token = token;
             return;
         }
-        match message.header().member().map(|member| member.as_str()) {
-            Some("ActivationToken") => self.token.put(message),
-            Some("ActionInvoked") => {
-                let Ok((notice, action)) = message.body().deserialize::<(u32, String)>() else { return };
-                // Those of this process are shorter.
-                if action.len() > MAX_ACTION {
-                    return;
-                }
-                let token = self.token.take(notice);
-                // One that is pressed again before anybody has looked is pressed.
-                if let Some(press) = self.pressed.iter_mut().find(|it| it.notice == notice && it.action == action) {
-                    press.token = token;
-                    return;
-                }
-                if self.pressed.len() == MAX_WAITING {
-                    self.pressed.pop_front();
-                    self.is_missed = true;
-                }
-                self.pressed.push_back(Press { notice, action, token });
-            }
-            _ => {}
+        if self.pressed.len() == MAX_WAITING {
+            self.pressed.pop_front();
+            self.is_missed = true;
         }
+        self.pressed.push_back(Press { notice, action: key, token });
     }
 }
 
@@ -191,7 +140,7 @@ pub(crate) struct Presses(Heard<Waiting>);
 
 impl Presses {
     pub(crate) async fn new(user: &Connection) -> zbus::Result<Self> {
-        hear_user(user, Vec::new(), Waiting::default()).await.map(Self)
+        hear_from(user, NAME, [says()?], Waiting::default()).await.map(Self)
     }
 
     /// The next one, or nothing once the bus has gone. It loses none when it is dropped before that.
@@ -215,112 +164,115 @@ pub(crate) enum Outcome {
     Closed,
 }
 
-/// What is said of notifications while the number of the one that matters is not known yet.
-const MAX_EARLY: usize = 4096;
-/// How often one is shown again because more was said before its number than there is room for.
+impl From<Said> for Outcome {
+    fn from(said: Said) -> Self {
+        match said {
+            Said::Pressed { token, .. } => Self::Pressed(token),
+            Said::Closed => Self::Closed,
+        }
+    }
+}
+
+/// How often one is shown at most: again when whoever was asked has gone, or when more was said before its number than there
+/// is room for.
 const SHOWN: usize = 3;
+
+/// What became of the question to show one.
+enum Answer {
+    Said(Message),
+    /// Whoever was asked shows none any more.
+    Gone,
+}
 
 /// What happens to one notification, from before it has its number. The answer that brings the number has its place among
 /// the signals, so what comes after it is known to be of that one or of another.
 #[derive(Default)]
 struct Asked {
-    shower: Shower,
-    token: Token,
+    reader: Reader,
     keys: Vec<String>,
-    /// The call that is not answered yet.
-    call: Option<NonZeroU32>,
+    /// The call that is not answered yet, and who has it.
+    call: Option<(NonZeroU32, String)>,
     /// The one that it takes the place of, whose end is not its own.
     replaces: u32,
-    pressed: VecDeque<(u32, String)>,
-    closed: VecDeque<u32>,
-    is_missed: bool,
-    answer: Option<Message>,
+    early: Early,
+    /// Its number, once that is known. It stays known while it is shown again.
     notice: Option<u32>,
+    /// It can have ended unheard.
+    is_missed: bool,
+    answer: Option<Answer>,
     outcome: Option<Outcome>,
 }
 
-/// Keeps the last, and says whether one had to go for it.
-fn keep<T>(all: &mut VecDeque<T>, one: T) -> bool {
-    let is_full = all.len() == MAX_EARLY;
-    if is_full {
-        all.pop_front();
-    }
-    all.push_back(one);
-    is_full
-}
-
 impl Asked {
-    /// Whether to show it with this call: for the first time, or again when it can have ended unheard.
-    fn asks(&mut self, call: NonZeroU32, replaces: u32) -> bool {
-        let is_needed = self.outcome.is_none() && (self.notice.is_none() || self.is_missed);
-        if is_needed {
-            (self.call, self.replaces, self.notice, self.is_missed) = (Some(call), replaces, None, false);
+    /// Whether to show it: for the first time, or again when it can have ended unheard.
+    fn is_due(&self) -> bool {
+        self.outcome.is_none() && (self.notice.is_none() || self.is_missed)
+    }
+
+    /// It is shown with this call.
+    fn asks(&mut self, call: NonZeroU32, to: &str, replaces: u32) {
+        (self.call, self.answer, self.is_missed) = (Some((call, to.to_owned())), None, false);
+        (self.replaces, self.early) = (replaces, Early::expecting(replaces));
+    }
+
+    fn has_number(&mut self, number: u32) {
+        let early = std::mem::take(&mut self.early).of(number);
+        let before = self.notice.replace(number);
+        // What was said of a number that was known already has counted.
+        if before == Some(number) {
+            return;
         }
-        is_needed
+        let Some(early) = early else {
+            self.is_missed = true;
+            return;
+        };
+        // The one before it ends with the first, unless a button of this one was pressed before that.
+        let ends_other = number == self.replaces && early.first() == Some(&Said::Closed);
+        if let Some(first) = early.into_iter().nth(usize::from(ends_other)) {
+            self.outcome.get_or_insert(first.into());
+        }
     }
 
-    fn has_number(&mut self, notice: u32) {
-        let pressed = std::mem::take(&mut self.pressed).into_iter().find(|(of, _)| *of == notice);
-        let is_closed = std::mem::take(&mut self.closed).contains(&notice);
-        self.notice = Some(notice);
-        self.outcome = pressed.map(|(_, token)| Outcome::Pressed(token)).or(is_closed.then_some(Outcome::Closed));
-    }
-}
-
-impl OfUser for Asked {
-    fn shower(&mut self) -> &mut Shower {
-        &mut self.shower
+    fn answered(&mut self, message: &Message) {
+        let is_answer = self.call.as_ref().is_some_and(|(call, _)| message.header().reply_serial() == Some(*call));
+        if !is_answer {
+            return;
+        }
+        self.call = None;
+        self.answer = Some(if has_gone(message) { Answer::Gone } else { Answer::Said(message.clone()) });
+        if message.message_type() == Type::MethodReturn
+            && let Ok(number) = message.body().deserialize()
+        {
+            self.has_number(number);
+        }
     }
 }
 
 impl Inbox for Asked {
     fn put(&mut self, message: &Message) {
-        if self.shower.changes(message) {
-            // It went with whoever showed it.
-            if self.notice.is_some() {
-                self.outcome.get_or_insert(Outcome::Closed);
-            }
-            return;
-        }
-        let (header, body) = (message.header(), message.body());
         if message.message_type() != Type::Signal {
-            if self.call.is_some() && header.reply_serial() == self.call {
-                self.call = None;
-                if let Ok(notice) = body.deserialize()
-                    && message.message_type() == Type::MethodReturn
-                {
-                    self.has_number(notice);
-                }
-                self.answer = Some(message.clone());
-            }
-            return;
+            return self.answered(message);
         }
-        if !self.shower.has_sent(message) {
-            return;
-        }
-        match header.member().map(|member| member.as_str()) {
-            Some("ActivationToken") => self.token.put(message),
-            Some("ActionInvoked") => {
-                let Ok((of, key)) = body.deserialize::<(u32, String)>() else { return };
-                if !self.keys.contains(&key) {
-                    return;
+        match self.reader.read(message) {
+            Some(News::Another(now)) => {
+                self.early = Early::default();
+                // It went with whoever showed it.
+                if self.notice.is_some() {
+                    self.outcome.get_or_insert(Outcome::Closed);
                 }
-                let token = self.token.take(of);
-                match self.notice {
-                    None => self.is_missed |= keep(&mut self.pressed, (of, token)),
-                    Some(notice) if notice == of => _ = self.outcome.get_or_insert(Outcome::Pressed(token)),
-                    Some(_) => {}
+                if self.call.take_if(|(_, to)| *to != now).is_some() {
+                    self.answer = Some(Answer::Gone);
                 }
             }
-            Some("NotificationClosed") => {
-                let Ok((of, _)) = body.deserialize::<(u32, u32)>() else { return };
-                match self.notice {
-                    None if of != self.replaces => self.is_missed |= keep(&mut self.closed, of),
-                    Some(notice) if notice == of => _ = self.outcome.get_or_insert(Outcome::Closed),
-                    _ => {}
+            Some(News::Of(_, Said::Pressed { key, .. })) if !self.keys.contains(&key) => {}
+            Some(News::Of(of, said)) => {
+                if self.notice == Some(of) {
+                    self.outcome.get_or_insert(said.into());
+                } else if self.call.is_some() {
+                    self.early.put(of, said);
                 }
             }
-            _ => {}
+            None => {}
         }
     }
 }
@@ -329,34 +281,55 @@ impl Inbox for Asked {
 pub(crate) struct Offer(Heard<Asked>);
 
 impl Offer {
-    /// Shows it, or says in the log why nobody does.
+    /// Shows it, or says in the log why nobody does. Where nobody can hear what becomes of it, it is shown without buttons.
     pub(crate) async fn new(user: &Connection, what: Notification<'_>) -> Option<Self> {
-        Self::shown(user, what).await.inspect_err(is_not_told).ok()
+        match Self::hears(user, what).await {
+            Ok(heard) => Self::shown(user, what, heard).await.inspect_err(is_not_told).ok(),
+            Err(error) => {
+                tracing::warn!("nobody hears the buttons of a notification: {}", bus::name_of(&error));
+                show(user, Notification { buttons: &[], ..what }).await;
+                None
+            }
+        }
     }
 
-    async fn shown(user: &Connection, what: Notification<'_>) -> zbus::Result<Self> {
+    async fn hears(user: &Connection, what: Notification<'_>) -> zbus::Result<Heard<Asked>> {
         let answers = [Type::MethodReturn, Type::Error].map(|kind| MatchRule::builder().msg_type(kind).build());
         let keys = what.buttons.iter().map(|[key, _]| (*key).to_owned()).collect();
-        let inbox = Asked { keys, ..Asked::default() };
-        let mut heard = hear_user(user, answers.into(), inbox).await?;
-        let mut replaces = what.replaces;
+        hear_from(user, NAME, answers.into_iter().chain([says()?]), Asked { keys, ..Asked::default() }).await
+    }
+
+    async fn shown(user: &Connection, what: Notification<'_>, mut heard: Heard<Asked>) -> zbus::Result<Self> {
+        let mut now = what.replaces.cloned().unwrap_or_default();
+        let mut is_there = false;
         for _ in 0..SHOWN {
-            let call = Message::method_call(PATH, "Notify")?.destination(NAME)?.interface(NAME)?;
-            let call = call.build(&arguments(Notification { replaces, ..what }))?;
-            if !heard.with(|asked| asked.asks(call.primary_header().serial_num(), replaces)) {
+            if !heard.with(|asked| asked.is_due()) {
                 return Ok(Self(heard));
             }
+            let to = dwerg_calls::owner_or_start(user, NAME).await?;
+            let call = Message::method_call(PATH, "Notify")?.destination(to.as_str())?.interface(NAME)?;
+            let call = call.build(&arguments(Notification { replaces: Some(&now), ..what }, &to))?;
+            heard.with(|asked| asked.asks(call.primary_header().serial_num(), &to, now.number_at(&to)));
             user.send(&call).await?;
             let late = async {
                 async_io::Timer::after(PATIENCE).await;
                 None
             };
             let answer = future::or(heard.next_of(|asked| asked.answer.take()), late).await;
-            let answer = answer.ok_or_else(|| zbus::Error::Failure("nobody answers".into()))?;
-            if answer.message_type() == Type::Error {
-                return Err(answer.into());
+            match answer.ok_or_else(|| zbus::Error::Failure("nobody answers".into()))? {
+                Answer::Gone => now = Shown::default(),
+                Answer::Said(answer) if answer.message_type() == Type::Error => return Err(answer.into()),
+                Answer::Said(answer) => {
+                    now = Shown::answered(&answer)?;
+                    // What it ended with came before it was shown once more.
+                    if std::mem::replace(&mut is_there, true) && heard.with(|asked| asked.outcome.is_some()) {
+                        close(user, &now).await;
+                    }
+                }
             }
-            replaces = answer.body().deserialize()?;
+        }
+        if !is_there {
+            return Err(zbus::Error::Failure("whoever shows notifications goes each time".into()));
         }
         if heard.with(|asked| asked.is_missed) {
             tracing::warn!("too much is said of notifications to know whether one is still there");
@@ -381,13 +354,16 @@ mod tests {
     use super::*;
     use crate::bus::tests::{answer, flooded, owned, private, signal};
 
+    const MAX_OTHERS: u32 = 4096;
+
     #[test]
     fn many_presses_hold_up_no_answer() {
         let answers = |call: &Message| answer(call, &7_u32);
         flooded(NAME, [PATH, NAME, "ActionInvoked"], &(7_u32, "open"), answers, async |user| {
             let mut presses = Presses::new(user).await.unwrap();
-            assert_eq!(show(user, Notification::default()).await, 7);
-            assert_eq!(presses.next().await.unwrap().notice, 7);
+            let shown = show(user, Notification::default()).await;
+            assert_eq!(shown.number(), 7);
+            assert_eq!(presses.next().await.unwrap().notice, shown);
         });
     }
 
@@ -408,12 +384,12 @@ mod tests {
         waiting.put(&said("ActionInvoked", &(7_u32, "show")));
         for id in 100..5000_u32 {
             waiting.put(&said("NotificationClosed", &(id, 2_u32)));
-            waiting.put(&said("ActionInvoked", &(id, &*"x".repeat(MAX_ACTION + 1))));
+            waiting.put(&said("ActionInvoked", &(id, &*"x".repeat(256))));
             waiting.put(&said("ActionInvoked", &(8_u32, "again")));
         }
         assert_eq!(waiting.pressed.len(), 2);
         assert!(!waiting.is_missed);
-        assert!(waiting.pressed[0].notice == 7 && waiting.pressed[0].token == "token");
+        assert!(waiting.pressed[0].notice == Shown::new(":1.1", 7) && waiting.pressed[0].token == "token");
     }
 
     #[test]
@@ -421,19 +397,69 @@ mod tests {
         let mut waiting = waiting();
         waiting.put(&said("ActivationToken", &(7_u32, "token")));
         waiting.put(&said("ActionInvoked", &(8_u32, "show")));
-        waiting.put(&said("ActivationToken", &(9_u32, &*"x".repeat(MAX_TOKEN + 1))));
+        waiting.put(&said("ActivationToken", &(9_u32, &*"x".repeat(1025))));
         waiting.put(&said("ActionInvoked", &(9_u32, "show")));
-        let tokens: Vec<_> = waiting.pressed.iter().map(|press| (press.notice, &*press.token)).collect();
+        let tokens: Vec<_> = waiting.pressed.iter().map(|press| (press.notice.number(), &*press.token)).collect();
         assert_eq!(tokens, [(8, ""), (9, "")]);
     }
 
     #[test]
-    fn only_who_shows_notifications_can_say_that_one_is_pressed() {
+    fn a_press_is_of_who_showed_the_notification_and_not_of_its_number() {
         let mut waiting = waiting();
-        waiting.put(&signal(":1.9", [PATH, NAME, "ActionInvoked"], &(7_u32, "show")));
-        waiting.put(&signal(":1.9", ["/org/freedesktop/DBus", NAME, "NameOwnerChanged"], &(NAME, "", ":1.9")));
-        waiting.put(&signal(":1.9", [PATH, NAME, "ActionInvoked"], &(7_u32, "show")));
-        assert!(waiting.pressed.is_empty());
+        waiting.put(&said("ActionInvoked", &(7_u32, "show")));
+        waiting.put(&said("ActivationToken", &(8_u32, "token")));
+        waiting.put(&owned(NAME, ":1.2"));
+        waiting.put(&signal(":1.2", [PATH, NAME, "ActionInvoked"], &(8_u32, "show")));
+        let of: Vec<_> = waiting.pressed.iter().map(|press| (press.notice.clone(), &*press.token)).collect();
+        assert_eq!(of, [(Shown::new(":1.1", 7), ""), (Shown::new(":1.2", 8), "")]);
+        assert_ne!(of[0].0, Shown::new(":1.2", 7));
+    }
+
+    #[test]
+    fn only_who_shows_notifications_can_say_that_one_is_pressed() {
+        private(async |address| {
+            let connect = async || Builder::address(address).unwrap().build().await.unwrap();
+            let (shell, stranger, user) = (connect().await, connect().await, connect().await);
+            shell.request_name(NAME).await.unwrap();
+            let mut presses = Presses::new(&user).await.unwrap();
+            // One that is sent to a connection alone comes past every rule.
+            for (from, number) in [(&stranger, 7_u32), (&shell, 8)] {
+                let to = user.unique_name().unwrap().as_str();
+                from.emit_signal(Some(to), PATH, NAME, PRESSED, &(number, "show")).await.unwrap();
+                zbus::fdo::DBusProxy::new(from).await.unwrap().get_id().await.unwrap();
+            }
+            assert_eq!(presses.next().await.unwrap().notice.number(), 8);
+        });
+    }
+
+    #[test]
+    fn nothing_is_taken_away_or_replaced_that_somebody_else_shows() {
+        private(async |address| {
+            let connect = async || Builder::address(address).unwrap().build().await.unwrap();
+            let (one, two, user) = (connect().await, connect().await, connect().await);
+            two.request_name(NAME).await.unwrap();
+            let mut calls = MessageStream::from(&two);
+            let old = Shown::new(one.unique_name().unwrap(), 7);
+            one.close().await.unwrap();
+            let asks = async {
+                close(&user, &old).await;
+                let what = Notification { replaces: Some(&old), ..Notification::default() };
+                assert_eq!(show(&user, what).await, Shown::new(two.unique_name().unwrap(), 9));
+            };
+            let serves = async {
+                while let Some(Ok(call)) = calls.next().await {
+                    if call.message_type() == Type::MethodCall {
+                        assert_eq!(call.header().member().unwrap().as_str(), "Notify");
+                        let body = call.body();
+                        let read: zbus::zvariant::Structure<'_> = body.deserialize().unwrap();
+                        assert_eq!(read.fields()[1], Value::from(0_u32));
+                        two.send(&answer(&call, &9_u32)).await.unwrap();
+                    }
+                }
+                panic!("the bus is gone");
+            };
+            future::or(asks, serves).await;
+        });
     }
 
     /// What is said of a notification, by its number.
@@ -477,7 +503,9 @@ mod tests {
                 panic!("the bus is gone");
             };
             let asks = async {
-                let what = Notification { replaces, buttons: &[["show", "Show"]], ..Notification::default() };
+                let replaces = Shown::new(shell.unique_name().unwrap(), replaces);
+                let what =
+                    Notification { replaces: Some(&replaces), buttons: &[["show", "Show"]], ..Notification::default() };
                 let offer = Offer::new(&user, what).await.unwrap();
                 let quiet = async {
                     async_io::Timer::after(Duration::from_millis(300)).await;
@@ -514,15 +542,91 @@ mod tests {
     }
 
     #[test]
+    fn what_is_said_first_of_an_offer_counts_however_much_is_said_of_others() {
+        let many = || (100..200 + MAX_OTHERS).map(|id| (PRESSED, id));
+        let pressed = Some(Outcome::Pressed(String::new()));
+        let early: Vec<_> = [(PRESSED, 7), (CLOSED, 7)].into_iter().chain(many()).collect();
+        assert_eq!(offered(0, &early, &[]), (pressed, 1));
+        let early: Vec<_> = [(CLOSED, 7), (PRESSED, 7)].into_iter().chain(many()).collect();
+        assert_eq!(offered(0, &early, &[]), (Some(Outcome::Closed), 1));
+        // The number that it is to have keeps its place.
+        let early: Vec<_> = many().chain([(CLOSED, 7), (PRESSED, 7)]).collect();
+        assert_eq!(offered(7, &early, &[]), (Some(Outcome::Pressed(String::new())), 1));
+    }
+
+    #[test]
     fn an_offer_whose_end_can_be_missed_is_shown_again() {
-        let many: Vec<_> = [(CLOSED, 7)].into_iter().chain(ends(100..100 + MAX_EARLY as u32)).collect();
+        let many: Vec<_> = ends(100..100 + MAX_OTHERS).chain([(CLOSED, 7)]).collect();
         assert_eq!(offered(0, &many, &[]), (None, 2));
+    }
+
+    fn asked(call: u32, to: &str, replaces: u32) -> Asked {
+        let mut asked = Asked { keys: vec!["show".into()], ..Asked::default() };
+        asked.put(&owned(NAME, to));
+        asked.asks(NonZeroU32::new(call).unwrap(), to, replaces);
+        asked
+    }
+
+    #[test]
+    fn an_offer_that_is_put_away_while_it_is_shown_again_has_ended() {
+        let mut asked = asked(1, ":1.1", 0);
+        for id in 100..101 + MAX_OTHERS {
+            asked.put(&said(CLOSED, &(id, 2_u32)));
+        }
+        asked.has_number(7);
+        assert!(asked.is_due());
+        asked.asks(NonZeroU32::new(2).unwrap(), ":1.1", 7);
+        asked.put(&said(CLOSED, &(7_u32, 2_u32)));
+        asked.has_number(7);
+        assert_eq!(asked.outcome, Some(Outcome::Closed));
+    }
+
+    #[test]
+    fn what_somebody_else_said_before_is_of_no_offer() {
+        let mut asked = asked(1, ":1.1", 0);
+        asked.put(&said(PRESSED, &(7_u32, "show")));
+        asked.put(&owned(NAME, ":1.2"));
+        assert!(matches!(asked.answer.take(), Some(Answer::Gone)) && asked.is_due());
+        asked.asks(NonZeroU32::new(2).unwrap(), ":1.2", 0);
+        asked.has_number(7);
+        assert_eq!(asked.outcome, None);
+    }
+
+    #[test]
+    fn an_offer_whose_shower_goes_before_it_answers_is_shown_by_the_next() {
+        private(async |address| {
+            let connect = async || Builder::address(address).unwrap().build().await.unwrap();
+            let (one, two, user) = (connect().await, connect().await, connect().await);
+            one.request_name(NAME).await.unwrap();
+            // It gets the name in the moment that the first one gives it up.
+            bus::wait_for(&two, NAME).await.unwrap();
+            let (mut first, mut second) = (MessageStream::from(&one), MessageStream::from(&two));
+            let asks = async {
+                let what = Notification { buttons: &[["show", "Show"]], ..Notification::default() };
+                Offer::new(&user, what).await.unwrap().outcome().await
+            };
+            let serves = async {
+                while first.next().await.unwrap().unwrap().message_type() != Type::MethodCall {}
+                one.emit_signal(None::<()>, PATH, NAME, PRESSED, &(7_u32, "show")).await.unwrap();
+                one.release_name(NAME).await.unwrap();
+                let call = loop {
+                    let call = second.next().await.unwrap().unwrap();
+                    if call.message_type() == Type::MethodCall {
+                        break call;
+                    }
+                };
+                two.send(&answer(&call, &7_u32)).await.unwrap();
+                two.emit_signal(None::<()>, PATH, NAME, CLOSED, &(7_u32, 2_u32)).await.unwrap();
+                future::pending().await
+            };
+            // By the press at the first one it would be another outcome.
+            assert_eq!(future::or(asks, serves).await, Some(Outcome::Closed));
+        });
     }
 
     #[test]
     fn an_offer_goes_with_who_showed_it() {
-        let mut asked = Asked { keys: vec!["show".into()], ..Asked::default() };
-        asked.put(&owned(NAME, ":1.1"));
+        let mut asked = asked(1, ":1.1", 0);
         asked.has_number(7);
         asked.put(&owned(NAME, ":1.2"));
         assert_eq!(asked.outcome, Some(Outcome::Closed));

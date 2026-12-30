@@ -794,6 +794,20 @@ fn shell_candidates_follow_the_caret_and_leave_with_it() {
         block_on(engine.emit_signal(None::<&str>, "/kimpanel", sender, "ShowLookupTable", &(body,))).unwrap();
         stage.rest(|r| r.surfaces.iter().any(|s| s.name == "candidates" && s.open) == body);
     }
+    // Another input method has nothing to choose from yet, and the one before it has no say any more.
+    let other = block_on(Builder::address(&*bus.address).unwrap().build()).unwrap();
+    block_on(engine.release_name(sender)).unwrap();
+    block_on(other.request_name(sender)).unwrap();
+    stage.rest(|r| !r.surfaces.iter().any(|s| s.name == "candidates" && s.open));
+    let list_of = block_on(names.get_name_owner(panel.try_into().unwrap())).unwrap();
+    block_on(engine.emit_signal(Some(list_of.as_str()), "/kimpanel", sender, "ShowLookupTable", &(true,))).unwrap();
+    stage.settle();
+    assert!(!stage.desk.report().surfaces.iter().any(|s| s.name == "candidates" && s.open));
+    block_on(other.release_name(sender)).unwrap();
+    block_on(engine.request_name(sender)).unwrap();
+    block_on(engine.call_method(Some(panel), "/org/kde/impanel", Some("org.kde.impanel2"), "SetLookupTable", &list))
+        .unwrap();
+    stage.rest(|r| r.surfaces.iter().any(|s| s.name == "candidates" && s.open));
     // As with an input method's own popup, leave 20 px for the leading label and 8 px below the caret.
     assert_eq!([x + 20., y - 8.], [126., 151.]);
     dwerg_test::golden!("a11y", "candidates", stage.desk.capture(1).part((x as u32, y as u32, w as u32, h as u32)));

@@ -211,7 +211,7 @@ pub(super) async fn follow(system: &Connection, mut hear: impl FnMut(Vec<Found>)
     bus::start(system, AVAHI).await;
     // Avahi begins to tell before it has answered.
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(AVAHI)?.build();
-    let mut signals = bus::hear(system, [rule], Waiting::default()).await?;
+    let mut signals = bus::hear_from(system, AVAHI, [rule], Waiting::default()).await?;
     for kind in KINDS {
         let what = &(ANY, ANY, kind, "", 0_u32);
         let made = system.call_method(Some(AVAHI), "/", Some(SERVER), "ServiceBrowserNew", what).await;

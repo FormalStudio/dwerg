@@ -90,6 +90,7 @@ impl Heard {
         match self.0.recv().await.unwrap() {
             Event::Shown(notice) => *notice,
             Event::Gone(id) => panic!("{id:?} is gone"),
+            Event::Unheard(id) => panic!("nobody hears {id:?}"),
         }
     }
 
@@ -97,6 +98,7 @@ impl Heard {
         match self.0.recv().await.unwrap() {
             Event::Gone(id) => id,
             Event::Shown(notice) => panic!("{:?} is there", notice.id),
+            Event::Unheard(id) => panic!("nobody hears {id:?}"),
         }
     }
 }
@@ -362,7 +364,7 @@ fn what_a_sender_takes_back_is_gone() {
         app.call_method(Some(name), path, Some(name), "CloseNotification", &(number,)).await.unwrap();
         assert_eq!(heard.gone().await, notice.id);
         // Ending it once more is no mistake.
-        notices.end(&notice.id, End::Dismissed).await;
+        notices.end(&notice.id, notice.turn, End::Dismissed).await;
     });
 }
 

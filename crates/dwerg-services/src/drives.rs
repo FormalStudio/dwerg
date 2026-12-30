@@ -17,8 +17,8 @@ use zbus::{
 };
 
 use crate::{
-    bus::{self, Again, Heard, Inbox, owner, owners},
-    notify::{self, Notification, Press, Presses},
+    bus::{self, Again, Heard, Inbox, owner},
+    notify::{self, Notification, Press, Presses, Shown},
 };
 
 const UDISKS: &str = "org.freedesktop.UDisks2";
@@ -164,7 +164,7 @@ impl Drives {
     pub async fn follow(&self, mut hear: impl FnMut(Vec<Drive>)) -> zbus::Result<()> {
         let bus = &self.0;
         let is_change = |message: &Message| owner(message).is_some() || matters(message);
-        let mut changes = bus::hear(bus, [says()?, owners(UDISKS)?], Again::when(is_change)).await?;
+        let mut changes = bus::hear_from(bus, UDISKS, [says()?], Again::when(is_change)).await?;
         // Nothing starts it again and again when it can not run.
         DBusProxy::new(bus).await?.start_service_by_name(UDISKS.try_into()?, 0).await.ok();
         let (mut last, home) = (None, std::env::home_dir());
@@ -339,8 +339,8 @@ fn leaves(drive: &Properties) -> Leaves {
 /// A drive that the user has been told of.
 struct Told {
     name: String,
-    /// Its notification, or 0.
-    notice: u32,
+    /// Its notification, or none.
+    notice: Shown,
     /// Whether that says that it can be taken out.
     is_safe: bool,
     /// What of it is mounted.
@@ -437,7 +437,7 @@ impl Changes {
 /// that can be taken out again, whatever program has let go of it. It returns when a bus has gone.
 pub async fn tell(service: &Drives, user: &Connection) -> zbus::Result<()> {
     let bus = &service.0;
-    let mut changes: Heard<Changes> = bus::hear(bus, [says()?, owners(UDISKS)?], Changes::default()).await?;
+    let mut changes: Heard<Changes> = bus::hear_from(bus, UDISKS, [says()?], Changes::default()).await?;
     let mut presses = Presses::new(user).await?;
     let (does, done) = async_channel::unbounded::<Done>();
     let mut known: HashMap<OwnedObjectPath, Told> = HashMap::new();
@@ -480,9 +480,9 @@ pub async fn tell(service: &Drives, user: &Connection) -> zbus::Result<()> {
             }
             let notice = if is_news {
                 let buttons: &[_] = if drive.files.is_empty() { &[EJECT] } else { &[OPEN, EJECT] };
-                say(user, 0, [CONNECTED, &drive.name], buttons).await
+                say(user, None, [CONNECTED, &drive.name], buttons).await
             } else {
-                0
+                Shown::default()
             };
             known.insert(id, Told { name: drive.name, notice, is_safe: false, mounted, is_let_go: false });
         }
@@ -510,7 +510,7 @@ pub async fn tell(service: &Drives, user: &Connection) -> zbus::Result<()> {
                     break;
                 }
                 Happened::Pressed(Press { notice, action, token }) => {
-                    let of = known.iter().find(|(_, told)| told.notice != 0 && told.notice == notice);
+                    let of = known.iter().find(|(_, told)| told.notice == notice);
                     let Some((id, _)) = of else { continue };
                     let (service, id, does, user) = (service.clone(), id.clone(), does.clone(), user.clone());
                     // Everything that waits is written first, which can take long.
@@ -522,12 +522,12 @@ pub async fn tell(service: &Drives, user: &Connection) -> zbus::Result<()> {
                 }
                 Happened::Done(Done { drive, name, failed, let_go }) => match (known.get_mut(&drive), failed) {
                     (Some(told), Some((title, why))) => {
-                        told.notice = say(user, told.notice, [title, why], &[EJECT]).await;
+                        told.notice = say(user, Some(&told.notice), [title, why], &[EJECT]).await;
                     }
                     (Some(told), None) if let_go => told.is_safe_now(user).await,
                     // It is switched off already.
                     (None, None) if let_go => {
-                        say(user, 0, [SAFE, &name], &[]).await;
+                        say(user, None, [SAFE, &name], &[]).await;
                     }
                     _ => {}
                 },
@@ -538,18 +538,18 @@ pub async fn tell(service: &Drives, user: &Connection) -> zbus::Result<()> {
 
 impl Told {
     async fn is_safe_now(&mut self, user: &Connection) {
-        self.notice = say(user, self.notice, [SAFE, &self.name], &[]).await;
+        self.notice = say(user, Some(&self.notice), [SAFE, &self.name], &[]).await;
         self.is_safe = true;
     }
 
     async fn put_away(&mut self, user: &Connection) {
         self.is_safe = false;
-        notify::close(user, std::mem::take(&mut self.notice)).await;
+        notify::close(user, &std::mem::take(&mut self.notice)).await;
     }
 }
 
-/// Shows a notification in the place of another one, and returns its number, or 0 when nobody shows any.
-async fn say(user: &Connection, replaces: u32, [title, body]: [&str; 2], buttons: &[[&str; 2]]) -> u32 {
+/// Shows a notification in the place of another one, and returns which it is, or none when nobody shows any.
+async fn say(user: &Connection, replaces: Option<&Shown>, [title, body]: [&str; 2], buttons: &[[&str; 2]]) -> Shown {
     notify::show(user, Notification { replaces, icon: ICON, title, body, buttons, ..Notification::default() }).await
 }
 

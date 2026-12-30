@@ -1,6 +1,6 @@
 //! A monitor is owned by one active session. Discovery beside A2DP makes the sound crackle.
 use super::{Control, Headset, Level, airpods, nothing};
-use crate::bus::{Inbox, hear, owner, owners};
+use crate::bus::{Inbox, hear, hear_from, owner, owners};
 use async_channel::{Receiver, Sender};
 use futures_lite::future::or;
 use std::{
@@ -221,10 +221,16 @@ impl Told {
             // It ends all of them.
             _ => changes.clear(),
         }
-        let is_full = || changes.iter().filter(|other| matches!(other, Change::Found(_))).count() >= MAX_FOUND;
-        if matches!(change, Change::Found(_)) && is_full() {
+        let is_same = |other: &Change| std::mem::discriminant(other) == std::mem::discriminant(&change);
+        if changes.iter().filter(|other| is_same(other)).count() >= MAX_FOUND {
             CROWDED.call_once(|| tracing::warn!("there are more headphone cases around than can be looked at"));
-            return;
+            if matches!(change, Change::Found(_)) {
+                return;
+            }
+            // The loss that has waited the longest is given up for the last one.
+            if let Some(first) = changes.iter().position(is_same) {
+                changes.remove(first);
+            }
         }
         changes.push_back(change);
         drop(changes);
@@ -566,7 +572,7 @@ pub(super) async fn run(
     bus.object_server().at(ROOT, ObjectManager).await?;
     bus.object_server().at(format!("{ROOT}/Cases"), Monitor { owner, told: told.clone() }).await?;
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(BLUEZ)?.build();
-    let mut signals = hear(bus, [rule], Waiting::default()).await?;
+    let mut signals = hear_from(bus, BLUEZ, [rule], Waiting::default()).await?;
     let objects = ObjectManagerProxy::new(bus, BLUEZ, "/").await?;
     let mut devices = Devices::default();
     let mut adapters = HashSet::new();
@@ -818,7 +824,10 @@ mod tests {
         assert_eq!(all.len(), MAX_FOUND);
         assert!(!all.iter().any(|change| matches!(change, Change::Found(path) if *path == device(1))));
         assert!(matches!(all.last(), Some(Change::Lost(path)) if *path == device(1)));
-        told.put(Change::Lost(device(1)));
+        for n in 0..5000 {
+            told.put(Change::Lost(device(n)));
+        }
+        assert_eq!(told.changes.lock().unwrap().len(), MAX_FOUND);
         told.put(Change::Released);
         assert!(matches!(told.take(), Some(Change::Released)));
         assert!(told.take().is_none());

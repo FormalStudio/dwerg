@@ -252,7 +252,7 @@ impl Updates {
                 app: Some(APP),
                 ..Notification::default()
             };
-            if notify::show(user, what).await == 0 {
+            if notify::show(user, what).await.is_none() {
                 return Some(found);
             }
         }

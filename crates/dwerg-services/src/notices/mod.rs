@@ -123,6 +123,8 @@ pub struct Button {
 pub struct Notice {
     /// Its name.
     pub id: Id,
+    /// Which of all that had this name, for the server to know what the user has seen. 0 where it does not count.
+    pub turn: u64,
     /// The app's desktop file without its ending, if it says one.
     pub app: Option<Arc<str>>,
     /// What the app calls itself. It is empty for one that is known by its desktop file only.
@@ -162,6 +164,8 @@ pub enum Event {
     Shown(Box<Notice>),
     /// The app has taken one back.
     Gone(Id),
+    /// Who sent it has gone. It is still true, but nobody hears its buttons.
+    Unheard(Id),
 }
 
 /// Why a notice ends.
@@ -232,9 +236,9 @@ impl Notices {
         self.numbered.publish(rows);
     }
 
-    /// Sends a live button press to the job or notification it came from.
-    pub async fn press(&self, source: &crate::live::Source, key: &str, token: Option<&str>) {
-        self.numbered.press(source, key, token).await;
+    /// Sends a live button press to the job or notification it came from. The turn is that of the activity.
+    pub async fn press(&self, source: &crate::live::Source, turn: u64, key: &str, token: Option<&str>) {
+        self.numbered.press(source, turn, key, token).await;
     }
 
     async fn with_activities(
@@ -257,10 +261,10 @@ impl Notices {
         .await
     }
 
-    /// Tells the app that a notice has ended.
-    pub async fn end(&self, id: &Id, why: End) {
+    /// Tells the app that a notice has ended, by its name and its turn.
+    pub async fn end(&self, id: &Id, turn: u64, why: End) {
         match id {
-            Id::Number(number) => self.numbered.end(*number, why).await,
+            Id::Number(number) => self.numbered.end(*number, turn, why).await,
             // An app that names its notices is not told.
             Id::Named(..) | Id::Own(_) | Id::Live(_) | Id::Stopped(_) | Id::Crash(_) => {}
         }
@@ -270,7 +274,7 @@ impl Notices {
     /// not stay has ended with it, and that is not told again.
     pub async fn act(&self, notice: &Notice, act: &Act, token: Option<&str>) {
         match (&notice.id, act) {
-            (Id::Number(number), Act::Key(key)) => self.numbered.act(*number, key, token).await,
+            (Id::Number(number), Act::Key(key)) => self.numbered.act(*number, notice.turn, key, token).await,
             (Id::Named(app, _), Act::Action(action)) => {
                 let action = action.as_ref().map(|(name, target)| (&**name, target.as_deref()));
                 self.named.act(app, action, token).await;

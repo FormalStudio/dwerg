@@ -184,6 +184,8 @@ pub struct Activity {
     pub grace: Option<Duration>,
     /// First value of an inferred activity, even if it has since left the bar.
     pub progress_since: Option<Instant>,
+    /// Which of all that had the number of its notification.
+    pub turn: u64,
 }
 
 impl Activity {
@@ -207,6 +209,7 @@ impl Activity {
             transient: false,
             grace: None,
             progress_since: None,
+            turn: 0,
         }
     }
 }

@@ -93,9 +93,10 @@ impl Launchers {
         let apps = self.0.entry(owner.to_owned()).or_default();
         let was_shown = apps.get(id).is_some_and(|launcher| launcher.shown);
         let shown = visible.unwrap_or(was_shown);
-        let is_new = if shown { !was_shown } else { !apps.contains_key(id) };
-        let others = apps.values().filter(|other| other.shown == shown && (shown || !other.closed));
-        if is_new && others.count() >= PER_SENDER {
+        // One whose row still has to be taken away takes up no room until it has a value.
+        let takes_room = |launcher: &Launcher| launcher.shown == shown && (shown || launcher.last.is_some());
+        let is_new = apps.get(id).is_none_or(|launcher| !takes_room(launcher));
+        if is_new && apps.values().filter(|other| takes_room(other)).count() >= PER_SENDER {
             REFUSED.call_once(|| tracing::warn!("a program shows progress for more apps than there is room for"));
             return None;
         }
@@ -215,5 +216,22 @@ mod tests {
         assert!(all.leaves(":1.1") && all.is_unseen(":1.1"));
         all.take(&(":1.1".into(), "app1".into()));
         assert!(all.leaves(":1.1") && !all.is_unseen(":1.1"));
+    }
+
+    #[test]
+    fn values_of_apps_that_were_hidden_have_a_limit() {
+        let mut all = Launchers::default();
+        for n in 0..1000 {
+            let key = (":1.1".to_owned(), format!("app{n}"));
+            assert!(is_due(&mut all, ":1.1", n, Some(true), Some(0.1)));
+            all.take(&key);
+            assert!(is_due(&mut all, ":1.1", n, Some(false), None));
+            assert!(!is_due(&mut all, ":1.1", n, None, Some(0.2)));
+            assert!(matches!(all.take(&key), [Some(Change::Close(_)), None]), "the row goes, whatever else is kept");
+        }
+        assert_eq!(all.0[":1.1"].len(), PER_SENDER);
+        // Another program has room of its own.
+        assert!(!is_due(&mut all, ":1.2", 0, None, Some(0.5)));
+        assert_eq!(all.0[":1.2"].len(), 1);
     }
 }

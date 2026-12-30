@@ -52,9 +52,10 @@ struct Record {
     resident: bool,
     live: bool,
     activity: bool,
-    /// What was sent under this number and is not told yet. Whatever is done with the number until then is done with the one
-    /// before it.
-    untold: u32,
+    /// Counts up with everything that is sent. The user can still see what this one takes the place of.
+    turn: u64,
+    /// The turn of the first of those that took the place of each other. One before that had this number by chance.
+    since: u64,
     script: Option<Script>,
     _expiry: Option<zbus::Task<()>>,
 }
@@ -62,6 +63,9 @@ struct Record {
 #[derive(Default)]
 struct Registry {
     next: u32,
+    turn: u64,
+    /// Numbers of which signals are still on their way.
+    said: Vec<u32>,
     replayed: BTreeMap<u32, String>,
     records: BTreeMap<u32, Record>,
     hints: Hints,
@@ -74,7 +78,9 @@ impl Registry {
         let allowed =
             |r: &Record| daemon || r.owner == owner || r.script.as_ref().is_some_and(|s| s.left && &*s.name == name);
         // A sender may outlive the shell or wait longer than a one-shot activity stays visible.
-        if replaces != 0 && self.records.get(&replaces).is_none_or(allowed) {
+        // What is still said of the last one with a number would count for a new one.
+        let is_free = |r: Option<&Record>| r.map_or(!self.said.contains(&replaces), allowed);
+        if replaces != 0 && is_free(self.records.get(&replaces)) {
             // Never drop a reservation. When full, issue a fresh number for an unknown replay.
             if replaces <= self.next || self.replayed.contains_key(&replaces) {
                 return replaces;
@@ -93,7 +99,8 @@ impl Registry {
         }
         loop {
             self.next = self.next.wrapping_add(1).max(1);
-            if self.replayed.remove(&self.next).is_none() && !self.records.contains_key(&self.next) {
+            let is_free = !self.records.contains_key(&self.next) && !self.said.contains(&self.next);
+            if self.replayed.remove(&self.next).is_none() && is_free {
                 return self.next;
             }
         }
@@ -122,15 +129,33 @@ impl Registry {
         self.remove(oldest).map(|record| (oldest, record))
     }
 
-    /// Whether one that is about to be told is still there.
-    fn is_told(&mut self, id: u32) -> bool {
-        let record = self.records.get_mut(&id);
-        record.map(|record| record.untold = record.untold.saturating_sub(1)).is_some()
+    /// The one of this turn, or what has taken its place.
+    fn after(&self, id: u32, turn: u64) -> Option<&Record> {
+        self.records.get(&id).filter(|record| record.since <= turn)
     }
 
     fn remove(&mut self, id: u32) -> Option<Record> {
         self.hints.forget(id);
         self.records.remove(&id)
+    }
+}
+
+/// Something is said of a number for as long as this is there. Nobody gets it anew meanwhile.
+struct Says(Shared, u32);
+
+impl Says {
+    fn new(records: &Shared, registry: &mut Registry, id: u32) -> Self {
+        registry.said.push(id);
+        Self(records.clone(), id)
+    }
+}
+
+impl Drop for Says {
+    fn drop(&mut self) {
+        let mut registry = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = registry.said.iter().position(|id| *id == self.1) {
+            registry.said.swap_remove(at);
+        }
     }
 }
 
@@ -196,6 +221,7 @@ impl Endpoint {
         }
         let mut notice = Box::new(Notice {
             id: Id::Number(0),
+            turn: 0,
             app: (!app.is_empty() && app.len() <= NAMED).then(|| app.into()),
             app_name: text::line(app_name, text::TITLE).into(),
             app_icon: picture(app_icon),
@@ -229,11 +255,16 @@ impl Endpoint {
             let mut registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
             let id = registry.number(&owner, replaces_id, &notice.app_name, &tag, daemon);
             let same = registry.records.get(&id).is_some_and(|r| r.owner == owner);
-            notice.id = Id::Number(id);
+            registry.turn += 1;
+            let turn = registry.turn;
+            (notice.id, notice.turn) = (Id::Number(id), turn);
             let now = Instant::now();
             let mut live = registry.hints.read(id, &owner, &notice, &hints, expire_timeout, now);
-            if same && let Some(item) = &mut live {
-                item.grace = None;
+            if let Some(item) = &mut live {
+                item.turn = turn;
+                if same {
+                    item.grace = None;
+                }
             }
             let mut running = live.as_ref().is_some_and(|item| !item.state.ended());
             if running && !registry.can_run(id, &owner) {
@@ -249,7 +280,7 @@ impl Endpoint {
             });
             let cancelled = live.as_ref().is_some_and(|item| item.state == live::State::Cancelled);
             let evicted = if cancelled { None } else { registry.make_room(id, &owner) };
-            let untold = registry.records.get(&id).map_or(0, |before| before.untold) + 1;
+            let since = registry.records.get(&id).map_or(turn, |before| before.since);
             let record = Record {
                 sent: now,
                 owner,
@@ -258,7 +289,8 @@ impl Endpoint {
                 resident: notice.stays || running,
                 live: running,
                 activity: live.is_some(),
-                untold,
+                turn,
+                since,
                 script,
                 _expiry: None,
             };
@@ -278,14 +310,18 @@ impl Endpoint {
         // Check after registration, while a one-shot caller is still waiting for its reply.
         let running = live.as_ref().is_some_and(|item| !item.state.ended());
         if (running || has_keys && !daemon) && !live::connected(bus, sender.as_str()).await.unwrap_or(false) {
-            self.records.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-            if running {
+            // Without one its departure has been told already.
+            let is_there = self.records.lock().unwrap_or_else(|e| e.into_inner()).remove(id).is_some();
+            if running && is_there {
                 let _ = self.out.send(Delivery::Live(Change::Close(Source::Notice(id)), None)).await;
-            } else {
+            } else if live.is_none() && is_there {
                 let _ = self.out.send(Delivery::Notice(Event::Gone(Id::Number(id)))).await;
                 closed(bus, id, CloseReason::Dismissed).await;
             }
-            return Ok(id);
+            // How something ended is still true.
+            if running || live.is_none() {
+                return Ok(id);
+            }
         }
         let event = match live {
             Some(item) => Delivery::Live(Change::Set(Box::new(item)), Some(notice)),
@@ -519,9 +555,9 @@ impl Server {
     pub fn publish(&self, rows: live::Rows) {
         self.screen.publish(&self.bus, rows);
     }
-    pub async fn press(&self, source: &Source, key: &str, token: Option<&str>) {
+    pub async fn press(&self, source: &Source, turn: u64, key: &str, token: Option<&str>) {
         match source {
-            Source::Notice(id) => self.act(*id, key, token).await,
+            Source::Notice(id) => self.act(*id, turn, key, token).await,
             Source::Job(path, modern) => self.jobs.press(&self.bus, path, *modern, key).await,
             _ => {}
         }
@@ -583,13 +619,12 @@ impl Server {
         hear: &impl Fn(Event),
         live: &impl Fn(Change, Option<Box<Notice>>),
     ) {
-        let is_there = |id| self.records.lock().unwrap_or_else(|e| e.into_inner()).is_told(id);
         let (mut change, mut notice) = match delivery {
             Delivery::Notice(event) => {
                 // One that has gone meanwhile was told to be gone, or is after this.
                 if let Event::Shown(notice) = &event
                     && let Id::Number(id) = notice.id
-                    && !is_there(id)
+                    && self.records.lock().unwrap_or_else(|e| e.into_inner()).after(id, notice.turn).is_none()
                 {
                     return;
                 }
@@ -610,21 +645,27 @@ impl Server {
         if let Change::Set(item) = &mut change
             && let Source::Notice(id) = item.source
         {
-            let is_there = is_there(id);
             // A departure can also win while the delivery waits for channel space.
             if !item.state.ended() {
                 let registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(record) = registry.records.get(&id) else { return };
+                let Some(record) = registry.after(id, item.turn) else { return };
                 if record.owner != item.owner {
                     return;
                 }
                 if record.script.as_ref().is_some_and(|s| s.left) {
                     departed = Some(item.owner.clone());
                 }
-            } else if !is_there && let Some(notice) = &mut notice {
+            } else {
+                let registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
                 // How it ended is still true, but nobody hears its buttons.
-                notice.buttons.clear();
-                notice.opens = None;
+                if registry.after(id, item.turn).is_none_or(|record| record.keys.is_empty()) {
+                    item.actions.clear();
+                    item.opens = false;
+                    if let Some(notice) = &mut notice {
+                        notice.buttons.clear();
+                        notice.opens = None;
+                    }
+                }
             }
             if let Some(id) = self.app(apps, &item.owner).await {
                 item.app.clone_from(id);
@@ -663,8 +704,8 @@ impl Server {
     ) {
         streams.signals.with(|signals| signals.launchers.left(&owner));
         self.jobs.left(&self.bus, &owner).await;
-        let mut gone = Vec::new();
-        {
+        let (mut gone, mut unheard) = (Vec::new(), Vec::new());
+        let gone: Vec<_> = {
             let mut registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
             for (&id, record) in &mut registry.records {
                 if record.owner != owner {
@@ -695,15 +736,22 @@ impl Server {
                         },
                         "retire one-shot notification",
                     ));
-                } else if record.live || !record.keys.is_empty() {
+                } else if record.live || !record.keys.is_empty() && !record.activity {
                     gone.push((id, record.live));
+                } else if !record.keys.is_empty() {
+                    record.keys.clear();
+                    unheard.push(id);
                 }
             }
             for &(id, _) in &gone {
                 registry.remove(id);
             }
-        }
-        for (id, running) in gone {
+            gone.into_iter().map(|(id, running)| (Says::new(&self.records, &mut registry, id), running)).collect()
+        };
+        // How something ended outlives who said it.
+        unheard.into_iter().for_each(|id| hear(Event::Unheard(Id::Number(id))));
+        for (says, running) in gone {
+            let id = says.1;
             closed(&self.bus, id, CloseReason::Dismissed).await;
             if !running {
                 hear(Event::Gone(Id::Number(id)));
@@ -712,35 +760,37 @@ impl Server {
         live(Change::Left(owner), None);
     }
 
-    pub async fn end(&self, id: u32, why: End) {
-        let is_ended = {
+    /// Ends what the user has seen, which is the one of this turn. What has taken its place meanwhile is still to be shown.
+    pub async fn end(&self, id: u32, turn: u64, why: End) {
+        let says = {
             let mut registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
-            registry.records.get(&id).is_some_and(|record| record.untold == 0) && registry.remove(id).is_some()
+            if registry.records.get(&id).is_none_or(|record| record.turn != turn) {
+                return;
+            }
+            registry.remove(id);
+            Says::new(&self.records, &mut registry, id)
         };
-        if is_ended {
-            closed(
-                &self.bus,
-                id,
-                match why {
-                    End::Expired => CloseReason::Expired,
-                    End::Dismissed => CloseReason::Dismissed,
-                },
-            )
-            .await;
-        }
+        let why = match why {
+            End::Expired => CloseReason::Expired,
+            End::Dismissed => CloseReason::Dismissed,
+        };
+        closed(&self.bus, says.1, why).await;
     }
-    pub async fn act(&self, id: u32, key: &str, token: Option<&str>) {
-        let resident = {
-            let records = self.records.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(record) = records.records.get(&id).filter(|r| r.keys.iter().any(|k| k == key)) else { return };
-            record.resident
+
+    /// Says that a button was pressed on the one of this turn. It is a press as well for what has taken the place of that.
+    pub async fn act(&self, id: u32, turn: u64, key: &str, token: Option<&str>) {
+        let (resident, _says) = {
+            let mut registry = self.records.lock().unwrap_or_else(|e| e.into_inner());
+            let record = registry.after(id, turn).filter(|record| record.keys.iter().any(|own| own == key));
+            let Some(resident) = record.map(|record| record.resident) else { return };
+            (resident, Says::new(&self.records, &mut registry, id))
         };
         if let Some(token) = token {
             let _ = self.bus.emit_signal(None::<()>, OBJECT_PATH, BUS_NAME, "ActivationToken", &(id, token)).await;
         }
         let _ = self.bus.emit_signal(None::<()>, OBJECT_PATH, BUS_NAME, "ActionInvoked", &(id, key)).await;
         if !resident {
-            self.end(id, End::Dismissed).await;
+            self.end(id, turn, End::Dismissed).await;
         }
     }
 }
@@ -1008,18 +1058,19 @@ mod tests {
 
     #[test]
     fn what_replaces_a_notice_is_told_after_the_end_of_the_one_before() {
-        let ids = Mutex::new(Vec::new());
         let sends = async |address: &str| {
             let app = connect(address).await;
             let first = notify(&app, 0, "First", &[]).await;
             assert_eq!(notify(&app, first, "Second", &["open", "Open"]).await, first);
-            ids.lock().unwrap().push(first);
             app
         };
         // The user has the first one away while the second waits.
         let ends = |server: &Server, event: &Event| {
-            if matches!(event, Event::Shown(notice) if &*notice.title == "First") {
-                async_io::block_on(server.end(ids.lock().unwrap()[0], End::Dismissed));
+            if let Event::Shown(notice) = event
+                && &*notice.title == "First"
+                && let Id::Number(id) = notice.id
+            {
+                async_io::block_on(server.end(id, notice.turn, End::Dismissed));
             }
         };
         let (_app, all) = told(async |_| {}, sends, ends);
@@ -1049,5 +1100,148 @@ mod tests {
             _ => "other",
         });
         assert_eq!(own.collect::<Vec<_>>(), ["set", "left"]);
+    }
+
+    async fn close(from: &Connection, id: u32) {
+        from.call_method(Some(BUS_NAME), OBJECT_PATH, Some(BUS_NAME), "CloseNotification", &id).await.unwrap();
+    }
+
+    #[test]
+    fn a_number_that_is_used_once_more_is_not_what_had_it_before() {
+        for is_press in [false, true] {
+            let sends = async |address: &str| {
+                let app = connect(address).await;
+                let id = notify(&app, 0, "Old", &["open", "Open"]).await;
+                close(&app, id).await;
+                app.close().await.unwrap();
+                let next = connect(address).await;
+                assert_eq!(notify(&next, id, "New", &["open", "Delete"]).await, id);
+                next
+            };
+            // The user still sees the old one, and does something with it.
+            let ends = |server: &Server, event: &Event| {
+                assert!(!matches!(event, Event::Shown(notice) if &*notice.title == "Old"), "it had gone before that");
+                if let Event::Gone(Id::Number(id)) = event {
+                    let old = async {
+                        if is_press {
+                            server.act(*id, 1, "open", None).await
+                        } else {
+                            server.end(*id, 1, End::Dismissed).await
+                        }
+                    };
+                    async_io::block_on(old);
+                    assert!(server.records.lock().unwrap().records.contains_key(id));
+                }
+            };
+            let (_app, all) = told(async |_| {}, sends, ends);
+            assert!(all.iter().any(|it| matches!(it, Ok(Event::Shown(it)) if &*it.title == "New")));
+        }
+    }
+
+    #[test]
+    fn no_new_notice_gets_a_number_of_which_something_is_still_said() {
+        let records = Shared::default();
+        let number = |replaces| records.lock().unwrap().number(":1.1", replaces, "Boats", &None, false);
+        assert_eq!((number(0), number(1)), (1, 1));
+        let says = Says::new(&records, &mut records.lock().unwrap(), 1);
+        let next = number(1);
+        assert_ne!(next, 1);
+        drop(says);
+        assert_eq!(number(1), 1);
+    }
+
+    #[test]
+    fn how_something_ended_outlives_who_said_it() {
+        for is_late in [false, true] {
+            crate::bus::tests::private(async |address| {
+                let (server, streams) = Server::start(Builder::address(address).unwrap()).await.unwrap();
+                let app = connect(address).await;
+                let owner = app.unique_name().unwrap().to_string();
+                let endpoint = server.bus.object_server().interface::<_, Endpoint>(OBJECT_PATH).await.unwrap();
+                // The object server cannot answer until the departure is known.
+                let stalled = if is_late { Some(endpoint.get_mut().await) } else { None };
+                let fields = [("x-dwerg-live", Value::from("task")), ("x-dwerg-live-state", "done".into())];
+                let buttons = ["default", "Open", "again", "Build again"];
+                let body = ("Terminal", 0_u32, "", "Build", "", &buttons[..], HashMap::from(fields), 0_i32);
+                let call = Message::method_call(OBJECT_PATH, "Notify").unwrap().interface(BUS_NAME).unwrap();
+                app.send(&call.destination(BUS_NAME).unwrap().build(&body).unwrap()).await.unwrap();
+                let (send, receive) = async_channel::unbounded();
+                let hear = |event| send.try_send(Ok(event)).unwrap();
+                let live = |change, _| send.try_send(Err(change)).unwrap();
+                let check = async {
+                    let next = async || receive.recv().await.unwrap();
+                    if is_late {
+                        app.close().await.unwrap();
+                        crate::bus::tests::left(&connect(address).await, &owner).await;
+                        drop(stalled);
+                        let first = next().await;
+                        assert!(
+                            matches!(first, Err(Change::Set(it)) if it.state.ended() && it.actions.is_empty() && !it.opens)
+                        );
+                        return;
+                    }
+                    assert!(matches!(next().await, Err(Change::Set(it)) if it.state.ended() && it.opens));
+                    app.close().await.unwrap();
+                    assert!(matches!(next().await, Ok(Event::Unheard(Id::Number(1)))));
+                    assert!(matches!(next().await, Err(Change::Left(who)) if who == owner));
+                    assert!(server.records.lock().unwrap().records[&1].keys.is_empty());
+                };
+                or(check, async {
+                    server.follow(streams, &hear, &live).await.unwrap();
+                    panic!("server stopped");
+                })
+                .await;
+            });
+        }
+    }
+
+    #[test]
+    fn who_was_told_of_is_heard_to_leave_however_many_others_do() {
+        use crate::bus::tests::owned;
+        for is_told in [false, true] {
+            let mut all = signals();
+            for n in 0..MAX_UNSEEN {
+                all.put(&update(&format!(":1.{n}"), true));
+                all.put(&owned(&format!(":1.{n}"), ""));
+            }
+            // It is taken off the queue, and its app is asked for.
+            let Some(Signal::Launcher(key)) = all.waiting.pop_front() else { panic!("nothing is due") };
+            if is_told {
+                assert!(all.launchers.take(&key)[1].is_some());
+            }
+            all.put(&update(":1.64", true));
+            all.put(&owned(":1.64", ""));
+            if !is_told {
+                assert!(all.launchers.take(&key)[1].is_none());
+            }
+            let leaves =
+                |name: &str| all.waiting.iter().any(|it| matches!(it, Signal::Left { owner, .. } if owner == name));
+            assert_eq!(leaves(":1.0"), is_told);
+            assert!(leaves(":1.1") && leaves(":1.64"));
+        }
+    }
+
+    #[test]
+    fn a_launcher_that_found_no_room_is_shown_when_another_is_hidden() {
+        let mut all = signals();
+        let show = |n: usize, is_shown: bool| {
+            let fields = HashMap::from([("progress-visible", Value::from(is_shown))]);
+            let body = (format!("application://a{n}.desktop"), fields);
+            crate::bus::tests::signal(":1.1", ["/launcher", LAUNCHER, "Update"], &body)
+        };
+        for n in 0..8 {
+            all.put(&show(n, true));
+            let Some(Signal::Launcher(key)) = all.waiting.pop_front() else { panic!("nothing is due") };
+            assert!(all.launchers.take(&key)[1].is_some());
+        }
+        all.put(&show(8, true));
+        assert!(all.waiting.is_empty());
+        all.put(&show(0, false));
+        all.put(&show(8, true));
+        for (name, at) in [("a0", 0), ("a8", 1)] {
+            let Some(Signal::Launcher(key)) = all.waiting.pop_front() else { panic!("nothing is due") };
+            assert_eq!(key.1, name);
+            assert!(all.launchers.take(&key)[at].is_some());
+        }
     }
 }

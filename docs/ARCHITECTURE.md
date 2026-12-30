@@ -284,7 +284,7 @@ crates/
   dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, chrono, clap, ttfx, cosmic-text, libc, moxcms (ICC), image, input, theme, nd-icons, resvg, tempfile, xcursor
   dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, settings, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
   dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
-  dwerg-calls      calls whose answer comes from who was asked            serde, zbus
+  dwerg-calls      calls whose answer comes from who was asked            futures-lite, serde, zbus
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     anim, ui, protocol, services, settings, setup, theme, nd-icons, image, resvg, serde, serde_json
@@ -297,7 +297,7 @@ crates/
   dwerg-session    the systemd session, its end, restore, report, housekeeping   settings (which programs start with it), theme (what Qt has), async-channel, futures-lite, rustix, zbus, libc (terminal signals for live)
   dwerg-store      the app store without windows: sources, engines        settings, async-channel, blocking, flate2, fspec-gate (what a built package gives the rights of root), quick-xml, rustix, ruzstd, serde_json, sha2, tar, ureq, url
   dwerg-curtain    what outlives the change between login and session      libc, rustix, serde, serde_json, tempfile
-  dwerg-portal     the portal backend                                     calls, protocol, settings, theme, async-channel, futures-lite, gbm, image, pipewire, reis, rustix, serde, serde_json, wayland-client, wayland-protocols, xkbcommon, zbus
+  dwerg-portal     the portal backend                                     calls, protocol, settings, theme, async-channel, async-lock, futures-lite, gbm, image, pipewire, reis, rustix, serde, serde_json, wayland-client, wayland-protocols, xkbcommon, zbus
   dwerg-plugin-api local installation and manifests                     rustix, serde, toml
   dwerg-plugin-host  QuickJS and its sandbox, one process per evaluation   landlock, libc, rquickjs, seccompiler
   dwerg-test       virtual clock, scripted clients, golden images, gates  bus, comp, render
@@ -321,15 +321,17 @@ and its tests in its own directory. A new module costs one line in `state.rs`, w
 One async stack: async-io, with GPUI's executor in the shell and zbus' own on the compositor's `bus` thread. No tokio. The compositor itself knows no D-Bus: `dwerg-comp` has the trait and the end of the queue, and `dwerg-bus` the rest.
 It locks, unlocks and draws without a bus, with one that goes away, and with one that never answers.
 
-**Signals are taken off a connection as they come,** by `bus::hear` in `dwerg-services`. zbus reads a connection with one task, which waits while the queue of one stream is full, and answers to calls come by that same task. Whoever asks something while its own stream is full waits for ever. So one task per reader takes the signals into an inbox and never waits.
+**Signals are taken off a connection as they come,** by `signals::hear` in `dwerg-calls`. zbus reads a connection with one task, which waits while the queue of one stream is full, and answers to calls come by that same task. Whoever asks something while its own stream is full waits for ever. So one task per reader takes the signals into an inbox and never waits.
 
+* A reader that has to know who a signal is from uses `hear_from`. It follows who has the name between the signals, and lets in only what that connection and the bus say. The sender in a rule is not enough: any program can send a signal to one connection alone.
+* A notification is known by the connection that shows it and its number (`notices::Shown`), since numbers begin again after a restart. What is said of it before the answer with its number is kept under the question.
 * All rules of a reader go into one `hear`, which joins them by the position in which they came. Two of them have no order between each other, and a departure could overtake what its sender said.
-* An inbox has a limit in number and in size, and merges or drops only what is superseded for the same subject: the last value of one property, an update of one launcher, a row that was hidden before anybody saw it. What one sender or one notification says never decides what is kept of another.
+* An inbox has a limit in number and in size, and merges or drops only what is superseded for the same subject: the last value of one property, an update of one launcher, a row that was hidden before anybody saw it. What one sender or one notification says never decides what is kept of another, with one exception: of launchers that came and left before anybody looked, the last 64 are shown.
 * Who has nothing here is not heard to leave. Whatever is registered for a connection asks after that whether it is still there, so a departure that came first is not missed.
 * What cannot be merged is asked for again, and only that: the objects of BlueZ, the players there are, the state of one transfer, a notification that could have ended unheard.
-* A limit that can still turn something away is one for each sender (a launcher's ninth app), or beyond what a person does (256 different buttons pressed before the first is read), and is a line in the log.
+* A limit that can still turn something away is one for each sender (a launcher's ninth app, an app's 65th notification through the portal), or beyond what a person does (256 different buttons pressed before the first is read), and is a line in the log.
 * Signals that come before `hear` returns can be missing, so a reader asks what is there after it.
-* A reader that waits for nothing else between two signals can have its stream without an inbox, as those of `dwerg-portal` do.
+* A reader that asks nothing on the same connection between two signals can have its stream without an inbox.
 
 **Settings** come in three layers: the default in code, then what plugins have set (`~/.local/state/dwerg/plugin-settings.toml`, written by
 the shell), then the user's own file (`~/.config/dwerg/settings.toml`). Both processes read both files on a worker and swap the merged

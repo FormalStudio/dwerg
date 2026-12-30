@@ -22,7 +22,7 @@ pub use enterprise::{
 
 use crate::{
     bus::name_of,
-    notify::{self, Notification, Press, Presses},
+    notify::{self, Notification, Press, Presses, Shown},
 };
 
 pub(crate) const SERVICE: &str = "org.freedesktop.NetworkManager";
@@ -130,7 +130,7 @@ impl Watched for Reaches {
 struct Told {
     through: OwnedObjectPath,
     /// Its notification, or 0 once it is away.
-    notice: u32,
+    notice: Shown,
     checks: String,
 }
 
@@ -227,7 +227,7 @@ pub async fn tell(system: &Connection, user: &Connection) -> zbus::Result<()> {
                     && (is_over || through != Some(&of.through))
                 {
                     tries = 0;
-                    notify::close(user, std::mem::take(&mut of.notice)).await;
+                    notify::close(user, &std::mem::take(&mut of.notice)).await;
                 }
                 if told.as_ref().is_some_and(|of| through != Some(&of.through)) {
                     told = None;
@@ -250,13 +250,13 @@ pub async fn tell(system: &Connection, user: &Connection) -> zbus::Result<()> {
                         ..Notification::default()
                     };
                     match notify::show(user, what).await {
-                        0 => untold = Some(reach),
+                        shown if shown.is_none() => untold = Some(reach),
                         notice => told = Some(Told { through: through.clone(), notice, checks }),
                     }
                 }
             }
             Some(Happened::Pressed(Press { notice, action, token })) => {
-                let Some(of) = told.as_ref().filter(|of| of.notice != 0 && of.notice == notice) else { continue };
+                let Some(of) = told.as_ref().filter(|of| of.notice == notice) else { continue };
                 if action != SIGN_IN[0] && action != "default" {
                     continue;
                 }

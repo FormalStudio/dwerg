@@ -317,6 +317,11 @@ impl Notifications {
                         self.forget(number, cx);
                     }
                 }
+                Event::Unheard(id) => {
+                    if let Some(number) = self.number_of(&id) {
+                        self.goes_unheard(number, cx);
+                    }
+                }
                 // What a picture was read from can be large, and goes with that.
                 Event::Shown(mut notice) => match notice.picture.take_if(|it| !matches!(it, Picture::Icon(_))) {
                     None => self.take_in(*notice, None, cx),
@@ -338,6 +343,22 @@ impl Notifications {
                 },
             }
         }
+    }
+
+    /// It stays as it is, without what nobody hears any more.
+    fn goes_unheard(&mut self, number: u64, cx: &mut Context<Self>) {
+        let Some(before) = self.get(number) else { return };
+        let mut notice = Notice::clone(&before.notice);
+        notice.buttons.clear();
+        notice.opens = None;
+        let kept = Kept { notice: Rc::new(notice), ..before.clone() };
+        // It is no news, and not heard again.
+        if self.rang.as_ptr() == Rc::as_ptr(&before.notice) {
+            self.rang = Rc::downgrade(&kept.notice);
+        }
+        self.store.change(&kept);
+        self.queue.change(&kept);
+        cx.notify();
     }
 
     fn number_of(&self, id: &Id) -> Option<u64> {
@@ -534,8 +555,8 @@ impl Notifications {
 
     /// Tells who sent it that it has ended.
     fn end(&self, kept: &Kept, why: End, cx: &App) {
-        let (Some(server), id) = (self.server.clone(), kept.notice.id.clone()) else { return };
-        cx.background_spawn(async move { server.end(&id, why).await }).detach();
+        let (Some(server), id, turn) = (self.server.clone(), kept.notice.id.clone(), kept.notice.turn) else { return };
+        cx.background_spawn(async move { server.end(&id, turn, why).await }).detach();
     }
 
     /// The user puts one away.
@@ -708,6 +729,7 @@ impl Notifications {
                 self.last += 1;
                 let notice = Notice {
                     id: MISSED,
+                    turn: 0,
                     app: None,
                     app_name: "".into(),
                     app_icon: None,
@@ -758,6 +780,7 @@ fn screenshot_notice(saved: Option<(PathBuf, bool)>) -> Notice {
     };
     Notice {
         id: SCREENSHOT,
+        turn: 0,
         app: None,
         app_name: "".into(),
         app_icon: None,

@@ -2,7 +2,7 @@
 
 use async_channel::Sender;
 use dwerg_protocol::client::dwerg_desktop_v1::FieldState;
-use dwerg_services::bus::{Inbox, hear};
+use dwerg_services::bus::{Inbox, hear_from};
 use dwerg_ui::gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px, size,
@@ -87,6 +87,8 @@ impl Inbox for Says {
     fn put(&mut self, message: &zbus::Message) {
         let body = message.body();
         match message.header().member().map(|member| member.as_str()) {
+            // What another input method had to choose from has gone with it.
+            Some("NameOwnerChanged") => *self = Self { show: Some(false), cursor: None },
             Some("ShowLookupTable") => self.show = body.deserialize().ok().or(self.show),
             Some("UpdateLookupTableCursor") => self.cursor = body.deserialize().ok().or(self.cursor),
             _ => {}
@@ -103,7 +105,7 @@ impl Says {
 async fn listen(bus: &Connection, tx: Sender<Message>) -> zbus::Result<()> {
     bus.object_server().at(PATH, Input(tx.clone())).await?;
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(SENDER)?.path("/kimpanel")?.interface(SENDER)?;
-    let mut signals = hear(bus, [rule.build()], Says::default()).await?;
+    let mut signals = hear_from(bus, SENDER, [rule.build()], Says::default()).await?;
     bus.request_name(PANEL).await?;
     bus.emit_signal(None::<&str>, PATH, PANEL, "PanelCreated", &()).await?;
     while let Some(msg) = signals.next_of(Says::take).await {

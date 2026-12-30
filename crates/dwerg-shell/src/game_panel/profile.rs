@@ -1,5 +1,5 @@
 use crate::model::Desktop;
-use dwerg_services::bus::{Inbox, hear};
+use dwerg_services::bus::{Inbox, hear_from};
 use dwerg_settings::{GamePower, GameRefresh, NotWritten, OverlayPlane, Settings, Tearing, Value, write, write_app};
 use dwerg_ui::gpui::{App, AppContext};
 use std::{
@@ -13,7 +13,7 @@ use std::{
     },
     task::Poll,
 };
-use zbus::{MatchRule, Message, message::Type};
+use zbus::{Connection, MatchRule, Message, message::Type};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Row {
@@ -163,7 +163,8 @@ impl Power {
         self.held = Some((id, mode, stop));
         cx.background_spawn(async move {
             let profile = if mode == GamePower::Performance { "performance" } else { "power-saver" };
-            if let Err(error) = hold(profile, ended, overridden).await {
+            let holds = async { hold(&dwerg_services::bus::system().await?, profile, ended, overridden).await };
+            if let Err(error) = holds.await {
                 tracing::debug!("power profile: {error}");
             }
         })
@@ -171,12 +172,15 @@ impl Power {
     }
 }
 
+/// The daemon that gave a hold, and its number there. After a restart the daemon counts from the start.
+type Hold = (String, u32);
+
 /// Whether the daemon has let go of a hold because the user chose a profile. It answers who holds one before it says anything
 /// of that hold, so of what comes before our number is known only the newest can be ours.
 #[derive(Default)]
 struct Releases {
-    ours: Option<u32>,
-    early: VecDeque<u32>,
+    ours: Option<Hold>,
+    early: VecDeque<Hold>,
     is_released: bool,
 }
 
@@ -184,31 +188,41 @@ const MAX_EARLY: usize = 256;
 
 impl Inbox for Releases {
     fn put(&mut self, message: &Message) {
-        let Ok(cookie) = message.body().deserialize::<u32>() else { return };
+        let header = message.header();
+        let (Some(daemon), Ok(cookie)) = (header.sender(), message.body().deserialize::<u32>()) else { return };
+        let hold = (daemon.to_string(), cookie);
         if self.ours.is_some() {
-            self.is_released |= self.ours == Some(cookie);
+            self.is_released |= self.ours.as_ref() == Some(&hold);
             return;
         }
         if self.early.len() == MAX_EARLY {
             self.early.pop_front();
         }
-        self.early.push_back(cookie);
+        self.early.push_back(hold);
     }
 }
 
-async fn hold(profile: &str, ended: async_channel::Receiver<()>, overridden: Arc<AtomicBool>) -> zbus::Result<()> {
-    let bus = dwerg_services::bus::system().await?;
-    let name = "org.freedesktop.UPower.PowerProfiles";
-    let daemon = zbus::Proxy::new(&bus, name, "/org/freedesktop/UPower/PowerProfiles", name).await?;
-    let rule = MatchRule::builder().msg_type(Type::Signal).sender(name)?.interface(name)?;
-    let mut releases = hear(&bus, [rule.member("ProfileReleased")?.build()], Releases::default()).await?;
+const DAEMON: &str = "org.freedesktop.UPower.PowerProfiles";
+const PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
+
+async fn hold(
+    bus: &Connection,
+    profile: &str,
+    ended: async_channel::Receiver<()>,
+    overridden: Arc<AtomicBool>,
+) -> zbus::Result<()> {
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(DAEMON)?.interface(DAEMON)?;
+    let rule = rule.member("ProfileReleased")?.build();
+    let mut releases = hear_from(bus, DAEMON, [rule], Releases::default()).await?;
     if ended.is_closed() || overridden.load(Ordering::Acquire) {
         return Ok(());
     }
-    let cookie: u32 = daemon.call("HoldProfile", &(profile, "Playing a game", "dwerg")).await?;
+    let what = &(profile, "Playing a game", "dwerg");
+    let held = bus.call_method(Some(DAEMON), PATH, Some(DAEMON), "HoldProfile", what).await?;
+    let ours: Hold = (held.header().sender().map(ToString::to_string).unwrap_or_default(), held.body().deserialize()?);
     releases.with(|all| {
-        all.ours = Some(cookie);
-        all.is_released = std::mem::take(&mut all.early).contains(&cookie);
+        all.is_released = std::mem::take(&mut all.early).contains(&ours);
+        all.ours = Some(ours.clone());
     });
     let mut ended = pin!(ended.recv());
     let mut released = pin!(releases.next_of(|all| all.is_released.then_some(())));
@@ -227,7 +241,8 @@ async fn hold(profile: &str, ended: async_channel::Receiver<()>, overridden: Arc
         overridden.store(true, Ordering::Release);
         return Ok(());
     }
-    daemon.call("ReleaseProfile", &(cookie,)).await
+    // Another daemon can have given the number to somebody else.
+    bus.call_method(Some(&*ours.0), PATH, Some(DAEMON), "ReleaseProfile", &(ours.1,)).await.map(drop)
 }
 
 #[cfg(test)]

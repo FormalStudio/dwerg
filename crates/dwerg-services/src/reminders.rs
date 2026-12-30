@@ -17,7 +17,7 @@ use zbus::Connection;
 use crate::{
     clock::ClockFormat,
     feeds::{read_kept, write_kept},
-    notify::{Notification, Presses, show},
+    notify::{Notification, Presses, Shown, show},
 };
 
 /// How long Snooze is, in seconds.
@@ -184,12 +184,12 @@ pub async fn tell<C: Clock>(
 ) -> zbus::Result<()> {
     enum Happened {
         Changed(Coming),
-        Pressed(u32, String),
+        Pressed(Shown, String),
         Due,
     }
     let mut presses = Presses::new(user).await?;
     let mut queue = Queue { kept: read_kept(&file), file, all: Vec::new() };
-    let mut told: HashMap<u32, Reminder> = HashMap::new();
+    let mut told: HashMap<Shown, Reminder> = HashMap::new();
     let Ok(Coming { all, mut format }) = changes.recv().await else { return Ok(()) };
     queue.all = all;
     loop {
@@ -205,7 +205,7 @@ pub async fn tell<C: Clock>(
             };
             let notice = show(user, what).await;
             told.retain(|_, one| one.ends.max(one.at) + 86_400 > now);
-            if notice != 0 {
+            if !notice.is_none() {
                 told.insert(notice, one);
             }
         }

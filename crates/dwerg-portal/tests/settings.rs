@@ -378,3 +378,27 @@ fn the_first_call_behind_the_name_is_answered() {
         assert!(block_on(futures_lite::future::or(asks, late)));
     }
 }
+
+#[test]
+fn many_changes_of_gtk_hold_up_no_answer() {
+    let home = tempfile::tempdir().unwrap();
+    write(home.path(), "[appearance]\nstyle = \"dark\"\n");
+    let desk = Desk::start(home.path());
+    assert!(desk.read(LOOK, "color-scheme").is_ok());
+    let to = SignalEmitter::new(&desk.gtk, PATH).unwrap();
+    block_on(async {
+        for size in 0..512_u32 {
+            Gtk::setting_changed(&to, GNOME, "font-name", size.into()).await.unwrap();
+        }
+        zbus::fdo::DBusProxy::new(&desk.gtk).await.unwrap().get_id().await.unwrap();
+        let answer = async {
+            let body = (LOOK, "color-scheme");
+            desk.app.call_method(Some(NAME), PATH, Some(INTERFACE), "Read", &body).await.unwrap();
+        };
+        let late = async {
+            async_io::Timer::after(Duration::from_secs(5)).await;
+            panic!("the portal does not answer");
+        };
+        futures_lite::future::or(answer, late).await;
+    });
+}

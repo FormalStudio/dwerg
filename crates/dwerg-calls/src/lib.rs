@@ -6,6 +6,9 @@
 //! into it, and that is compared here. A forged reply uses the call up: it fails then, and nobody is let in by it.
 #![warn(missing_docs)]
 
+pub mod notices;
+pub mod signals;
+
 use serde::Serialize;
 use zbus::{
     Connection, Error, Message, Result,
@@ -20,7 +23,7 @@ const BUS_PATH: &str = "/org/freedesktop/DBus";
 const NO_OWNER: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
 
 /// Asks one connection, and takes the answer from that one only. The bus answers for one that has gone.
-async fn ask(
+pub async fn ask(
     bus: &Connection,
     who: &UniqueName<'_>,
     [path, interface, method]: [&str; 3],
@@ -55,27 +58,23 @@ pub async fn credentials(bus: &Connection, who: &UniqueName<'_>) -> Result<Conne
     ask_bus(bus, "GetConnectionCredentials", &(who,)).await?.body().deserialize()
 }
 
-/// Calls a method, given as its path, interface and name, of whoever has a name. The bus starts who can have it when nobody
-/// does. The sender of the reply is who had the name.
+/// Who has a name. The bus starts who can have it when nobody does.
+pub async fn owner_or_start(bus: &Connection, name: &str) -> Result<OwnedUniqueName> {
+    if let Some(who) = owner(bus, name).await? {
+        return Ok(who);
+    }
+    ask_bus(bus, "StartServiceByName", &(name, 0_u32)).await?;
+    owner(bus, name).await?.ok_or_else(|| Error::Failure(format!("nobody has {name}")))
+}
+
+/// Calls a method, given as its path, interface and name, of whoever has a name, who is started if need be. The sender of the
+/// reply is who had the name.
 pub async fn call(
     bus: &Connection,
     name: &str,
     method: [&str; 3],
     body: &(impl Serialize + DynamicType),
 ) -> Result<Message> {
-    let who = match owner(bus, name).await? {
-        Some(who) => who,
-        None => {
-            ask_bus(bus, "StartServiceByName", &(name, 0_u32)).await?;
-            owner(bus, name).await?.ok_or_else(|| Error::Failure(format!("nobody has {name}")))?
-        }
-    };
+    let who = owner_or_start(bus, name).await?;
     ask(bus, &who, method, body).await
-}
-
-/// Whether a message is from who has a name now, which it is not when nobody knows. A signal can be sent to one connection
-/// alone, past what that listens for.
-pub async fn is_from(bus: &Connection, message: &Message, name: &str) -> bool {
-    let owner = owner(bus, name).await.ok().flatten();
-    owner.is_some_and(|owner| message.header().sender().is_some_and(|sender| *sender == *owner))
 }

@@ -42,7 +42,10 @@ use zbus::zvariant::Value;
 
 pub(crate) use item::PATH;
 
-use crate::{apps::X11_DISPLAY, notify};
+use crate::{
+    apps::X11_DISPLAY,
+    notify::{self, Shown},
+};
 use item::{Face, Published};
 use picture::{BEHIND, picture};
 
@@ -54,6 +57,8 @@ const LARGEST: u16 = 256;
 const READS: Duration = Duration::from_millis(100);
 /// How long a program can make its balloon, in bytes.
 const LONGEST: usize = 4096;
+/// How many balloons of a window can be taken away again.
+const MAX_NOTICES: usize = 64;
 /// How many windows in each other a click looks through.
 const DEEPEST: u32 = 16;
 
@@ -160,7 +165,7 @@ struct Tray {
     scale: f64,
     icons: HashMap<u32, Icon>,
     balloons: HashMap<u32, Balloon>,
-    notices: HashMap<(u32, u32), u32>,
+    notices: HashMap<(u32, u32), Shown>,
     /// What came while something else was waited for.
     waiting: VecDeque<Event>,
     does: Sender<Do>,
@@ -328,7 +333,7 @@ impl Tray {
                         self.balloons.remove(&said.window);
                         let shown = self.notices.remove(&(said.window, one));
                         if let Some((notice, icon)) = shown.zip(self.icons.get(&said.window)) {
-                            notify::close(&icon.published.bus, notice).await;
+                            notify::close(&icon.published.bus, &notice).await;
                         }
                     }
                     _ => {}
@@ -679,7 +684,12 @@ impl Tray {
         let what = &(name, 0_u32, "", first, rest, &none[..], hints, balloon.timeout);
         let [name, path] = ["org.freedesktop.Notifications", "/org/freedesktop/Notifications"];
         let said = icon.published.bus.call_method(Some(name), path, Some(name), "Notify", what).await?;
-        self.notices.insert((window, balloon.id), said.body().deserialize()?);
+        let own = self.notices.keys().filter(|(of, _)| *of == window);
+        // The app chooses the names.
+        if let Some(first) = own.clone().min().copied().filter(|_| own.count() >= MAX_NOTICES) {
+            self.notices.remove(&first);
+        }
+        self.notices.insert((window, balloon.id), Shown::answered(&said)?);
         Ok(())
     }
 }

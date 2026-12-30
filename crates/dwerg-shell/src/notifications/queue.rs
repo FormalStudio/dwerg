@@ -103,6 +103,14 @@ impl Queue {
         has_room
     }
 
+    /// Has another one in the place of the one with its number, if that is there.
+    pub fn change(&mut self, kept: &Kept) {
+        let mut all = self.now.iter_mut().chain(self.waiting.iter_mut().map(|(waits, _)| waits));
+        if let Some(own) = all.find(|own| own.number == kept.number) {
+            own.clone_from(kept);
+        }
+    }
+
     /// Gives the banner to the next one, if it has none. What cannot have it any more is returned with why.
     pub fn next(&mut self, around: Around) -> Vec<(Kept, Verdict)> {
         let mut over = Vec::new();

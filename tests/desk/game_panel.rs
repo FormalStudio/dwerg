@@ -249,11 +249,19 @@ fn the_game_chord_is_reserved_only_while_assigned_to_the_panel() {
     assert_eq!(typed(&desk, &mut app, &[125, 34]), [125, 34]);
 }
 
-struct Profiles(std::sync::mpsc::Sender<String>);
+/// What is asked of it, and who asked for the last hold.
+struct Profiles(std::sync::mpsc::Sender<String>, std::sync::Arc<std::sync::Mutex<String>>);
 
 #[zbus::interface(name = "org.freedesktop.UPower.PowerProfiles")]
 impl Profiles {
-    fn hold_profile(&self, profile: &str, _reason: &str, _app: &str) -> u32 {
+    fn hold_profile(
+        &self,
+        profile: &str,
+        _reason: &str,
+        _app: &str,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> u32 {
+        *self.1.lock().unwrap() = header.sender().unwrap().to_string();
         self.0.send(profile.to_owned()).unwrap();
         42
     }
@@ -268,9 +276,10 @@ fn the_power_hold_follows_the_game_even_with_the_panel_closed() {
     use async_io::block_on;
     let bus = crate::notices::Bus::start();
     let (send, receive) = std::sync::mpsc::channel();
+    let holder = std::sync::Arc::<std::sync::Mutex<String>>::default();
     let profiles = zbus::connection::Builder::address(&*bus.address)
         .unwrap()
-        .serve_at("/org/freedesktop/UPower/PowerProfiles", Profiles(send))
+        .serve_at("/org/freedesktop/UPower/PowerProfiles", Profiles(send, holder.clone()))
         .unwrap()
         .name("org.freedesktop.UPower.PowerProfiles")
         .unwrap();
@@ -298,6 +307,11 @@ fn the_power_hold_follows_the_game_even_with_the_panel_closed() {
         .unwrap();
     };
     released(41);
+    // Any program can say this to the shell alone.
+    let stranger = block_on(zbus::connection::Builder::address(&*bus.address).unwrap().build()).unwrap();
+    let (to, name) = (holder.lock().unwrap().clone(), "org.freedesktop.UPower.PowerProfiles");
+    let path = "/org/freedesktop/UPower/PowerProfiles";
+    block_on(stranger.emit_signal(Some(&*to), path, name, "ProfileReleased", &(42_u32,))).unwrap();
     stage.settle();
     let other = stage.app.borrow_mut().window("org.example.Other", (200, 200), 0xff000000);
     stage.settle();

@@ -26,7 +26,7 @@ use super::{
 };
 use crate::{
     bus,
-    notify::{self, Notification},
+    notify::{self, Notification, Shown},
 };
 
 const PATH: &str = "/org/cups/cupsd/Notifier";
@@ -186,9 +186,9 @@ struct Teller<'a> {
     cups: &'a Cups,
     user: Connection,
     /// What was told last of each job that is not over, with its notification.
-    jobs: HashMap<i32, (JobState, u32)>,
+    jobs: HashMap<i32, (JobState, Shown)>,
     /// The notifications of the troubles that there are.
-    troubles: HashMap<String, HashMap<Trouble, u32>>,
+    troubles: HashMap<String, HashMap<Trouble, Shown>>,
 }
 
 impl Teller<'_> {
@@ -205,8 +205,8 @@ impl Teller<'_> {
     }
 
     async fn hear_job(&mut self, id: i32, state: JobState) {
-        let before = self.jobs.get(&id).copied();
-        if before.is_some_and(|(before, _)| before == state) {
+        let before = self.jobs.get(&id).cloned();
+        if before.as_ref().is_some_and(|(before, _)| *before == state) {
             return;
         }
         let end = match state {
@@ -218,7 +218,7 @@ impl Teller<'_> {
         let Some(end) = end else {
             // It goes on, or the user has taken it back. What was said of it is no longer so.
             if let Some((_, notice)) = before {
-                notify::close(&self.user, notice).await;
+                notify::close(&self.user, &notice).await;
                 self.jobs.remove(&id);
             }
             return;
@@ -230,7 +230,7 @@ impl Teller<'_> {
             None => format!("Your document {end}"),
         };
         let body = self.label(&job.printer).await;
-        let replaces = before.map_or(0, |(_, notice)| notice);
+        let replaces = before.as_ref().map(|(_, notice)| notice);
         let what = Notification {
             replaces,
             icon: ICON,
@@ -251,7 +251,7 @@ impl Teller<'_> {
         let over: Vec<_> = over.iter().filter_map(|trouble| there.remove(trouble)).collect();
         let new: Vec<_> = now.into_iter().filter(|trouble| !there.contains_key(trouble)).collect();
         for notice in over {
-            notify::close(&self.user, notice).await;
+            notify::close(&self.user, &notice).await;
         }
         for trouble in new {
             // One that is off is only in the way of whoever wants something of it.

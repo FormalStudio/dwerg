@@ -9,9 +9,12 @@ use std::{
 };
 
 use async_io::{Timer, block_on};
-use dwerg_calls::{call, is_from, owner};
+use dwerg_calls::{
+    call, owner,
+    signals::{Inbox, hear_from, new_owner},
+};
 use futures_lite::{StreamExt, future::or};
-use zbus::{Connection, Message, MessageStream, connection::Builder, message::Type};
+use zbus::{Connection, MatchRule, Message, MessageStream, connection::Builder, message::Type};
 
 const NAME: &str = "org.example.Asked";
 const METHOD: [&str; 3] = ["/", "org.example.Asked", "Ask"];
@@ -94,18 +97,55 @@ fn a_call_ends_with_who_was_asked() {
 }
 
 #[test]
-fn a_name_has_an_owner_or_none_and_a_message_is_from_the_owner_only() {
+fn a_name_has_an_owner_or_none() {
     let bus = Bus::start();
     let (one, other) = (bus.connects(), bus.connects());
     assert_eq!(block_on(owner(&other, NAME)).unwrap(), None);
-    let signal = |from: &Connection| {
-        let signal = Message::signal("/", NAME, "Said").unwrap().sender(from.unique_name().unwrap()).unwrap();
-        signal.build(&()).unwrap()
-    };
-    assert!(!block_on(is_from(&other, &signal(&one), NAME)));
     block_on(one.request_name(NAME)).unwrap();
     assert_eq!(block_on(owner(&other, NAME)).unwrap().as_ref(), one.unique_name());
-    assert!(block_on(is_from(&other, &signal(&one), NAME)));
-    assert!(!block_on(is_from(&other, &signal(&other), NAME)));
     assert!(block_on(call(&other, "org.example.Nobody", METHOD, &())).is_err());
+}
+
+/// What was said, and who had the name from then on.
+#[derive(Default)]
+struct All(Vec<String>);
+
+impl Inbox for All {
+    fn put(&mut self, message: &Message) {
+        let said = new_owner(message).map(|_| "another".to_owned());
+        self.0.extend(said.or_else(|| message.body().deserialize().ok()));
+    }
+}
+
+#[test]
+fn only_who_has_the_name_at_that_moment_is_heard() {
+    let bus = Bus::start();
+    let (one, two, stranger, hears) = (bus.connects(), bus.connects(), bus.connects(), bus.connects());
+    let to = hears.unique_name().unwrap().clone();
+    // One that is sent to a connection alone comes past every rule.
+    let says = async |from: &Connection, what: &str| {
+        let signal = Message::signal("/", NAME, "Said").unwrap().sender(from.unique_name().unwrap()).unwrap();
+        from.send(&signal.destination(&to).unwrap().build(&what).unwrap()).await.unwrap();
+        // The bus has taken it once it answers.
+        owner(from, NAME).await.unwrap();
+    };
+    let heard = block_on(async {
+        one.request_name(NAME).await.unwrap();
+        let rule = MatchRule::builder().msg_type(Type::Signal).interface(NAME).unwrap().build();
+        let mut heard = hear_from(&hears, NAME, [rule], All::default()).await.unwrap();
+        says(&one, "first").await;
+        says(&stranger, "strange").await;
+        one.release_name(NAME).await.unwrap();
+        says(&one, "late").await;
+        two.request_name(NAME).await.unwrap();
+        says(&one, "later").await;
+        says(&two, "last").await;
+        let all = heard.next_of(|all| (all.0.last()? == "last").then(|| std::mem::take(&mut all.0)));
+        let late = async {
+            Timer::after(Duration::from_secs(5)).await;
+            None
+        };
+        or(all, late).await
+    });
+    assert_eq!(heard.unwrap(), ["first", "another", "another", "last"]);
 }

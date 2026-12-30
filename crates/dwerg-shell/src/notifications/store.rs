@@ -93,6 +93,14 @@ impl Store {
         over
     }
 
+    /// Has another one in the place of the one with its number, if that is there, and is no news.
+    pub fn change(&mut self, kept: &Kept) {
+        let mut all = self.groups.iter_mut().flat_map(|group| &mut group.all);
+        if let Some(own) = all.find(|own| own.number == kept.number) {
+            own.clone_from(kept);
+        }
+    }
+
     /// Takes one out.
     pub fn take(&mut self, number: u64) -> Option<Kept> {
         let (group, at) = self
@@ -138,6 +146,7 @@ pub(super) mod tests {
     pub fn kept(number: u64, app: &str, urgency: Urgency) -> Kept {
         let notice = Notice {
             id: Id::Number(number as u32),
+            turn: 0,
             app: None,
             app_name: app.into(),
             app_icon: None,

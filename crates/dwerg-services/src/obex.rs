@@ -28,7 +28,7 @@ use crate::{
     bluetooth_agent::{BLUEZ, PATIENCE, label},
     bus::{self, Heard, Inbox, hear, name_of, owner, owners},
     live::connected,
-    notify::{self, Notification, Offer, Outcome, Presses},
+    notify::{self, Notification, Offer, Outcome, Presses, Shown},
 };
 
 const OBEX: &str = "org.bluez.obex";
@@ -322,7 +322,7 @@ type Buttons = &'static [[&'static str; 2]];
 /// The notification of what goes on.
 struct Notice {
     user: Connection,
-    id: u32,
+    id: Shown,
     title: String,
     /// When it was shown last, and with how much.
     last: Option<(Instant, u8)>,
@@ -330,7 +330,7 @@ struct Notice {
 
 impl Notice {
     fn new(user: &Connection, title: String) -> Self {
-        Self { user: user.clone(), id: 0, title, last: None }
+        Self { user: user.clone(), id: Shown::default(), title, last: None }
     }
 
     /// Says how much of it is done, though not each time that it is told.
@@ -346,7 +346,7 @@ impl Notice {
     }
 
     async fn shows(&mut self, body: &str, buttons: Buttons, progress: Option<u8>) {
-        let (replaces, title) = (self.id, &*self.title);
+        let (replaces, title) = (Some(&self.id), &*self.title);
         let what = Notification { replaces, icon: ICON, title, body, buttons, progress, ..Notification::default() };
         self.id = notify::show(&self.user, what).await;
     }
@@ -415,9 +415,9 @@ async fn follow(
 }
 
 /// Ends once the user presses the button that stops it.
-async fn stopped<T>(presses: &mut Presses, notice: u32) -> Result<T, TransferError> {
+async fn stopped<T>(presses: &mut Presses, notice: &Shown) -> Result<T, TransferError> {
     while let Some(press) = presses.next().await {
-        if press.notice == notice && press.action == STOP[0] {
+        if press.notice == *notice && press.action == STOP[0] {
             return Err(TransferError::Cancelled);
         }
     }
@@ -430,15 +430,15 @@ struct Sends {
     /// The session that obexd still makes. It can be there after whoever wanted it has gone, and only the answer says which.
     begins: Option<zbus::Task<zbus::Result<OwnedObjectPath>>>,
     session: Option<OwnedObjectPath>,
-    notice: u32,
+    notice: Shown,
 }
 
 impl Drop for Sends {
     fn drop(&mut self) {
-        let (user, notice) = (self.user.clone(), self.notice);
+        let (user, notice) = (self.user.clone(), std::mem::take(&mut self.notice));
         let (begins, session) = (self.begins.take(), self.session.take());
         let ends = async move {
-            notify::close(&user, notice).await;
+            notify::close(&user, &notice).await;
             let session = match begins {
                 Some(begins) => begins.await.ok().and_then(Result::ok),
                 None => session,
@@ -486,12 +486,12 @@ pub async fn send(
     let mut notice = Notice::new(user, format!("Sending to {}", to.name));
     let all: u64 = sizes.iter().sum();
     notice.runs("Connecting", 0, None).await;
-    let mut sends = Sends { user: user.clone(), begins: None, session: None, notice: notice.id };
+    let mut sends = Sends { user: user.clone(), begins: None, session: None, notice: notice.id.clone() };
     let mut sent = 0;
     let done = async {
         let signals = async { Signals::new(user, obexd(user).await?, None).await };
         let signals = async { signals.await.map_err(failed) };
-        let mut signals = future::or(signals, stopped(&mut presses, notice.id)).await?;
+        let mut signals = future::or(signals, stopped(&mut presses, &notice.id)).await?;
         let (own, address) = (user.clone(), to.address.clone());
         let begins = async move {
             let options = HashMap::from([("Target", Value::from("opp"))]);
@@ -499,7 +499,7 @@ pub async fn send(
         };
         let begins = sends.begins.insert(user.executor().spawn(begins, "begins a session of files"));
         let begins = async { begins.await.map_err(zbus::Error::from).flatten().map_err(failed) };
-        let session = future::or(begins, stopped(&mut presses, notice.id)).await;
+        let session = future::or(begins, stopped(&mut presses, &notice.id)).await;
         // One that was ended meanwhile is waited for where this is dropped.
         if session != Err(TransferError::Cancelled) {
             sends.begins = None;
@@ -531,10 +531,10 @@ pub async fn send(
     };
     let done: Result<(), TransferError> = done.await;
     // It says how it ended, and stays.
-    sends.notice = 0;
+    sends.notice = Shown::default();
     match done {
         Ok(()) => notice.ends(format!("Sent to {}", to.name), &many(files.len()), &[]).await,
-        Err(TransferError::Cancelled) => notify::close(user, notice.id).await,
+        Err(TransferError::Cancelled) => notify::close(user, &notice.id).await,
         Err(TransferError::NoService) => {
             notice.ends(format!("Not Sent to {}", to.name), "Files need the package bluez-obex.", &[]).await;
         }
@@ -788,12 +788,12 @@ impl Taking {
         match self.comes(&mut notice).await {
             Ok(path) => {
                 self.says(Progress::Done(path.clone()));
-                self.offers(notice.id, &path).await;
+                self.offers(&notice.id, &path).await;
             }
             Err(error) => {
                 self.says(Progress::Failed(error));
                 let why = match error {
-                    TransferError::Cancelled => return notify::close(&self.user, notice.id).await,
+                    TransferError::Cancelled => return notify::close(&self.user, &notice.id).await,
                     TransferError::NotSaved => "It could not be saved in the Downloads folder.",
                     _ => "The device has ended the transfer.",
                 };
@@ -830,11 +830,17 @@ impl Taking {
 
     /// Says that it is there in the place of another notification, with a button that shows it, until that is pressed or the
     /// notification is gone.
-    async fn offers(&self, replaces: u32, path: &Path) {
+    async fn offers(&self, replaces: &Shown, path: &Path) {
         let (title, body) = (format!("Received from {}", self.device), file_name(path));
         let buttons: Buttons = &[["default", SHOW[1]], SHOW];
-        let what =
-            Notification { replaces, icon: ICON, title: &title, body: &body, buttons, ..Notification::default() };
+        let what = Notification {
+            replaces: Some(replaces),
+            icon: ICON,
+            title: &title,
+            body: &body,
+            buttons,
+            ..Notification::default()
+        };
         let Some(offer) = Offer::new(&self.user, what).await else { return };
         let Some(Outcome::Pressed(token)) = offer.outcome().await else { return };
         if let Err(error) = show(&self.user, path, &token).await {
@@ -1067,7 +1073,8 @@ mod tests {
                         return call;
                     }
                 };
-                let offers = taking.offers(0, Path::new("/Photo.jpg"));
+                let none = Shown::default();
+                let offers = taking.offers(&none, Path::new("/Photo.jpg"));
                 let mut offers = Box::pin(offers);
                 let shows = async {
                     let shown = call("Notify").await;

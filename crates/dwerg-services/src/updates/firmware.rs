@@ -318,6 +318,8 @@ pub(super) async fn install(system: &Connection, what: &Firmware, mut hear: impl
     let file = or(fetched, follows).await?;
     let daemon = fwupd(system).await?;
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(FWUPD)?.member("PropertiesChanged")?.path("/")?;
+    // Any program can send a signal to this connection alone, past the rule.
+    let owner = dwerg_calls::owner(system, FWUPD).await?;
     let mut changes = MessageStream::for_match_rule(rule.build(), system, None).await?;
     hears(Phase::Preparing, None);
     let options = HashMap::from([("reason", Value::from("user-action")), ("filename", Value::from("firmware.cab"))]);
@@ -332,6 +334,9 @@ pub(super) async fn install(system: &Connection, what: &Firmware, mut hear: impl
     let follows = async {
         let (mut now, mut done) = (Phase::Preparing, None);
         while let Some(Ok(change)) = changes.next().await {
+            if change.header().sender() != owner.as_deref() {
+                continue;
+            }
             let body = change.body();
             let Ok((_, new, _)) = body.deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>() else {
                 continue;
