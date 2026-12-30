@@ -90,6 +90,46 @@ Left in Smithay: its X11 window manager waits for Xwayland's answers on the main
 | A remote desktop viewer can see and unlock a locked machine, as an explicit grant (asked through the remote desktop work, 2026-12-30): a list of programs in the privacy settings, empty by default, that get the lock screen's picture and may send input to it while the session is locked. Nobody else gets a locked picture, no window under the lock is ever in a frame, and the lock screen shows the sharing indicator meanwhile | `crates/dwerg-comp/src/protocols/capture`, the lock, Privacy in Settings, `docs/ARCHITECTURE.md`; the spec adds meshtop's stream binary for both machines | Written by the remote desktop stream's agent on a branch of its own, landed by the lead after review, in the same package as the other compositor fixes |
 | A program allowed to capture keeps its permission when an update replaces the file its link names (2026-12-30), only while the link and its folders are writable by root alone | The capture grants in `crates/dwerg-comp` | Same agent and same package |
 
+### Where each request stood at the end of 2026-12-30
+
+The run was stopped at 15:20 UTC on the owner's order, packaged as `7ce05e3ec`, and resumed the same hour on his
+order to let the fix rounds finish. All of them did and are committed on `desktop-controls`. The package of
+`e3e5a00a8` holds everything in this table. A row above that says "started", "sent" or "running" ended as this
+table says. "Left" is what nobody did yet. No round of this day was reviewed by the other model family after its
+last change, and nothing was tried on real screens.
+
+| Request | Commit | Left |
+| --- | --- | --- |
+| Dock on every display | `2fc8b3bd0` (round 2) | In a vertical column a display that is not the primary one no longer shows the next workspace; the primary one's next card still shows behind the dock |
+| Screenshot tool in the overview, copy to the clipboard | `7ce05e3ec`, `810487a98` | A try on real screens |
+| About opens with the mark and version | `7ce05e3ec`, `5cf0ab8c0` | Nothing known |
+| Picture chooser without names over faces | `7ce05e3ec`, `5cf0ab8c0`, `fe82f8d0a` | Nothing known |
+| Battery: charge card and graph first, new things in logical places | `7ce05e3ec`, `5cf0ab8c0` | Nothing known |
+| Details for a Bluetooth device and a Wi-Fi network | `7ce05e3ec` | A pairing removed and made again while Settings is closed; the pairing test failed in two runs for a reason not looked at |
+| The headset chip is small | `28e21d234`, `fe82f8d0a` | Nothing known |
+| Helium's corners | `7ce05e3ec` | A look at its upper corners on the external monitor at scale 1 |
+| Switch User on the lock screen | `9456212e6` and after | A try with greetd and a second real session |
+| A viewer may see and unlock a locked machine; grants follow links | `b45a4a566` | A real session on an installed package; a monitor going dark while a stream follows the lock |
+| Old tray icons | `ec453e7d6` (round 3) | Xwayland lets other clients go on during a GrabServer, so one short moment stays in two findings |
+| The Users page and its admin grant | `612d6f608` | A run against real polkit |
+| The notification server under a burst | `a11a0ce13` (round 4) | Nothing known |
+| Polkit agent missing after 2 of 10 logins on g815 | `b84ac4c91` (a time limit and a new start) | The cause is not proven. Ten real logins on g815 |
+| The screen saver's text effect grows graphics memory | `a01872baf` | A real switch to another session; the same Mesa fault for clients that draw in ordinary memory, in the Smithay fork |
+| A layout that is slow to compile can freeze the desktop | `6a12afea0` | Three remarks of the portal review, with reasons |
+| The compositor's memory budget on aarch64 | `e3e5a00a8` | A measurement on a real GPU driver |
+| Hardware pass on g815 | Stopped: 26 passed, 5 failed, 1 not tried, 20 open | The rest, on this package |
+| GPU faults on g815 | `7ce05e3ec` | Three boots with the final code |
+| Store: its own repository | `b1bec794c` here, `FormalStudio/store` there, a second package in the spec | Nothing |
+| Store: ARM, Apple silicon, FEX | Store `v0.1.0.r35` | Nobody installed an app through FEX |
+| Store: front page with apps people know, lists fetched by itself | Store `v0.1.0.r35` | A look on the MacBook and g815 |
+| Store: app page with a carousel, carousels to the window edge | Store `v0.1.0.r35`, kit `f31aec6a` | The same |
+| Store: the Install question and what lies over it | Store `v0.1.0.r35`, `ee8ea3bb5` here | On other desktops a cover that keeps visibility and focus is not seen |
+| Store: README with real apps | On GitHub, Store `a5f6868` | Nothing |
+| Builds never starve the MacBook | Spec `479bfc08` | Nothing |
+
+Faults seen in test runs and given to nobody: `dwerg-layout::random nor_an_eighth` breaks its rule on seeds 7012,
+20508 and 51082; `settings_app::maintenance::maintenance_pictures` failed once in three runs on aarch64.
+
 State of `earbuds` on 2026-12-29: built, reviewed twice by the other model family and approved after its fixes (80 tests,
 16 golden pictures, clean lints on g815). It is not committed yet: fifteen of its files also hold changes of mission
 tasks that are still running (`keyring.rs`, `sections.rs`, `shell.rs`, `stage.rs` and others), so it lands in the commit
