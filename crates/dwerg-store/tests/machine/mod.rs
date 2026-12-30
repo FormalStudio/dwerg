@@ -51,7 +51,7 @@ pub const FLATHUB: &str = r#"<?xml version="1.0"?>
 const PACMAN_CONF: &str = r#"case "$1" in
 --repo-list) printf 'core\nextra\n' ;;
 IgnorePkg) cat "$M/held" ;;
---repo) echo "file://$M/mirror" ;;
+--repo) cat "$M/servers" 2>/dev/null || echo "file://$M/mirror" ;;
 esac"#;
 
 /// What is installed is in `flatpak-apps` and `flatpak-runtimes`, as `flatpak list` says it, and what each remote has in
@@ -137,7 +137,8 @@ if [ -e "$M/deny" ]; then exit 126; fi
 shift
 exec "$@""#;
 
-/// It speaks as the real one does: what it fetches first, then the question, and only after a yes the change.
+/// It speaks as the real one does: what it fetches first, then the question, and only after a yes the change. Of packages that
+/// were built it asks about `unseen` or refuses them for `gate`.
 const HELPER: &str = r#"echo ready
 if [ -e "$M/busy" ]; then echo 'error: failed to init transaction (unable to lock database)'; exit 1; fi
 if [ -e "$M/hang" ]; then
@@ -149,6 +150,18 @@ if [ -e "$M/hang" ]; then
 fi
 verb=$1
 shift
+if [ "$verb" = install-files ]; then
+  read -r told
+  printf '%s\n' "$told" >> "$M/told"
+  needed=${told%%]*}
+  if [ -e "$M/gate" ]; then printf 'refused: %s\n' "$(cat "$M/gate")"; exit 1; fi
+  if [ -e "$M/unseen" ]; then
+    printf 'asks-about %s\n' "$(cat "$M/unseen")"
+    read -r word
+    echo "$word" >> "$M/heard"
+    case $word in yes-to*) ;; *) echo 'error: cancelled'; exit 1 ;; esac
+  fi
+fi
 if [ -e "$M/refuses" ] && case "$*" in *"$(cat "$M/refuses")"*) true ;; *) false ;; esac; then
   echo 'error: target not found: it'
   exit 1
@@ -176,7 +189,8 @@ for thing; do
   esac
   echo "$does $name..."
   reason=0
-  case $verb in install-needed*) reason=1 ;; esac
+  if [ "$verb" = install-needed ]; then reason=1; fi
+  case $needed in *"\"$name\""*) reason=1 ;; esac
   record "$name" "$version" "$reason"
   if [ "$verb" = install ] && [ -e "$M/needs-$name" ]; then
     needed=$(cat "$M/needs-$name")
@@ -192,11 +206,8 @@ echo "==> Making package: $base"
 if [ "$(cat "$M/broken" 2>/dev/null)" = "$base" ]; then echo '==> ERROR: A failure occurred in build().'; exit 4; fi
 cd "$PKGDEST"
 for name in "$base" "$base-debug"; do
-  inside=$name
-  if [ -e "$M/swapped" ]; then inside=glibc; fi
-  printf 'pkgname = %s\npkgver = 9-1\n' "$inside" > .PKGINFO
-  tar cf - .PKGINFO | gzip > "$name-9-1-any.pkg.tar.zst"
-  : > "$name-9-1-any.pkg.tar.zst.sig"
+  : > "$name-9-1-any$PKGEXT"
+  : > "$name-9-1-any$PKGEXT.sig"
 done"#;
 
 /// What it says is what a test wrote: of who manages an id in `managed`, of the others that nobody does. `does` is what an

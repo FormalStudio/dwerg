@@ -2290,12 +2290,14 @@ dependencies = [
  "blocking",
  "dwerg-settings",
  "flate2",
+ "fspec-gate",
  "futures-lite",
  "quick-xml",
  "rustix 1.1.7",
  "ruzstd",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tar",
  "tempfile",
  "thiserror 2.0.24",
@@ -2992,6 +2994,23 @@ dependencies = [
  "fs-types",
  "futures-lite",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "fspec-gate"
+version = "0.1.0"
+source = "git+https://github.com/FormalStudio/formalspec?rev=1ed88eb56b42df5e59523c20d0fada440aa4b8cb#1ed88eb56b42df5e59523c20d0fada440aa4b8cb"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "flate2",
+ "libc",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tar",
+ "tempfile",
 ]
 
 [[package]]
@@ -7725,6 +7744,9 @@ name = "ruzstd"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "ryu"
@@ -8459,6 +8481,7 @@ checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
 dependencies = [
  "filetime",
  "libc",
+ "xattr",
 ]
 
 [[package]]
@@ -8899,6 +8922,12 @@ dependencies = [
  "terminal_size",
  "unicode-width",
 ]
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typed-path"
@@ -10345,6 +10374,16 @@ name = "x11rb-protocol"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "acf4d1bc32aa46eec18caa634ec3cf4c05bfa151f12b93b510b15190f69a1ca8"
+
+[[package]]
+name = "xattr"
+version = "1.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "963d6fab92d5504b971dc8bd90ca743c2575e590bc8071ea5bc571598667ae08"
+dependencies = [
+ "libc",
+ "rustix 1.1.7",
+]
 
 [[package]]
 name = "xcb"

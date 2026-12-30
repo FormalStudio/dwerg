@@ -7,10 +7,13 @@ use std::{
     sync::Arc,
 };
 
+use fspec_gate::Unseen;
+
 use crate::{
-    Engine, Environment, Error, Job, Offer, OfferId, Phase, Progress, Reach, Record, RemoteId, SourceId,
+    BuiltPackage, Engine, Environment, Error, Job, Offer, OfferId, Phase, Progress, Question, Reach, Record, RemoteId,
+    SourceId,
     environment::tail,
-    helper,
+    helper::{self, Told},
     program::{self, End},
     sources::{
         alpm::{Alpm, is_name},
@@ -18,6 +21,7 @@ use crate::{
         flatpak::{is_whole, is_word, option},
     },
     transaction::{Step, Thing},
+    web,
 };
 
 /// The engine that changes the machine and writes nothing down.
@@ -35,6 +39,31 @@ impl Direct {
 
     /// Has the helper do something to the packages of the distribution.
     pub(crate) fn helper(&self, job: &Job, offer: Option<&OfferId>, verb: &str, things: &[&str]) -> Result<(), Error> {
+        self.tell_helper(job, offer, verb, things, None)
+    }
+
+    /// Has it install packages that were built, once the user has said yes to what of them the gate asks about.
+    pub(crate) fn install_built(
+        &self,
+        job: &Job,
+        offer: Option<&OfferId>,
+        files: &[&str],
+        told: &Told,
+    ) -> Result<(), Error> {
+        let told = serde_json::to_string(told).map_err(|error| Error::failed("dwerg-store", error))?;
+        self.tell_helper(job, offer, "install-files", files, Some(format!("{}{told}", helper::BUILT_FROM)))
+    }
+
+    fn tell_helper(
+        &self,
+        job: &Job,
+        offer: Option<&OfferId>,
+        verb: &str,
+        things: &[&str],
+        mut told: Option<String>,
+    ) -> Result<(), Error> {
+        let has_files = told.is_some();
+        let mut refused = None;
         let mut command = match &self.environment.elevate {
             Some(elevate) => {
                 let mut command = self.environment.command(elevate)?;
@@ -57,6 +86,13 @@ impl Direct {
         tell(Phase::Authorizing, None, None, false);
         let mut reading = Pacman::default();
         let status = program::run(job, "pacman", command, End::Word, self.environment.silence, |line| {
+            // Once it changes something, a line can be one of a package that it installs.
+            if let Some(unseen) = line.strip_prefix(helper::ASKS_ABOUT).filter(|_| has_files && !reading.commits) {
+                return Some(agreed(job, unseen).unwrap_or_else(|error| {
+                    refused = Some(error);
+                    helper::CANCEL.to_owned()
+                }));
+            }
             if let Some((name, step)) = changed(line) {
                 job.touches(Thing::Package(name.to_owned()), step, true);
             }
@@ -64,9 +100,11 @@ impl Direct {
                 let can_cancel = !reading.commits && matches!(phase, Phase::Preparing | Phase::Downloading);
                 tell(phase, done, item.as_deref(), can_cancel);
             }
+            told.take_if(|_| line == helper::READY)
         })?;
         match status.code() {
             Some(0) => Ok(()),
+            _ if refused.is_some() => refused.map_or(Ok(()), Err),
             // Those of pkexec: no to the question, and nobody there who could ask it.
             Some(126 | 127) if !reading.began => Err(Error::Denied),
             _ => Err(reading.error()),
@@ -114,6 +152,7 @@ impl Direct {
                     said.push(line.to_owned());
                 }
             }
+            None
         });
         let result =
             status.and_then(
@@ -229,6 +268,15 @@ fn remote_of(offer: &OfferId) -> Option<&RemoteId> {
     }
 }
 
+/// Shows the user what the gate asks about, and returns the word for a yes to exactly that.
+fn agreed(job: &Job, unseen: &str) -> Result<String, Error> {
+    let unseen: Vec<Unseen> = serde_json::from_str(unseen).map_err(|error| Error::failed("dwerg-store", error))?;
+    job.ask(Question::Built(unseen.iter().map(BuiltPackage::of).collect()))?;
+    let ids = unseen.iter().map(Unseen::id).collect::<Result<Vec<_>, _>>();
+    let ids = ids.map_err(|error| Error::failed("dwerg-store", error))?;
+    Ok(format!("{}{}", helper::YES_TO, ids.join(" ")))
+}
+
 impl Engine for Direct {
     fn tells_what_it_changes(&self) -> bool {
         true
@@ -312,7 +360,7 @@ struct Pacman {
 impl Pacman {
     /// What a line means for how far it is.
     fn read(&mut self, line: &str) -> Option<Reading> {
-        self.said.push(line.to_owned());
+        self.said.push(web::hosts_only(line));
         let part = |number: usize, of: usize| (of > 0).then(|| (number as f64 / of as f64).min(1.));
         if line == helper::ASKS {
             self.commits = true;
@@ -361,6 +409,11 @@ impl Pacman {
             let lines = self.said.iter().map(|line| line.trim_start_matches(":: ")).filter(|line| keep(line));
             lines.take(6).collect::<Vec<_>>().join("\n")
         };
+        if let Some(why) =
+            self.said.iter().find_map(|line| line.strip_prefix(helper::REFUSED)).filter(|_| !self.commits)
+        {
+            return Error::Unsupported(why.to_owned());
+        }
         if has("unable to lock database") {
             return Error::Busy;
         }
@@ -467,18 +520,10 @@ fn flatpak_error(said: &str, reference: &str) -> Error {
     }
 }
 
-/// What a file of makepkg can end with, however it was packed.
-const PACKED: [&str; 10] = ["", ".zst", ".xz", ".gz", ".bz2", ".lz4", ".lzo", ".lrz", ".lz", ".Z"];
-
-/// The package that a file of makepkg has: the name before the version, the release and the architecture. A signature
-/// beside it is none.
+/// The package that a file of makepkg says it has, which is a tar that is not packed: the name before the version, the release
+/// and the architecture. Whether it is that one the gate finds out.
 pub(crate) fn package_of(file: &Path) -> Option<&str> {
-    let whole = file.file_name()?.to_str()?;
-    let (_, packed) = whole.rsplit_once(".pkg.tar")?;
-    if !PACKED.contains(&packed) {
-        return None;
-    }
-    let mut parts = whole.strip_suffix(packed)?.strip_suffix(".pkg.tar")?.rsplitn(4, '-');
+    let mut parts = file.file_name()?.to_str()?.strip_suffix(".pkg.tar")?.rsplitn(4, '-');
     let (arch, release, version) = (parts.next()?, parts.next()?, parts.next()?);
     let is_plain = |text: &str, more: &[u8]| {
         !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || more.contains(&byte))
@@ -564,6 +609,17 @@ mod tests {
     }
 
     #[test]
+    fn what_pacman_says_of_a_mirror_is_its_host() {
+        let mut pacman = Pacman::default();
+        pacman.read("error: failed retrieving file 'a.db' from https://user:hunter2@host.example/repo?token=x9y : 403");
+        pacman.read("error: failed to synchronize all databases (no)");
+        let error = pacman.error();
+        let said = format!("{error} {error:?}");
+        assert!(said.contains("host.example"), "{said}");
+        assert!(!["user", "hunter2", "token", "x9y"].iter().any(|secret| said.contains(secret)), "{said}");
+    }
+
+    #[test]
     fn a_row_of_flatpak_says_what_comes() {
         let paint = Row { id: "org.a.B", arch: None, branch: "stable", step: Step::Comes, remote: Some("flathub") };
         assert_eq!(row(" 1.\t \torg.a.B\tstable\ti\tflathub\t< 3.0 MB"), Some(paint));
@@ -588,19 +644,19 @@ mod tests {
     #[test]
     fn a_file_of_makepkg_says_which_package_it_is() {
         let of = |name: &str| package_of(Path::new(name)).map(str::to_owned);
-        assert_eq!(of("/a/yay-bin-12.5.0-1-x86_64.pkg.tar.zst").as_deref(), Some("yay-bin"));
-        assert_eq!(of("foo-debug-1:1-1-any.pkg.tar.zst").as_deref(), Some("foo-debug"));
+        assert_eq!(of("/a/yay-bin-12.5.0-1-x86_64.pkg.tar").as_deref(), Some("yay-bin"));
+        assert_eq!(of("foo-debug-1:1-1-any.pkg.tar").as_deref(), Some("foo-debug"));
         assert_eq!(of("foo-1-1-any.pkg.tar").as_deref(), Some("foo"));
         for none in [
             "notes.txt",
-            "-a-b-c.pkg.tar.zst",
-            "foo-1-1-any.pkg.tar.zst.sig",
-            "foo-1-1-any.pkg.tar.zst.part",
+            "-a-b-c.pkg.tar",
+            "foo-1-1-any.pkg.tar.zst",
+            "foo-1-1-any.pkg.tar.sig",
             "foo-1-1-any.pkg.tar.",
             "foo-1-1-any.pkg.tarzst",
-            "foo-1\n-1-any.pkg.tar.zst",
-            "foo-1-1-a b.pkg.tar.zst",
-            "foo--1-any.pkg.tar.zst",
+            "foo-1\n-1-any.pkg.tar",
+            "foo-1-1-a b.pkg.tar",
+            "foo--1-any.pkg.tar",
         ] {
             assert_eq!(of(none), None, "{none:?}");
         }

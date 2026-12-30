@@ -77,6 +77,7 @@ blocking = "1"
 calloop-wayland-source = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "unstable-locales"] }
 clap = { version = "4", features = ["derive"] }
+fspec-gate = { git = "https://github.com/FormalStudio/formalspec", rev = "1ed88eb56b42df5e59523c20d0fada440aa4b8cb" }
 ttfx = { git = "https://github.com/omacom/ttfx.git", rev = "14ed2742596f0056b13e25d14a83ea851adc2294", default-features = false }
 cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
 drm = "0.14"
@@ -215,8 +216,8 @@ dwerg-settings-app = [
   "wayland-protocols-wlr", "xcursor", "xkbcommon", "zbus", "zeroize",
 ]
 dwerg-store = [
-  "dwerg-settings", "async-channel", "blocking", "flate2", "quick-xml", "rustix", "ruzstd", "serde", "serde_json", "tar", "thiserror",
-  "tracing", "ureq", "url",
+  "dwerg-settings", "async-channel", "blocking", "flate2", "fspec-gate", "quick-xml", "rustix", "ruzstd", "serde", "serde_json", "sha2", "tar",
+  "thiserror", "tracing", "ureq", "url",
 ]
 dwerg-store-app = ["async-channel", "async-io", "dwerg-store", "dwerg-theme", "image", "zbus", "nd", "nd-adwaita", "nd-icons", "tracing", "tracing-subscriber"]
 dwerg-theme = ["image", "jxl-oxide", "material-colors", "serde", "serde_json", "thiserror", "toml"]

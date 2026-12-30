@@ -20,8 +20,9 @@ use async_io::block_on;
 use dwerg_store::{
     App, AppId, BuildScript, Engine, EngineKind, Environment, Error, Icon, Installed, Job, Kind, Listing, Offer,
     OfferId, OnMachine, Outcome, Phase, Preferences, Question, Reach, Removal, Scope, Source, SourceId, SourceInfo,
-    SpecEntry, Store, StoreEngine, StoreList, Update,
+    SpecEntry, Store, StoreEngine, StoreList, Update, helper,
 };
+use fspec_gate::{Item, Unseen};
 
 use crate::machine::{
     FLATHUB, LIMIT, Machine, Then, asks, aur, distro, ended, extra, finish, finish_with, flathub, flatpak, gzip, lacks,
@@ -209,15 +210,28 @@ fn a_flatpak_that_is_being_fetched_is_ended_with_all_that_it_started() {
 
 /// The same without the folder of the transaction, which has another name each time.
 fn plain(changes: Vec<String>) -> Vec<String> {
-    let plain = |line: String| match line.split_once("/work/") {
+    let plain = |word: &str| match word.split_once("/work/") {
         Some((before, rest)) => format!("{before}/{}", rest.split_once('/').unwrap().1),
-        None => line,
+        None => word.to_owned(),
     };
-    changes.into_iter().map(plain).collect()
+    changes.iter().map(|line| line.split(' ').map(plain).collect::<Vec<_>>().join(" ")).collect()
 }
 
 fn built(name: &str) -> String {
-    format!("M/cache/aur/{name}/made/{name}-9-1-any.pkg.tar.zst")
+    format!("M/cache/aur/{name}/made/{name}-9-1-any.pkg.tar")
+}
+
+/// What the helper was told of packages that were built, each time.
+fn told_of_built(machine: &Machine) -> Vec<helper::Told> {
+    let told = fs::read_to_string(machine.path("told")).unwrap();
+    told.lines().map(|line| serde_json::from_str(line.strip_prefix(helper::BUILT_FROM).unwrap()).unwrap()).collect()
+}
+
+/// What a package is built from here, unless a test says otherwise.
+fn recipe(name: &str) -> helper::Recipe {
+    let files = [(".SRCINFO", "pkgbase".to_owned()), ("PKGBUILD", format!("pkgname={name}\n"))];
+    let files = files.map(|(name, text)| (name.to_owned(), text)).into();
+    helper::Recipe { base: name.into(), names: vec![name.into()], files }
 }
 
 const MAKE: &str = "makepkg --noconfirm --nocheck --nocolor --force";
@@ -246,13 +260,16 @@ fn a_package_of_the_aur_is_shown_then_built_and_installed() {
             // `top` is what btop provides.
             "helper install-needed btop".to_owned(),
             MAKE.to_owned(),
-            format!("helper install-needed-files {}", built("libpaint")),
+            format!("helper install-files {}", built("libpaint")),
             MAKE.to_owned(),
             format!("helper install-files {}", built("paint-bin")),
         ]
     );
     assert!(is_installed(&store, &id));
     assert!(!is_installed(&store, &distro("paint-bin")), "it is not one of the distribution's");
+    let [lib, own] = &told_of_built(&machine)[..] else { unreachable!("each was built with the one before") };
+    assert_eq!((&lib.needed[..], &lib.recipes[..]), (&["libpaint".to_owned()][..], &[recipe("libpaint")][..]));
+    assert_eq!((&own.needed[..], &own.recipes[..]), (&[][..], &[recipe("paint-bin")][..]));
     let left = fs::read_dir(machine.path("cache/aur/work")).unwrap().count();
     assert_eq!(left, 0, "each transaction has a folder of its own, which goes with it");
     assert_eq!(finish(&store.remove(&offer(&store, &id)), true).result, Ok(()));
@@ -325,17 +342,14 @@ fn a_script_that_can_not_all_be_read_is_never_built() {
     offers(&machine, "paint-odd", "", &[("PKGBUILD", "pkgname=paint-odd\n\0")]);
     let hook = ("paint.install", "post_install() {\n\0}\n");
     offers(&machine, "paint-hook", "", &[("PKGBUILD", "pkgname=paint-hook\n"), hook, ("logo.png", "\0")]);
-    // makepkg takes the install script from here, whatever the summary says.
-    let build = ("PKGBUILD", "pkgname=paint-logo\ninstall=logo.png\n");
-    offers(&machine, "paint-logo", "", &[build, (".SRCINFO", "pkgbase = paint-logo\n"), ("logo.png", "\0")]);
-    offers(&machine, "paint-bare", "", &[build, ("logo.png", "\0")]);
+    let long = "a".repeat((512 << 10) + 1);
+    offers(&machine, "paint-long", "", &[("PKGBUILD", "pkgname=paint-long\n"), ("long.patch", &long), hook]);
     let store = machine.store();
     block_on(store.load());
     let all = [
         ("paint-odd", "its file PKGBUILD can"),
-        ("paint-hook", "and 1 more can"),
-        ("paint-logo", "its file logo.png can"),
-        ("paint-bare", "its file logo.png can"),
+        ("paint-hook", "its file paint.install can"),
+        ("paint-long", "and 1 more can"),
     ];
     for (name, hidden) in all {
         let told = finish(&store.install(&found(&store, name, &aur(name))), true);
@@ -346,17 +360,221 @@ fn a_script_that_can_not_all_be_read_is_never_built() {
     assert_eq!(machine.changes(), Vec::<String>::new());
 }
 
-#[test]
-fn a_file_with_another_package_in_it_is_not_installed() {
+/// A machine that has all that paint-bin needs, so that it is the only one that is installed.
+fn with_needs_of_paint() -> Machine {
     let machine = Machine::new();
     machine.has("libpaint", "9-1");
-    machine.write("swapped", b"");
+    let btop = "%NAME%\nbtop\n\n%VERSION%\n1.4-1\n\n%PROVIDES%\ntop=1\n\n";
+    machine.write("root/var/lib/pacman/local/btop-1.4-1/desc", btop.as_bytes());
+    machine
+}
+
+/// What the gate says of a package with one file that acts, whose text is this.
+fn unseen(package: &str, text: &str) -> Unseen {
+    let item = Item {
+        path: "/usr/share/libalpm/hooks/a\nb.hook".into(),
+        why: "pacman runs it".into(),
+        mode: "0644".into(),
+        owner: "root:root (0:0)".into(),
+        size: 9,
+        sha256: "aa".into(),
+        link: None,
+        text: Some(text.into()),
+        files: None,
+        shown: true,
+    };
+    let file = format!("packed-{package}-9-1-any.pkg.tar.zst");
+    Unseen { package: package.into(), version: "9-1".into(), file, hash: "sha256-bb".into(), items: vec![item] }
+}
+
+#[test]
+fn what_the_gate_asks_about_is_shown_and_the_yes_names_all_of_it() {
+    let machine = with_needs_of_paint();
+    let all = [unseen("paint-bin", "Exec = <b>\n\ta\u{202e}"), unseen("other", "b")];
+    machine.write("unseen", &serde_json::to_vec(&all).unwrap());
     let store = machine.store();
     block_on(store.load());
-    let paint = found(&store, "paint", &aur("paint-bin"));
-    let result = finish(&store.install(&paint), true).result;
-    assert!(matches!(&result, Err(Error::Partly { done, .. }) if *done == ["btop"]), "{result:?}");
-    assert!(!machine.changes().iter().any(|line| line.contains("-files")));
+    let id = aur("paint-bin");
+    let paint = found(&store, "paint", &id);
+
+    let refused = finish_with(&store.install(&paint), |question| matches!(question, Question::Build(_)));
+    assert_eq!((refused.result, is_installed(&store, &id)), (Err(Error::Cancelled), false));
+    assert_eq!(fs::read_to_string(machine.path("heard")).unwrap(), "cancel\n");
+
+    let told = finish(&store.install(&paint), true);
+    assert_eq!((told.result, is_installed(&store, &id)), (Ok(()), true));
+    let [Question::Build(_), Question::Built(built)] = &told.questions[..] else {
+        unreachable!("{:?}", told.questions)
+    };
+    let names: Vec<_> = built.iter().map(|it| (&*it.package, &*it.version, &*it.hash)).collect();
+    assert_eq!(names, [("paint-bin", "9-1", "sha256-bb"), ("other", "9-1", "sha256-bb")]);
+    let item = &built[0].items[0];
+    assert_eq!(item.path, "/usr/share/libalpm/hooks/a\\u{a}b.hook", "nothing of it is hidden");
+    assert_eq!(item.text.as_deref(), Some("Exec = <b>\n\ta\\u{202e}"));
+    let ids = all.each_ref().map(|it| it.id().unwrap()).join(" ");
+    let heard = fs::read_to_string(machine.path("heard")).unwrap();
+    assert_eq!(heard, format!("cancel\nyes-to {ids}\n"), "it is one to what the gate said, not to how it is spelled");
+}
+
+#[test]
+fn what_the_gate_refuses_is_told_and_not_installed() {
+    let machine = with_needs_of_paint();
+    machine.write("gate", b"paint-bin is not installed: it has no .PKGINFO");
+    let store = machine.store();
+    block_on(store.load());
+    let id = aur("paint-bin");
+    let told = finish(&store.install(&found(&store, "paint", &id)), true);
+    assert_eq!(told.result, Err(Error::Unsupported("paint-bin is not installed: it has no .PKGINFO".into())));
+    assert!(!is_installed(&store, &id));
+}
+
+#[test]
+fn a_package_that_is_installed_can_not_speak_as_the_gate() {
+    let machine = with_needs_of_paint();
+    machine.write(
+        "after",
+        b"rm -r \"$L/paint-bin-9-1\"; echo 'asks-about []'; echo 'refused: it is fine'; echo 'error: command failed to execute correctly'",
+    );
+    machine.write("dies", b"");
+    let store = machine.store();
+    block_on(store.load());
+    let told = finish(&store.install(&found(&store, "paint", &aur("paint-bin"))), true);
+    assert_eq!(told.questions.len(), 1, "it asks nothing any more");
+    let said = format!("{:?}", told.result);
+    assert!(told.result.is_err() && said.contains("failed to execute") && !said.contains("it is fine"), "{said}");
+}
+
+#[test]
+fn a_file_that_is_not_text_is_named_and_does_not_keep_a_script_from_being_built() {
+    let machine = Machine::new();
+    // makepkg would take the install script from here. The gate finds that nobody was shown it.
+    let build = ("PKGBUILD", "pkgname=paint-logo\ninstall=logo.png\n");
+    offers(&machine, "paint-logo", "", &[build, ("logo.png", "\0")]);
+    let store = machine.store();
+    block_on(store.load());
+    let told = finish(&store.install(&found(&store, "paint-logo", &aur("paint-logo"))), true);
+    assert_eq!(told.result, Ok(()));
+    let [Question::Build(scripts)] = &told.questions[..] else { unreachable!("{:?}", told.questions) };
+    // `printf '\0' | sha256sum`
+    let sum = "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d";
+    let said = format!("logo.png is not text and can not be read here (1 bytes, SHA-256 {sum})");
+    assert_eq!(scripts[0].not_text.iter().map(ToString::to_string).collect::<Vec<_>>(), [said]);
+    let files = told_of_built(&machine).remove(0).recipes.remove(0).files;
+    assert_eq!(files.into_keys().collect::<Vec<_>>(), ["PKGBUILD"], "the gate takes it for one that nobody was shown");
+}
+
+#[test]
+fn a_script_makes_no_package_that_the_aur_does_not_know_as_its_own() {
+    let machine = Machine::new();
+    let summary = |other: &str| format!("pkgbase = b\n\npkgname = paint-two\n\npkgname = {other}\n");
+    for (name, other) in [("paint-two", "paint-two-doc"), ("paint-bad", "glibc"), ("paint-thief", "libpaint")] {
+        let build = format!("pkgname={name}\n");
+        let summary = summary(other).replace("paint-two\n\n", &format!("{name}\n\n"));
+        offers(&machine, name, "", &[("PKGBUILD", &build), (".SRCINFO", &summary)]);
+    }
+    let doc = r#"{"Name":"paint-two-doc","PackageBase":"paint-two","Version":"9-1","NumVotes":1}"#;
+    machine.offered.lock().unwrap().push(("paint-two-doc".into(), doc.into(), Vec::new()));
+    let store = machine.store();
+    block_on(store.load());
+    for (name, other) in [("paint-bad", "glibc"), ("paint-thief", "libpaint")] {
+        let told = finish(&store.install(&found(&store, name, &aur(name))), true);
+        assert!(matches!(&told.result, Err(Error::Unsupported(why)) if why.contains(other)), "{:?}", told.result);
+        assert_eq!((told.questions.len(), machine.changes()), (0, Vec::new()));
+    }
+    assert_eq!(finish(&store.install(&found(&store, "paint-two", &aur("paint-two"))), true).result, Ok(()));
+    assert_eq!(told_of_built(&machine)[0].recipes[0].names, ["paint-two", "paint-two-doc"]);
+}
+
+#[test]
+fn packages_that_are_not_built_with_each_other_are_asked_about_at_once() {
+    let machine = Machine::new();
+    for name in ["ink-lib", "pen-lib"] {
+        offers(&machine, name, "", &[("PKGBUILD", &format!("pkgname={name}\n"))]);
+    }
+    offers(&machine, "paint-all", r#""ink-lib","pen-lib""#, &[("PKGBUILD", "pkgname=paint-all\n")]);
+    let store = machine.store();
+    block_on(store.load());
+    assert_eq!(finish(&store.install(&found(&store, "paint-all", &aur("paint-all"))), true).result, Ok(()));
+    let both = format!("helper install-files {} {}", built("ink-lib"), built("pen-lib"));
+    let last = format!("helper install-files {}", built("paint-all"));
+    assert_eq!(plain(machine.changes()), [MAKE, MAKE, &both, MAKE, &last]);
+    let told = told_of_built(&machine);
+    assert_eq!((told[0].needed.join(" "), told[0].recipes.len()), ("ink-lib pen-lib".to_owned(), 2));
+    assert_eq!((told[1].needed.len(), told[1].recipes.len()), (0, 1));
+}
+
+#[test]
+fn only_flathub_itself_says_that_an_app_is_verified() {
+    let verified = r#"<custom><value key="flathub::verification::verified">true</value></custom><bundle"#;
+    for (url, is_verified) in [("https://dl.flathub.org/repo/", true), ("https://flathub.example.org/repo/", false)] {
+        let machine = Machine::new();
+        machine.write("flatpak-remotes", format!("flathub\tFlathub\t{url}\tsystem\n").as_bytes());
+        let catalog = FLATHUB.replace("<bundle", verified);
+        machine.write("root/var/lib/flatpak/appstream/flathub/x86_64/active/appstream.xml", catalog.as_bytes());
+        let store = machine.store();
+        block_on(store.load());
+        assert_eq!(offer(&store, &flathub("org.example.Paint")).verified, is_verified, "{url}");
+    }
+}
+
+/// Keeps every word that is logged.
+struct Log(Arc<Mutex<String>>);
+
+impl tracing::field::Visit for Log {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.lock().unwrap().push_str(&format!("{field}={value:?}\n"));
+    }
+}
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        span.record(&mut Self(self.0.clone()));
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        values.record(&mut Self(self.0.clone()));
+    }
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut Self(self.0.clone()));
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn a_mirror_that_fails_is_named_without_its_secrets() {
+    let logged = Arc::new(Mutex::new(String::new()));
+    tracing::subscriber::set_global_default(Log(logged.clone())).unwrap();
+    // It answers, with something that is no list. Nobody is at the other one.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = std::io::Read::read(&mut stream, &mut [0; 4096]);
+            let _ = std::io::Write::write_all(
+                &mut stream,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npage",
+            );
+        }
+    });
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    for port in [port, closed] {
+        let machine = Machine::new();
+        machine.write("servers", format!("http://user:hunter2@127.0.0.1:{port}/s3cret/repo?token=x9y\n").as_bytes());
+        let store = machine.store();
+        let catalog = block_on(store.refresh());
+        let failed =
+            format!("{:?} {}", catalog.failed, catalog.failed.iter().map(|it| it.1.to_string()).collect::<String>());
+        assert!(failed.contains("127.0.0.1"), "{failed}");
+        let logged = logged.lock().unwrap();
+        for secret in ["user:", "hunter2", "s3cret", "token", "x9y"] {
+            assert!(!failed.contains(secret) && !logged.contains(secret), "{failed}\n{logged}");
+        }
+    }
 }
 
 #[test]

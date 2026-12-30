@@ -17,9 +17,9 @@ use rustix::{
 use serde::Deserialize;
 
 use crate::{
-    App, AppId, BuildScript, BuiltItem, BuiltPackage, Engine, EngineKind, Environment, Error, Icon, Job, Kind, Listing,
-    NotText, Offer, OfferId, Outcome, Phase, Place, Preferences, Progress, Question, Reach, Record, RemoteId, Removal,
-    Scope, SourceId, SpecEntry, StoreList,
+    App, AppId, BuildScript, BuiltPackage, Engine, EngineKind, Environment, Error, Icon, Job, Kind, Listing, NotText,
+    Offer, OfferId, Outcome, Phase, Place, Preferences, Progress, Question, Reach, Record, RemoteId, Removal, Scope,
+    SourceId, SpecEntry, StoreList,
     environment::tail,
     program,
     sources::{
@@ -27,7 +27,6 @@ use crate::{
         aur::Aur,
         flatpak::{is_whole, is_word, remotes},
     },
-    transaction::spelled,
 };
 
 /// The engine for a machine that has a spec.
@@ -431,7 +430,7 @@ impl FormalSpec {
             is_new = true;
         }
         let unseen: Vec<_> =
-            built.iter().filter(|it| !approved.built.contains(it)).map(|it| shown(&it.package)).collect();
+            built.iter().filter(|it| !approved.built.contains(it)).map(|it| it.package.spelled()).collect();
         if !unseen.is_empty() {
             job.ask(Question::Built(unseen))?;
             is_new = true;
@@ -694,29 +693,6 @@ fn follow(job: &Job, stream: UnixStream, quiet: &mut Quiet, mut told: impl FnMut
     None
 }
 
-/// What was built, as the user can be shown it. The JSON of fspec has every character as it is in the package.
-fn shown(built: &BuiltPackage) -> BuiltPackage {
-    let line = |text: &String| spelled(text, &[]);
-    let item = |it: &BuiltItem| BuiltItem {
-        path: line(&it.path),
-        why: line(&it.why),
-        mode: line(&it.mode),
-        owner: line(&it.owner),
-        size: it.size,
-        sha256: line(&it.sha256),
-        link: it.link.as_ref().map(line),
-        text: it.text.as_ref().map(|text| spelled(text, &['\n', '\t'])),
-        files: it.files,
-    };
-    BuiltPackage {
-        package: line(&built.package),
-        version: line(&built.version),
-        file: line(&built.file),
-        hash: line(&built.hash),
-        items: built.items.iter().map(item).collect(),
-    }
-}
-
 /// What a phase is here.
 fn phase(operation: &Operation, removes: bool) -> Phase {
     let changes = if removes { Phase::Removing } else { Phase::Installing };
@@ -815,7 +791,7 @@ fn refusal(said: &str) -> Error {
     // A server that answers with an error is not this: then the machine is online, and its words say more.
     let no_network = ["failed to lookup address", "Could not resolve host", "Network is unreachable"];
     if let Some(line) = said.lines().find(|line| no_network.iter().any(|it| line.contains(it))) {
-        return Error::Offline(line.trim_start_matches("Error: ").to_owned());
+        return Error::Offline(crate::web::hosts_only(line.trim_start_matches("Error: ")));
     }
     let said = said.trim();
     // An error in the spec shows the line that it is about, and only its first words say what is wrong with it.
@@ -1005,8 +981,9 @@ mod tests {
         }
         let aur = "Error: GET https://aur.archlinux.org/cgit/aur.git/snapshot/a.tar.gz: HTTP 404";
         assert!(matches!(refusal(aur), Error::Spec(_)), "that is no matter of lists");
-        let offline = "Error: resolving sl (pacman:sl): GET https://b/sl-5.05-6-x86_64.pkg.tar.zst: io: failed to lookup address information: Temporary failure in name resolution";
-        assert!(matches!(refusal(offline), Error::Offline(why) if why.starts_with("resolving sl")));
+        let offline = "Error: resolving sl (pacman:sl): GET https://me:word@b.example/sl-5.05-6-x86_64.pkg.tar.zst: io: failed to lookup address information: Temporary failure in name resolution";
+        let shown = "resolving sl (pacman:sl): GET b.example: io: failed to lookup";
+        assert!(matches!(refusal(offline), Error::Offline(why) if why.starts_with(shown)));
     }
 
     #[test]

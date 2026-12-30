@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{Error, program};
+use crate::{Error, program, web};
 
 /// Where the package installs the helper that polkit lets change packages.
 pub const HELPER: &str = "/usr/lib/dwerg/dwerg-store-helper";
@@ -162,12 +162,13 @@ fn languages(variable: impl Fn(&str) -> Option<String>) -> Vec<String> {
     languages
 }
 
-/// What a program said went wrong, for the user: its errors, or its last lines when it names none.
+/// What a program said went wrong, for the user: its errors, or its last lines when it names none. Of an address it has the
+/// host.
 pub(crate) fn tail(said: &str) -> String {
     let all: Vec<_> = said.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
     let errors: Vec<_> = all.iter().copied().filter(|line| line.starts_with("error: ")).collect();
     let lines = if errors.is_empty() { all } else { errors };
-    lines[lines.len().saturating_sub(4)..].join("\n")
+    web::hosts_only(&lines[lines.len().saturating_sub(4)..].join("\n"))
 }
 
 /// Writes a file whole or not at all.
@@ -196,6 +197,12 @@ mod tests {
         write(&path("home/.config/formalspec/spec.star"), b"")?;
         assert_eq!(of(None), Some(path("home/.config/formalspec/spec.star")));
         Ok(())
+    }
+
+    #[test]
+    fn what_a_program_says_of_an_address_is_its_host() {
+        let said = "warning: a\nerror: While fetching https://user:hunter2@host.example/repo?token=x9y: no\n";
+        assert_eq!(tail(said), "error: While fetching host.example: no");
     }
 
     #[test]

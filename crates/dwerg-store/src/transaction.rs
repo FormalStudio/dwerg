@@ -11,6 +11,7 @@ use std::{
 };
 
 use async_channel::{Receiver, Sender};
+use fspec_gate::Unseen;
 
 use crate::{Change, EngineKind, Error, OfferId, Reach, SourceId};
 
@@ -78,8 +79,9 @@ impl QuestionId {
 pub enum Question {
     /// Packages of the AUR are about to be built. Their scripts were written by a stranger and run as the user.
     Build(Vec<BuildScript>),
-    /// What was built has something that gets the rights of root by being installed, and that was not among the files of
-    /// [`Question::Build`]. A yes is one to exactly these packages. They are built and not installed.
+    /// What was built has something that acts once it is installed, before anybody starts it, and most of that as root. It can
+    /// have been among the files of [`Question::Build`]: where it goes to was not. A yes is one to exactly these packages. They
+    /// are built and not installed. It can come more than once.
     Built(Vec<BuiltPackage>),
 }
 
@@ -133,8 +135,8 @@ pub struct BuildScript {
     /// Its files that can be shown, `PKGBUILD` first: a name, and what is in it. What hides or reorders text is spelled out as
     /// in [`BuiltPackage`].
     pub files: Vec<(String, String)>,
-    /// Those that can not be read here and do not keep it from being built, which only FormalSpec has: whatever runs one of
-    /// them is a line of what is shown, and it builds only from files with these hashes.
+    /// Those that can not be read here and do not keep it from being built: whatever runs one of them is a line of what is
+    /// shown, and it is built only from files with these hashes.
     pub not_text: Vec<NotText>,
     /// The names of those that are not text, are too long to be read, or are links.
     pub unreadable: Vec<String>,
@@ -155,6 +157,44 @@ impl fmt::Display for NotText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self { name, size, sha256 } = self;
         write!(f, "{name} is not text and can not be read here ({size} bytes, SHA-256 {sha256})")
+    }
+}
+
+impl BuiltPackage {
+    /// What the gate says of a package, as the user can be shown it. A yes names all that the gate says, so whatever it comes to
+    /// say more is an error here until it is shown as well.
+    pub(crate) fn of(unseen: &Unseen) -> Self {
+        let Unseen { package, version, file, hash, items } = unseen;
+        let item = |it: &fspec_gate::Item| {
+            let fspec_gate::Item { path, why, mode, owner, size, sha256, link, text, files, shown: _ } = it.clone();
+            BuiltItem { path, why, mode, owner, size, sha256, link, text, files }
+        };
+        let (package, version) = (package.clone(), version.clone());
+        Self { package, version, file: file.clone(), hash: hash.clone(), items: items.iter().map(item).collect() }
+            .spelled()
+    }
+
+    /// The same, with every character spelled out that would have the user read something else than what is there.
+    pub(crate) fn spelled(&self) -> Self {
+        let line = |text: &String| spelled(text, &[]);
+        let item = |it: &BuiltItem| BuiltItem {
+            path: line(&it.path),
+            why: line(&it.why),
+            mode: line(&it.mode),
+            owner: line(&it.owner),
+            size: it.size,
+            sha256: line(&it.sha256),
+            link: it.link.as_ref().map(line),
+            text: it.text.as_ref().map(|text| spelled(text, &['\n', '\t'])),
+            files: it.files,
+        };
+        Self {
+            package: line(&self.package),
+            version: line(&self.version),
+            file: line(&self.file),
+            hash: line(&self.hash),
+            items: self.items.iter().map(item).collect(),
+        }
     }
 }
 
