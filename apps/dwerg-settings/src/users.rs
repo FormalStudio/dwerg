@@ -20,7 +20,7 @@ use zbus::{Connection, connection::Builder, fdo::DBusProxy, zvariant::Value};
 use super::{Shown, View, focus, prefs};
 
 const ADD: &str = "Add User";
-const PROFILE: &str = "Edit Profile";
+pub(super) const PROFILE: &str = "Edit Profile";
 const CHANGE: &str = "Change Password";
 const RESET: &str = "Reset Password";
 const REMOVE: &str = "Remove User";
@@ -926,6 +926,7 @@ mod tests {
     use dwerg_setup::{NewAccount, Secret};
     use nd::test::{TestApp, by_test_id, click};
     use nd_ui::WindowId;
+    use rustix::process::{DumpableBehavior, dumpable_behavior};
     use std::{fs::File, panic::Location, sync::mpsc::Receiver, thread::sleep};
     use zbus::fdo::RequestNameFlags;
 
@@ -1026,8 +1027,12 @@ mod tests {
             click(cx, id, key);
             cx.run_until_idle();
         };
+        let is_private = || dumpable_behavior().unwrap() == DumpableBehavior::NotDumpable;
+        hit(cx, &format!("user-{}-edit-profile", own()));
+        assert!(has(cx, "user-picture") && !is_private(), "the portal can show the file dialog");
+        hit(cx, "back");
         hit(cx, &format!("user-{}-change-password", own()));
-        assert!(has(cx, user_form::OLD));
+        assert!(has(cx, user_form::OLD) && is_private());
         hit(cx, "back");
         root.update(cx, |this, cx| {
             this.people.gdm = true;

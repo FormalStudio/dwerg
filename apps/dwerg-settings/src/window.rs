@@ -749,7 +749,8 @@ impl View {
         let is_private = self.joining.to.is_some()
             || self.joining.details.is_some()
             || self.joining.visit.as_ref().is_some_and(|visit| visit.read(cx).private(cx))
-            || matches!(self.shown, Shown::User(_))
+            // The desktop portal opens no file dialog for a process it cannot read, and a profile takes a picture and no password.
+            || matches!(self.shown, Shown::User(title) if title != users::PROFILE)
             || machine.wants_password().is_some()
             || machine.known().bluetooth.pairing.is_some()
             || self.had_token
