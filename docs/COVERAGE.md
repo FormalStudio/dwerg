@@ -304,6 +304,7 @@ The pages of GNOME's Settings that have a package of their own. 3G has the rest.
 | Users | 3P |
 | Network: captive portal, hotspot, 802.1X, proxy, joining and details | 3Q |
 | Bluetooth: pairing, device details, sending and receiving files | 3Q |
+| Sharing: AirDrop and Quick Share, which GNOME does not have | 3S |
 | Updates and device name on About, charge limit, hibernation, power mode | 3R |
 | Printers | 3R |
 | Default apps, start at login | 3R |
