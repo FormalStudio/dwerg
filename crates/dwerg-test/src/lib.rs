@@ -28,13 +28,15 @@ mod desk;
 pub mod gnome;
 pub mod golden;
 pub mod probe;
+mod program;
 
 use std::path::Path;
 
 pub use client::{RoleSurface, ScriptedClient, Window};
-pub use desk::{Cost, Desk, DeskOptions, Image, Motion, patience, program};
+pub use desk::{Cost, Desk, DeskOptions, Image, Motion, patience};
 pub use dwerg_comp::control::{Client, Report, Swipe, Touch};
 pub use dwerg_protocol::client::dwerg_shell_v1::Role;
+pub use program::program;
 
 /// The root of the repository.
 pub fn root() -> &'static Path {

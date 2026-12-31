@@ -303,13 +303,18 @@ impl Settings {
         start(&self.desk, self.folder.path(), &self.bus, &self.fprintd.address, wanted)
     }
 
-    /// The same without the page's scroll bar, which fades by the real clock, some time after the page or the pointer has moved.
+    /// The same once the scroll bars of the page and the sidebar are gone, in a window 1040 wide. They fade by the
+    /// real clock, some time after the pointer or what they scroll has moved. Only a picture at rest tells: before that
+    /// a bar may be still to come.
     fn without_its_scroll_bar(&self) -> Image {
-        self.desk.until("the scroll bar is gone", |_| {
-            let now = self.desk.capture(1);
-            (110..now.height).step_by(20).all(|y| now.at(1034, y) == now.at(1020, y))
+        let mut picture = self.desk.capture(1);
+        self.desk.until("the scroll bars are gone", |_| {
+            picture = self.picture();
+            let same = |a, b, end| (110..end).step_by(20).all(|y| picture.at(a, y) == picture.at(b, y));
+            // At its lower end the sidebar fades out, not all columns alike.
+            same(1034, 1020, picture.height) && same(235, 240, picture.height - 60)
         });
-        self.picture()
+        picture
     }
 
     fn sample(&self, page: &str) -> Image {
@@ -449,7 +454,7 @@ fn sidebar_at_760() {
             })
         };
         if !at_top && (56..98).any(edge) {
-            golden!("settings/about", "sidebar-focus", image.clone());
+            golden!("settings/about", "sidebar-focus", page.without_its_scroll_bar().part((0, 0, 244, 760)));
             at_top = true;
         }
         if at_top && image.at(211, 738)[0] < 225 && (712..754).any(edge) {
@@ -908,7 +913,7 @@ fn the_networks_devices_and_sound_of_the_machine_have_their_pages() {
         take(&format!("settings-{page}{narrow}-{style}"), &app.picture());
         if (page, desktop, style) == ("network", DESKTOP, "light") {
             app.press(LIGHTHOUSE);
-            take("settings-network-password", &app.picture());
+            take("settings-network-password", &app.without_its_scroll_bar());
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

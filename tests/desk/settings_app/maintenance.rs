@@ -36,21 +36,21 @@ fn maintenance_pictures() {
             "headphones" => "settings/headphones",
             _ => "settings/about",
         };
-        let picture = app.picture();
+        let picture = if size.starts_with("1040x") { app.without_its_scroll_bar() } else { app.picture() };
         golden!(group, scene, picture);
         if scene == "refused" {
             app.press([514., 272.]);
             app.desk.until("refusal opens", |_| app.desk.capture(1).pixels != picture.pixels);
-            golden!(group, "reason", app.picture());
+            golden!(group, "reason", app.without_its_scroll_bar());
         }
         if scene == "list" {
             app.press([514., 272.]);
-            let details = app.picture();
-            assert!(details.pixels != picture.pixels, "update details open");
+            app.desk.until("the update details open", |_| app.desk.capture(1).pixels != picture.pixels);
+            let details = app.without_its_scroll_bar();
             golden!(group, "details", details);
             app.press([893., 503.]);
             app.desk.until("the release notes open", |_| app.desk.capture(1).pixels != details.pixels);
-            golden!(group, "notes", app.picture());
+            golden!(group, "notes", app.without_its_scroll_bar());
         }
     }
 }

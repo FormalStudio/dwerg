@@ -18,7 +18,7 @@ use dwerg_comp::{
 use dwerg_protocol::client::dwerg_shell_v1::Role;
 use tempfile::TempDir;
 
-use crate::{ScriptedClient, probe};
+use crate::{ScriptedClient, probe, program::program};
 
 /// Pixels: red, green, blue and alpha, a byte each, the upper row first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -608,14 +608,6 @@ fn run_down(mut left: u64, patience: Duration, time: impl Fn() -> Instant, step:
         );
         left = now;
     }
-}
-
-/// The path of a program of the workspace, like `dwerg-shell` or `examples/fixture`. `just test` builds them first.
-pub fn program(name: &str) -> PathBuf {
-    let test = std::env::current_exe().unwrap();
-    // target/debug/deps/<test>, or target/debug/<name>.
-    let found = test.ancestors().skip(1).take(2).map(|dir| dir.join(name)).find(|path| path.exists());
-    found.unwrap_or_else(|| panic!("{name} is not built: run `just build`"))
 }
 
 #[cfg(test)]
