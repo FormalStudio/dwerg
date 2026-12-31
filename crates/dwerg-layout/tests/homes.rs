@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 
 use common::{Random, o, output, w, window};
 use dwerg_layout::{
-    Command, Count, Desktop, Displays, NewWindow, Output, OutputId, Rect, Rules, Size, Spot, Tile, WindowId,
-    WindowState, WorkspaceId,
+    Arrangement, Command, Count, Desktop, Displays, Dwindle, Layout, NewWindow, Node, Output, OutputId, Rect, Rules,
+    Scrolling, Size, Spot, Tile, WindowId, WindowState, WorkspaceId,
 };
 
 const TILES: [Tile; 4] = [Tile::Left, Tile::Right, Tile::TopLeft, Tile::Bottom];
@@ -293,4 +293,34 @@ fn a_window_seen_only_on_a_display_that_is_not_its_own_goes_back_there() {
     desktop.apply(Command::SetRect { window: w(3), rect: Rect::new(2420., 200., 100., 100.) });
     there(&mut desktop, &[1, 2]);
     assert_eq!(desktop.window(w(3)).unwrap().rect, Rect::new(2420., 200., 100., 100.));
+}
+
+#[test]
+fn each_layout_of_a_workspace_that_returns_is_asked_again_for_who_it_left_out() {
+    let mut desktop = two(Displays::Together, Count::Dynamic);
+    let lay = |desktop: &mut Desktop, layout: &'static dyn Layout| {
+        let workspace = desktop.window(w(3)).unwrap().workspace;
+        desktop.apply(Command::SetLayout { workspace, layout: Some(layout) });
+        workspace
+    };
+    let has_leaf = |desktop: &Desktop| {
+        let on = desktop.window(w(3)).unwrap().workspace;
+        desktop.arrangement(on).unwrap().windows().contains(&w(3))
+    };
+    let was = lay(&mut desktop, &Dwindle);
+    assert!(has_leaf(&desktop));
+    // Only the answer to the last question counts.
+    for question in 0..16 {
+        let arrangement = Arrangement::Fill(Node::Hole);
+        desktop.apply(Command::Arrange { workspace: was, question, arrangement, focus: None });
+    }
+    assert!(!has_leaf(&desktop));
+    lay(&mut desktop, &Scrolling);
+    assert!(has_leaf(&desktop));
+    there(&mut desktop, &[1]);
+    there(&mut desktop, &[1, 2]);
+    assert_eq!(output_of(&desktop, 3), 2);
+    let is = lay(&mut desktop, &Dwindle);
+    assert_ne!(is, was);
+    assert!(has_leaf(&desktop));
 }

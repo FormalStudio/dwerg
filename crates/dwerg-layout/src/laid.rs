@@ -203,9 +203,10 @@ impl Laid {
         !self.chosen.is_empty()
     }
 
-    /// The layout is to be asked again for the windows that it gave no leaf.
+    /// Each layout is to be asked again for the windows that it gave no leaf, also those that are put away.
     pub(crate) fn ask_again(&mut self) {
-        self.now.left_out.clear();
+        let kept = self.kept.iter_mut().map(|(_, shelf)| shelf);
+        kept.chain([&mut self.now]).for_each(|shelf| shelf.left_out.clear());
     }
 
     /// Makes a window one that was never here.
