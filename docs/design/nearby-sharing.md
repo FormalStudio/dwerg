@@ -23,9 +23,12 @@ PolyDrop at `cc867af` (v0.1.0 and what came after it, 29 December 2026), in its 
 | Hiding AirDrop, or the end of its time, ends an AirDrop transfer that is under way | its README, and seen on the MacBook |
 | It does not hide on lock or sleep | its README, "Not done yet" |
 | A request nobody answers is declined after 30 s. It is shown in PolyDrop's window and in `polydrop watch`, and in no notification | `polydropd/src/state.rs`, its README |
-| `TransferRequested`, `TransferProgress` (done, total, speed) and `TransferFinished` (state, message, paths) are signals. `Transfers` has the same for a client that comes later | `crates/polydrop-dbus` |
+| `TransferRequested`, `TransferProgress` (done, total, speed) and `TransferFinished` (state, message, paths) are signals. `Transfers` has the state and the bytes for a client that comes later, but not the speed | `crates/polydrop-dbus` |
 | `StartDiscovery(protocol)` counts its callers and forgets one that leaves the bus. For AirDrop it fails until the computer is visible there | `service.rs`, `search` |
 | `SendFiles(device, paths)` takes full paths of files. It refuses a folder and an empty file | `service.rs`, `inspect` |
+| AirDrop is off until `AirdropEnabled` is set, and `SetVisibility` fails before that. Quick Share has the same switch | `service.rs`, `check_airdrop`, `set_visibility` |
+| `Visibility` has no deadline for AirDrop while its radio starts and while it waits for Quick Share, though it becomes visible afterwards. `AirdropStatus` says which it is | `service.rs`, `show_airdrop` |
+| Hiding Quick Share declines what nobody answered. A transfer that was accepted goes on | `service.rs`, `apply_visibility` |
 | AirDrop does not start while a Quick Share transfer runs | `service.rs`, `check_airdrop` |
 | Quick Share shows a code of four digits on both devices. AirDrop has none, and the name of the other device is not verified | its README |
 | AirDrop needs `awdl0`, which `omdrop-awdl` makes from the Wi-Fi card, and Wi-Fi is slower while it is up. It takes about 10 s to start | its README, and seen on the MacBook |
@@ -54,7 +57,7 @@ The message under an AirDrop request says "AirDrop does not verify this name", s
 | --- | --- |
 | "Send to Nearby Device" in the menu of a file, the app menu and the shortcuts sheet | for one or more files. It is not there when a folder is selected |
 | A sheet over the window | the files on top, below them the devices as they are found, each with its kind and protocol. Quick Share is searched from the start |
-| "Find Apple Devices" in the sheet | makes the computer visible on AirDrop, which its search needs, and says so: "Your computer is visible to everyone nearby for 10 minutes. Wi-Fi may be slower." If it is visible already, the search starts by itself and the button is not there |
+| "Find Apple Devices" in the sheet | makes the computer visible on AirDrop, which its search needs, and says so: "Your computer is visible to everyone nearby for 10 minutes. Wi-Fi may be slower." If it is visible already, the search starts by itself and the button is not there. Where AirDrop is switched off in PolyDrop, the button reads "Turn On AirDrop" and does both |
 | A click on a device | sends. The sheet shows the code or "Waiting for FormalPhone", then the progress, and can be closed: the transfer goes on |
 | A device with a `problem` | is grey, with that sentence |
 
@@ -81,12 +84,12 @@ A group "Nearby Sharing" on Privacy and Lock, beside "Screen Sharing": a switch 
 
 ### Not starting it
 
-The service is asked for by name only when the user opens quick settings, that settings page or Trove's sheet. Before that Dwerg looks whether the name can be started (`ListActivatableNames`) and hears `NameOwnerChanged`. When the service runs, for whatever reason, Dwerg listens to its signals. Trove looks for the name when its menu is built, and stops the search when the sheet closes.
+The service is called only when the user opens quick settings, that settings page or Trove's sheet. Before that Dwerg looks whether the name can be started (`ListActivatableNames`) and hears `NameOwnerChanged`. When the service runs, for whatever reason, Dwerg listens to its signals. Trove looks for the name when its menu is built, and stops the search when the sheet closes.
 
 ### Hiding
 
-Dwerg hides both protocols on lock, before sleep and at logout, because PolyDrop does not. If a file is under way at the lock, it is finished first, new requests are declined, and then the computer hides. Sleep does not wait: the transfer ends, and the notification says so after waking.
-Dwerg hides only what is visible, and does not show it again after unlocking.
+Dwerg hides both protocols on lock, before sleep and at logout, because PolyDrop does not. If a file is under way at the lock, it is finished first, new requests are declined, and then the computer hides. Sleep does not wait: Dwerg calls `CancelTransfer` for each that is under way, since hiding does not end one of Quick Share's, and the notification says so after waking.
+AirDrop is hidden even when it has no deadline, unless `AirdropStatus` says that it is off: one that is still starting would appear on a locked computer. Nothing is shown again after unlocking.
 
 ### When the interface changes
 
@@ -117,6 +120,6 @@ PolyDrop is an optional package for Dwerg and for Trove, named with what it is f
 
 ## Not proven
 
-* **A whole AirDrop transfer on the MacBook.** On 31 December 2026 an iPhone found it and its request arrived, 1.7 MB, and was cancelled when the computer was hidden. Nothing has been received or sent to the end yet.
-* **Sending to an iPhone.** One search found no device.
+* **Large files over AirDrop.** On 31 December 2026 a picture of 3.2 MB went from the MacBook to an iPhone and a file of 36 KB came back. Its Wi-Fi is on channel 100, which AWDL does not visit, and [omdrop-awdl's issue 18](https://github.com/netmojo-systems/omdrop-awdl/issues/18) has uploads that stall there.
+* **More than a few minutes of it.** The Mac has to follow the timing of an Apple device in the room. With PolyDrop's advice of `election-metric` 600 it followed nobody, and devices were lost after a request had come. The spec leaves it at 100, with `rssi-sync-threshold` at -60.
 * **Quick Share on the MacBook.** Not tried.
