@@ -27,7 +27,7 @@ PolyDrop at `cc867af` (v0.1.0 and what came after it, 29 December 2026), in its 
 | `StartDiscovery(protocol)` counts its callers and forgets one that leaves the bus. For AirDrop it fails until the computer is visible there | `service.rs`, `search` |
 | `SendFiles(device, paths)` takes full paths of files. It refuses a folder and an empty file | `service.rs`, `inspect` |
 | AirDrop is off until `AirdropEnabled` is set, and `SetVisibility` fails before that. Quick Share has the same switch | `service.rs`, `check_airdrop`, `set_visibility` |
-| `Visibility` has no deadline for AirDrop while its radio starts and while it waits for Quick Share, though it becomes visible afterwards. `AirdropStatus` says which it is | `service.rs`, `show_airdrop` |
+| `Visibility` has no deadline for AirDrop while its radio starts and while it waits for Quick Share, though it becomes visible afterwards. `AirdropStatus` tells the start, but a paused session looks like none. `SetVisibility("airdrop", 0)` ends both | `service.rs`, `show_airdrop` |
 | Hiding Quick Share declines what nobody answered. A transfer that was accepted goes on | `service.rs`, `apply_visibility` |
 | AirDrop does not start while a Quick Share transfer runs | `service.rs`, `check_airdrop` |
 | Quick Share shows a code of four digits on both devices. AirDrop has none, and the name of the other device is not verified | its README |
@@ -89,7 +89,7 @@ The service is called only when the user opens quick settings, that settings pag
 ### Hiding
 
 Dwerg hides both protocols on lock, before sleep and at logout, because PolyDrop does not. If a file is under way at the lock, it is finished first, new requests are declined, and then the computer hides. Sleep does not wait: Dwerg calls `CancelTransfer` for each that is under way, since hiding does not end one of Quick Share's, and the notification says so after waking.
-AirDrop is hidden even when it has no deadline, unless `AirdropStatus` says that it is off: one that is still starting would appear on a locked computer. Nothing is shown again after unlocking.
+For AirDrop Dwerg always calls `SetVisibility("airdrop", 0)` while the service runs, whatever its properties say: one that is starting or paused would appear on a locked computer. Nothing is shown again after unlocking.
 
 ### When the interface changes
 
