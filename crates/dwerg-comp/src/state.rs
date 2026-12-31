@@ -345,6 +345,9 @@ impl Compositor {
         backend: impl FnOnce(&LoopHandle<'static, State>) -> Result<Box<dyn Backend>, BackendError>,
     ) -> Result<Self, Error> {
         process::use_small_pages()?;
+        if let Err(error) = crate::memory::give_large_pieces_back() {
+            tracing::warn!(%error, "freed pictures stay in this process");
+        }
         if options.greeter {
             // greetd ends the process that started this one when it does not go by itself.
             process::end_with_parent()?;

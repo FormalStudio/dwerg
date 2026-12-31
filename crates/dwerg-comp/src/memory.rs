@@ -1,12 +1,26 @@
 //! Giving memory back that nobody has any more.
 
-use std::time::Duration;
+use std::{ffi::c_int, io, time::Duration};
 
 use crate::{State, TimerId};
 
 const WAIT: Duration = Duration::from_millis(300);
 /// How often it waits again for what still moves. A display that draws nothing now never comes to the end of a motion.
 const PATIENCE: u32 = 10;
+/// What is at least this large has pages of its own, in bytes. A decoded wallpaper is.
+const LARGE: c_int = 1 << 20;
+
+/// Has the pages of a large piece go back when it is freed. By itself the C library raises its limit to the largest piece that
+/// was freed, up to 32 MB, and keeps the next ones in the arena of the thread that had them. `malloc_trim` leaves the end of
+/// every arena but the main one as it is.
+pub(crate) fn give_large_pieces_back() -> io::Result<()> {
+    // SAFETY: both only set a number, under the C library's own lock.
+    let set = unsafe {
+        // Setting one of them ends the raising of both.
+        libc::mallopt(libc::M_MMAP_THRESHOLD, LARGE) & libc::mallopt(libc::M_TRIM_THRESHOLD, 2 * LARGE)
+    };
+    if set == 0 { Err(io::ErrorKind::InvalidInput.into()) } else { Ok(()) }
+}
 
 /// When memory is given back next.
 #[derive(Debug, Default)]
@@ -32,5 +46,33 @@ impl State {
             // SAFETY: it takes nothing from anybody, and any thread may call it.
             unsafe { libc::malloc_trim(0) };
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What this process has that belongs to no file, in MB.
+    fn own() -> usize {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find_map(|line| line.strip_prefix("RssAnon:")).unwrap();
+        line.trim().trim_end_matches(" kB").parse::<usize>().unwrap() / 1024
+    }
+
+    /// nextest runs each test in a process of its own, so nothing else takes memory meanwhile.
+    #[test]
+    fn a_large_piece_goes_back_from_a_thread_that_stays() {
+        give_large_pieces_back().unwrap();
+        let work = || {
+            let before = own();
+            // The first one raises the limit where nothing has set it, and the second is then below it.
+            for megabytes in [24, 20] {
+                drop(std::hint::black_box(vec![1_u8; megabytes << 20]));
+            }
+            (before, own())
+        };
+        let (before, after) = std::thread::spawn(work).join().unwrap();
+        assert!(after <= before + 2, "{before} MB before, and {after} after");
     }
 }
