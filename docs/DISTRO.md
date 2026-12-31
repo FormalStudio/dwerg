@@ -28,6 +28,7 @@ the old ones is to revive them.
 | Boot splash | `FormalStudio/formalboot` | Works on KMS |
 | App store | `FormalStudio/store` | Moved out of this repository on 2026-12-30. Its package is `dwerg-store` |
 | File manager and viewer | Trove | Answers `org.freedesktop.FileManager1` and the previewer |
+| Sharing with phones | [PolyDrop](https://github.com/v4sj4n/PolyDrop) 0.1.0: AirDrop and Quick Share | Runs on the owner's MacBook, where the spec's `hosts/mbp14-linux/airdrop` installs it. How Dwerg and Trove use it is in [nearby-sharing.md](design/nearby-sharing.md), package 3S, with no code yet |
 | Linux on Apple Silicon | Aurora Silicon on Arch Linux ARM, on the owner's MacBook Pro 14 M4 | Its packages and kernel are pinned in the dotfiles' `fspec.lock` |
 | Current site | `FormalStudio/formalos-website` (Astro, `os.formalsnake.dev`), checked out as `~/Developer/ecosystem/formalsnake-os` | To be replaced |
 
@@ -65,6 +66,7 @@ cannot update packages, since the helper that polkit starts is in it.
 | x86-64 levels | Old computers need the baseline (v1 or v2), modern ones gain from v3 and v4. One repository per level, chosen by the installer from the CPU |
 | Kernel | CachyOS's kernel as it is, or the same patches on our own build. A separate kernel line for Apple Silicon |
 | Apple Silicon | Arch Linux ARM with Aurora Silicon's packages. How far the installer can go beside macOS, and what stays a step in macOS |
+| Sharing with phones | PolyDrop in the default install, for Quick Share on every machine. AirDrop needs an Apple Silicon Mac with Broadcom Wi-Fi: `omdrop-awdl` with `rssi-sync-threshold` at -60 and `election-metric` left alone, and a kernel with `aurora-silicon/linux` #8039 and #9044. Until Aurora's kernel has both, ours carries them, in place of the pacman hook that builds the driver on the owner's MacBook |
 | Old Macs | Intel Macs with and without the T2 chip: Wi-Fi firmware, keyboard, audio, fan control |
 | Gaming PCs | NVIDIA driver choice, Steam and Proton, the two GPU rules of roadmap package 2R, the game panel of 3M |
 | Old computers | Which of Dwerg's effects go off by themselves (blur is already off on power saver), memory budget for 4 GB |
