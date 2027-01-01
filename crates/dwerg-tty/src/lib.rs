@@ -1009,6 +1009,7 @@ impl Tty {
         let stays = self.displays.screens().any(|screen| screen.info.device == on && screen.crtc == crtc);
         let Some(screen) = self.displays.at(on, crtc) else { return };
         screen.compositor = Some(compositor);
+        screen.rate_refused();
         screen.call = took;
         let early = screen.early.take();
         let Err(error) = result else {
@@ -1077,7 +1078,7 @@ impl Tty {
             screen.early = Some((at, sequence));
             return;
         }
-        let switching = screen.switching;
+        let (switching, clears) = (screen.switching, screen.clears);
         let Some((flight, at)) = screen.landed(at) else { return };
         if !stays {
             return;
@@ -1085,8 +1086,8 @@ impl Tty {
         let (output, connector) = (screen.info.id, screen.connector);
         let call = std::mem::take(&mut screen.call);
         if flight.asked_for {
-            // Return to the swapchain even on a still desktop with animations turned off.
-            if switching {
+            // Return to the swapchain, or switch the rate, even on a still desktop with animations turned off.
+            if switching || clears {
                 news.redraw.push(output);
             }
             let period = screen.clock.period();

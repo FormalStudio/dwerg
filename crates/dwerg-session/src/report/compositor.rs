@@ -71,7 +71,7 @@ struct Display {
     frames: u64,
     missed: u64,
     variable: u64,
-    variable_refused: bool,
+    variable_refused: Option<String>,
     pointer: BTreeMap<String, u64>,
     scanout: BTreeMap<String, u64>,
     timings: Timings,
@@ -176,12 +176,12 @@ impl Said {
         for (name, display) in &self.displays {
             writeln!(text, "\n{name}, {}", display.mode)?;
             writeln!(text, "  {} frames, {} seen later than planned", display.frames, display.missed)?;
-            let variable = match (display.variable, display.variable_refused) {
-                (0, true) => "none, the driver or the display has no such thing".into(),
-                (0, false) => "none seen".into(),
-                (frames, _) => format!("{frames} frames"),
+            let variable = match display.variable {
+                0 => "none seen".into(),
+                frames => format!("{frames} frames"),
             };
-            writeln!(text, "  variable rate: {variable}")?;
+            let refused = display.variable_refused.as_deref().map(refusal).unwrap_or_default();
+            writeln!(text, "  variable rate: {variable}{refused}")?;
             for (what, counts) in [("pointer", &display.pointer), ("scanout", &display.scanout)] {
                 let counts: Vec<_> = counts.iter().map(|(name, frames)| format!("{name} {frames}")).collect();
                 writeln!(text, "  {what}: {}", if counts.is_empty() { "none seen".into() } else { counts.join(", ") })?;
@@ -253,6 +253,18 @@ impl Said {
     }
 }
 
+/// Why a rate did not vary when it was last tried, as `dwerg-tty` names it.
+fn refusal(why: &str) -> &'static str {
+    match why {
+        "missing" => ", the driver or the display has no such thing",
+        "unknown" => ", the driver did not say whether there is one",
+        "switch" => ", the driver refused the last switch to it",
+        "mode" => ", the last switch to it would have set the mode anew",
+        "frame" => ", the driver refused the last frame with it",
+        _ => ", the last switch to it failed",
+    }
+}
+
 /// An error's own words can have anything in them, a path for one, so only the kernel's number of it is told.
 fn failure(error: &str) -> String {
     let number = error.split_once("(os error ").and_then(|(_, rest)| rest.split_once(')')?.0.parse::<u32>().ok());
@@ -272,7 +284,9 @@ mod tests {
                 "timings": { "frames": 90, "app": "SECRET", "gpu": { "median": 1.04, "most": 2, "highest": 31 }, "gaps": [
                     { "seconds_ago": 0.76, "milliseconds": 34, "waited": 1, "thread": 1, "gpu": 31, "display": 1, "late": 30,
                       "scanout": "SECRET" }] } },
-                "HDMI-A-1": { "mode": "1920x1080@60" } },
+                "HDMI-A-1": { "mode": "1920x1080@60", "variable_refused": "missing" },
+                "DP-2": { "mode": "2560x1440@144", "variable": 3, "variable_refused": "frame" },
+                "DP-3": { "mode": "2560x1440@60", "variable_refused": "SECRET" } },
             "steps": [{ "at": 1.5, "display": "DP-1", "what": "link", "milliseconds": 1234.56, "error": null },
                 { "at": 2.5, "display": "DP-1", "what": "refusal", "milliseconds": 1, "error": "/home/SECRET: no (os error 22)" },
                 { "at": 3.5, "display": "DP-1", "what": "refusal", "milliseconds": 1, "error": "SECRET" }],
@@ -290,6 +304,9 @@ mod tests {
             "The compositor runs before all ordinary programs.",
             "  100 frames, 2 seen later than planned",
             "  variable rate: 7 frames",
+            "  variable rate: none seen, the driver or the display has no such thing",
+            "  variable rate: 3 frames, the driver refused the last frame with it",
+            "  variable rate: none seen, the last switch to it failed",
             "  pointer: Plane 90, Transparent 10",
             "  scanout: none seen",
             "  where the time of the last 90 frames went: half of them took up to, 95 of 100 up to",

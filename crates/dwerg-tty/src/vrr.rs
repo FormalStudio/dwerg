@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use dwerg_render::Time;
 use dwerg_settings::Vary;
+use serde::Serialize;
 use smithay::{
     backend::{
         drm::VrrSupport,
@@ -26,10 +27,32 @@ const GAP: Duration = Duration::from_millis(100);
 /// with a third of a second without a picture, and a game can leave for a moment: for a dialog of its own, or another window.
 const LINGERS: Duration = Duration::from_secs(3);
 
+/// What was refused is tried again after so long, and each further time after twice as long. A try can cost a frame.
+const AGAIN: Duration = Duration::from_secs(1);
+
+/// Why a rate that should vary does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Refusal {
+    /// The driver or the display has none.
+    Missing,
+    /// The driver did not say whether there is one.
+    Unknown,
+    /// The driver did not take the switch.
+    Switch,
+    /// The switch would set a mode, and make the screen black for a moment.
+    Mode,
+    /// The driver did not take a frame with it.
+    Frame,
+}
+
 /// What the switch needs of a display.
 pub trait Control {
     fn is_on(&self) -> bool;
     fn is_capable(&self) -> Result<bool, String>;
+    /// Whether an overlay plane is on. Smithay tries the switch with a picture in XRGB and the other planes as they are,
+    /// and Apple's driver takes no such picture under an overlay plane, with a variable rate or without.
+    fn is_overlaid(&self) -> bool;
     /// Whether the next commit sets a mode.
     fn sets_mode(&self) -> bool;
     fn turn(&mut self, on: bool) -> Result<(), String>;
@@ -46,8 +69,12 @@ pub struct Vrr {
     /// When a game last had it.
     had: Option<Time>,
     run: Option<Run>,
-    /// It is not tried again in this mode.
-    refused: bool,
+    refusal: Option<Refusal>,
+    /// Which way was refused, and when that is tried again. What is refused then waits for so long.
+    again: Option<(bool, Time)>,
+    wait: Duration,
+    /// When it last went on.
+    since: Option<Time>,
 }
 
 /// Pictures of a game that is not scanned out, one soon after the other.
@@ -61,7 +88,8 @@ struct Run {
 
 impl Vrr {
     pub fn new(when: Vary) -> Self {
-        Self { when, game: false, had: None, run: None, refused: false, forced: None }
+        let (had, run, refusal, again, since, forced) = (None, None, None, None, None, None);
+        Self { when, game: false, had, run, refusal, again, wait: AGAIN, since, forced }
     }
 
     /// The settings say something else.
@@ -76,9 +104,9 @@ impl Vrr {
         self.forced = forced;
     }
 
-    /// Whether the display or its driver has no variable rate, as far as that was tried.
-    pub fn refused(&self) -> bool {
-        self.refused
+    /// Why the last try failed, if it did.
+    pub fn refusal(&self) -> Option<Refusal> {
+        self.refusal
     }
 
     /// Notes whether a fullscreen game is on the display, and whether the last frame was its own buffer.
@@ -100,56 +128,105 @@ impl Vrr {
         self.run = Some(Run { pictures, since, last: now });
     }
 
-    /// Has the next frame carry the right state.
-    pub fn sync(&mut self, output: &str, now: Time, control: &mut impl Control) {
+    /// Has the next frame carry the right state. True when that frame has to leave the overlay planes alone first, so that the
+    /// one after it can.
+    pub fn sync(&mut self, output: &str, now: Time, control: &mut impl Control) -> bool {
         let has = self.forced.unwrap_or(self.when == Vary::Games && self.game);
         if has {
             self.had = Some(now);
         }
         let lingers = self.had.is_some_and(|had| now - had < LINGERS);
-        let wanted = self.forced.unwrap_or(self.when == Vary::Always || has || lingers) && !self.refused;
-        if wanted == control.is_on() {
-            return;
+        let is_on = control.is_on();
+        // A game that left keeps what it had, and is no reason to switch it on.
+        let wanted = self.forced.unwrap_or(self.when == Vary::Always || has || lingers && is_on);
+        if wanted == is_on {
+            if !wanted && !lingers {
+                (self.again, self.wait) = (None, AGAIN);
+            }
+            return false;
+        }
+        if self.again.is_some_and(|(on, again)| on == wanted && now < again) {
+            return false;
+        }
+        if wanted && let Err(refusal) = Self::can(output, control) {
+            self.failed(refusal, now);
+            return false;
+        }
+        if control.is_overlaid() {
+            return true;
         }
         if !wanted {
             match control.turn(false) {
                 Ok(()) => tracing::info!(output, "its rate is fixed"),
-                Err(error) => tracing::warn!(output, error, "its rate stays variable"),
-            }
-            return;
-        }
-        self.refused = true;
-        match control.is_capable() {
-            Ok(true) => {}
-            Ok(false) => return tracing::info!(output, "it has no variable rate"),
-            Err(error) => return tracing::warn!(output, error, "whether its rate can vary is not known"),
-        }
-        let sets_mode = control.sets_mode();
-        match control.turn(true) {
-            // A mode set only for this would make the screen black for a moment.
-            Ok(()) if !sets_mode && control.sets_mode() => {
-                if let Err(error) = control.turn(false) {
-                    tracing::error!(output, error, "a variable rate cannot be taken back");
+                Err(error) => {
+                    tracing::warn!(output, error, "its rate stays variable");
+                    self.later(false, now);
                 }
-                tracing::warn!(output, "its rate could only vary after a new mode set, so it is fixed");
             }
-            Ok(()) => {
-                self.refused = false;
-                tracing::info!(output, "its rate is variable");
+            return false;
+        }
+        match Self::turn_on(output, control) {
+            Ok(()) => (self.refusal, self.since) = (None, Some(now)),
+            Err(refusal) => self.failed(refusal, now),
+        }
+        false
+    }
+
+    fn can(output: &str, control: &impl Control) -> Result<(), Refusal> {
+        match control.is_capable() {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                tracing::info!(output, "it has no variable rate");
+                Err(Refusal::Missing)
             }
-            Err(error) => tracing::warn!(output, error, "the driver does not let its rate vary"),
+            Err(error) => {
+                tracing::warn!(output, error, "whether its rate can vary is not known");
+                Err(Refusal::Unknown)
+            }
         }
     }
 
+    fn turn_on(output: &str, control: &mut impl Control) -> Result<(), Refusal> {
+        let sets_mode = control.sets_mode();
+        if let Err(error) = control.turn(true) {
+            tracing::warn!(output, error, "the driver does not let its rate vary");
+            return Err(Refusal::Switch);
+        }
+        if !sets_mode && control.sets_mode() {
+            if let Err(error) = control.turn(false) {
+                tracing::error!(output, error, "a variable rate cannot be taken back");
+            }
+            tracing::warn!(output, "its rate could only vary after a new mode set, so it is fixed");
+            return Err(Refusal::Mode);
+        }
+        tracing::info!(output, "its rate is variable");
+        Ok(())
+    }
+
+    fn failed(&mut self, refusal: Refusal, now: Time) {
+        self.refusal = Some(refusal);
+        self.later(true, now);
+    }
+
+    /// What held for longer than the last wait has worked, so the waits begin anew. So they do for the other way.
+    fn later(&mut self, on: bool, now: Time) {
+        let worked = self.since.take().is_some_and(|since| now - since > self.wait / 2);
+        if worked || self.again.is_some_and(|(before, _)| before != on) {
+            self.wait = AGAIN;
+        }
+        self.again = Some((on, now + self.wait));
+        self.wait = self.wait.saturating_mul(2);
+    }
+
     /// The driver did not take a frame with it, which went out without.
-    pub fn rejected(&mut self, output: &str, error: &str) {
-        self.refused = true;
+    pub fn rejected(&mut self, output: &str, now: Time, error: &str) {
+        self.failed(Refusal::Frame, now);
         tracing::warn!(output, error, "a frame was refused for the variable rate, so that is fixed now");
     }
 }
 
-/// A display's compositor, and what it is connected to.
-pub struct Display<'a>(pub &'a mut Compositor, pub connector::Handle);
+/// A display's compositor, what it is connected to, and whether an overlay plane is on.
+pub struct Display<'a>(pub &'a mut Compositor, pub connector::Handle, pub bool);
 
 impl Control for Display<'_> {
     fn is_on(&self) -> bool {
@@ -159,6 +236,10 @@ impl Control for Display<'_> {
     fn is_capable(&self) -> Result<bool, String> {
         let support = self.0.vrr_supported(self.1).map_err(|error| error.to_string())?;
         Ok(matches!(support, VrrSupport::Supported | VrrSupport::RequiresModeset))
+    }
+
+    fn is_overlaid(&self) -> bool {
+        self.2
     }
 
     fn sets_mode(&self) -> bool {
@@ -182,6 +263,9 @@ mod tests {
         /// It cannot do it in a commit that sets no mode.
         needs_mode: bool,
         refuses: bool,
+        /// It does not go off again.
+        sticks: bool,
+        overlaid: bool,
         turns: Vec<bool>,
     }
 
@@ -194,13 +278,17 @@ mod tests {
             Ok(self.capable)
         }
 
+        fn is_overlaid(&self) -> bool {
+            self.overlaid
+        }
+
         fn sets_mode(&self) -> bool {
             self.sets_mode
         }
 
         fn turn(&mut self, on: bool) -> Result<(), String> {
             self.turns.push(on);
-            if on && self.refuses {
+            if self.overlaid || (if on { self.refuses } else { self.sticks }) {
                 return Err("refused".into());
             }
             self.on = on;
@@ -322,7 +410,7 @@ mod tests {
     #[test]
     fn a_game_that_is_drawn_sets_no_mode_for_it() {
         let (mut vrr, mut display) = (Vrr::new(Vary::Games), Fake { needs_mode: true, ..capable() });
-        assert_eq!(plays(&mut vrr, &mut display, 0, 20, 200), None);
+        assert_eq!(plays(&mut vrr, &mut display, 0, 20, 90), None);
         assert!(!display.sets_mode);
         assert_eq!(display.turns, [true, false]);
     }
@@ -335,32 +423,160 @@ mod tests {
     }
 
     #[test]
-    fn a_display_that_cannot_is_left_alone() {
-        let mut display = Fake::default();
-        Vrr::new(Vary::Always).sync("eDP-1", at(0), &mut display);
+    fn a_display_that_cannot_is_left_alone_until_it_says_otherwise() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Always), Fake::default());
+        (0..100).for_each(|n| _ = vrr.sync("eDP-1", at(n * 10), &mut display));
+        assert!(display.turns.is_empty());
+        assert_eq!(vrr.refusal(), Some(Refusal::Missing));
+        display.capable = true;
+        vrr.sync("eDP-1", at(1000), &mut display);
+        assert!(display.on);
+    }
+
+    #[test]
+    fn a_game_under_something_on_an_overlay_plane_has_it_with_the_frame_after_the_next() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Games), Fake { overlaid: true, ..capable() });
+        assert!(!vrr.sync("DP-2", at(0), &mut display), "nothing is asked of the desktop's frames");
+        vrr.saw(true, true);
+        assert!(vrr.sync("DP-2", at(10), &mut display));
+        // That frame is still on its way.
+        assert!(vrr.sync("DP-2", at(17), &mut display));
+        assert!(display.turns.is_empty());
+        display.overlaid = false;
+        assert!(!vrr.sync("DP-2", at(24), &mut display));
+        assert!(display.on);
+        display.overlaid = true;
+        assert!(!vrr.sync("DP-2", at(31), &mut display), "it can come back");
+        assert_eq!((display.turns, vrr.refusal()), (vec![true], None));
+    }
+
+    #[test]
+    fn what_was_refused_is_tried_again_and_less_often_each_time() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Games), Fake { refuses: true, ..capable() });
+        vrr.saw(true, true);
+        let tries = |vrr: &mut Vrr, display: &mut Fake, from: u64, to: u64| {
+            let tried = |n: &u64| {
+                let before = display.turns.len();
+                vrr.sync("DP-2", at(n * 10), display);
+                display.turns.len() > before
+            };
+            (from / 10..to / 10).filter(tried).map(|n| n * 10).collect::<Vec<_>>()
+        };
+        assert_eq!(tries(&mut vrr, &mut display, 0, 20_000), [0, 1000, 3000, 7000, 15_000]);
+        assert_eq!(vrr.refusal(), Some(Refusal::Switch));
+        vrr.saw(false, false);
+        assert!(tries(&mut vrr, &mut display, 20_000, 30_000).is_empty());
+        assert_eq!(vrr.refusal(), Some(Refusal::Switch), "the report can still tell");
+        vrr.saw(true, true);
+        assert_eq!(tries(&mut vrr, &mut display, 30_000, 32_000), [30_000, 31_000], "the next game begins anew");
+        display.refuses = false;
+        assert_eq!(tries(&mut vrr, &mut display, 32_000, 40_000), [33_000]);
+        assert!(display.on && vrr.refusal().is_none());
+    }
+
+    #[test]
+    fn a_game_that_leaves_under_an_overlay_plane_has_it_taken_back_without_one() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Games), capable());
+        vrr.saw(true, true);
+        vrr.sync("DP-2", at(0), &mut display);
+        vrr.saw(false, false);
+        display.overlaid = true;
+        assert!(!vrr.sync("DP-2", at(1000), &mut display), "it keeps it for a while");
+        assert!(vrr.sync("DP-2", at(3000), &mut display));
+        display.overlaid = false;
+        assert!(!vrr.sync("DP-2", at(3007), &mut display));
+        assert!(!display.on);
+        assert_eq!((display.turns, vrr.refusal()), (vec![true, false], None));
+    }
+
+    #[test]
+    fn a_rate_that_stays_variable_is_asked_less_often_and_the_next_game_waits_for_none_of_it() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Games), Fake { sticks: true, ..capable() });
+        vrr.saw(true, true);
+        vrr.sync("DP-2", at(0), &mut display);
+        vrr.saw(false, false);
+        let mut tried = Vec::new();
+        for now in (3000..12_000).step_by(10) {
+            let before = display.turns.len();
+            vrr.sync("DP-2", at(now), &mut display);
+            tried.extend((display.turns.len() > before).then_some(now));
+        }
+        assert_eq!(tried, [3000, 4000, 6000, 10_000]);
+        vrr.saw(true, true);
+        vrr.sync("DP-2", at(12_000), &mut display);
+        display.on = false;
+        vrr.rejected("DP-2", at(12_010), "EINVAL");
+        vrr.sync("DP-2", at(13_000), &mut display);
+        assert!(!display.on);
+        vrr.sync("DP-2", at(13_010), &mut display);
+        assert!(display.on);
+    }
+
+    #[test]
+    fn what_held_for_longer_than_the_last_wait_has_worked() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Always), capable());
+        for (on, refused) in [(0, 10), (1010, 2510)] {
+            vrr.sync("eDP-1", at(on), &mut display);
+            assert!(std::mem::take(&mut display.on));
+            vrr.rejected("eDP-1", at(refused), "EINVAL");
+        }
+        vrr.sync("eDP-1", at(3510), &mut display);
+        assert!(display.on, "after a second again");
+    }
+
+    #[test]
+    fn a_game_that_left_is_no_reason_to_try_again() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Games), Fake { refuses: true, ..capable() });
+        vrr.saw(true, true);
+        vrr.sync("DP-2", at(0), &mut display);
+        vrr.saw(false, false);
+        display.refuses = false;
+        (0..50).for_each(|n| _ = vrr.sync("DP-2", at(n * 100), &mut display));
+        assert_eq!(display.turns, [true]);
+    }
+
+    #[test]
+    fn a_display_that_cannot_keeps_its_overlay_planes() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Always), Fake { overlaid: true, ..Fake::default() });
+        assert!((0..500).all(|n| !vrr.sync("HDMI-A-1", at(n * 10), &mut display)));
         assert!(display.turns.is_empty());
     }
 
     #[test]
-    fn what_was_refused_is_not_tried_again() {
-        let (mut vrr, mut display) = (Vrr::new(Vary::Always), Fake { refuses: true, ..capable() });
-        (0..3).for_each(|_| vrr.sync("eDP-1", at(0), &mut display));
-        assert_eq!(display.turns, [true]);
-
+    fn frames_refused_now_and_then_do_not_add_up() {
         let (mut vrr, mut display) = (Vrr::new(Vary::Always), capable());
-        vrr.sync("eDP-1", at(0), &mut display);
-        // The frame went out without it.
-        display.on = false;
-        vrr.rejected("eDP-1", "EINVAL");
-        vrr.sync("eDP-1", at(0), &mut display);
-        assert_eq!(display.turns, [true]);
+        for minute in (0..600_000).step_by(60_000) {
+            vrr.sync("eDP-1", at(minute), &mut display);
+            display.on = false;
+            vrr.rejected("eDP-1", at(minute + 50_000), "EINVAL");
+            vrr.sync("eDP-1", at(minute + 50_990), &mut display);
+            assert!(!display.on);
+            vrr.sync("eDP-1", at(minute + 51_000), &mut display);
+            assert!(display.on);
+        }
+    }
+
+    #[test]
+    fn a_display_that_refuses_its_frames_is_asked_less_often_each_time() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Always), capable());
+        let mut tried = Vec::new();
+        for now in (0..10_000).step_by(10) {
+            vrr.sync("eDP-1", at(now), &mut display);
+            if std::mem::take(&mut display.on) {
+                tried.push(now);
+                vrr.rejected("eDP-1", at(now), "EINVAL");
+            }
+        }
+        assert_eq!(tried, [0, 1000, 3000, 7000]);
+        assert_eq!(vrr.refusal(), Some(Refusal::Frame));
     }
 
     #[test]
     fn no_mode_is_set_only_for_it() {
         let (mut vrr, mut display) = (Vrr::new(Vary::Always), Fake { needs_mode: true, ..capable() });
-        (0..3).for_each(|_| vrr.sync("eDP-1", at(0), &mut display));
+        (0..3).for_each(|_| _ = vrr.sync("eDP-1", at(0), &mut display));
         assert!(!display.on && !display.sets_mode);
         assert_eq!(display.turns, [true, false]);
+        assert_eq!(vrr.refusal(), Some(Refusal::Mode));
     }
 }

@@ -276,6 +276,8 @@ mod tests {
             (&b"/games/steamapps/common/A/a\0-windowed\0"[..], Some("/games/steamapps/common/A/a")),
             (b"/usr/bin/FEX\0/games/a\0/games/a\0", Some("/games/a")),
             (b"/usr/bin/qemu-x86_64\0./a\0", Some("./a")),
+            // FEX puts all of it into one word, of which the end is no path. The folders in front are what counts.
+            (b"/games/steamapps/common/A/a -nosteam\0", Some("/games/steamapps/common/A/a -nosteam")),
             (b"box64\0", None),
             (b"", None),
         ] {
@@ -307,6 +309,7 @@ mod tests {
     #[test]
     fn a_game_under_an_emulator_is_known_by_what_that_runs() {
         assert!(runs_game("FEX", "/games/steamapps/common/BeamNG.drive/BinLinux/BeamNG.drive.x64"));
+        assert!(runs_game("FEX", "/games/steamapps/common/BeamNG.drive/BinLinux/BeamNG.drive.x64 -nosteam -level a/b"));
         assert!(runs_game("qemu-x86_64", "./a"), "from the folder it is in");
         assert!(!runs_game("FEX", "/usr/bin/glxgears"));
         assert!(!runs_game("plain", "/games/steamapps/common/a"), "anybody can say so");

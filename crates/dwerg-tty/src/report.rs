@@ -12,6 +12,8 @@ use dwerg_comp::{Timings, surface::Found};
 use dwerg_render::{DeviceId, Time};
 use serde::Serialize;
 
+use crate::vrr::Refusal;
+
 /// Of what happens now and then, as many of the last ones are kept.
 const LAST: usize = 200;
 
@@ -46,8 +48,8 @@ pub struct Display {
     pub refused: u64,
     /// Those with a variable rate.
     pub variable: u64,
-    /// Whether the driver, or the display, has none.
-    pub variable_refused: bool,
+    /// Why it did not vary when it was last tried.
+    pub variable_refused: Option<Refusal>,
     /// Frames by what became of the pointer: `Plane`, or why it was drawn.
     pub pointer: BTreeMap<String, u64>,
     /// Frames by the rows of what ends scanout.

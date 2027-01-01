@@ -159,6 +159,8 @@ pub struct Screen {
     pub tint: Tint,
     /// This frame carries a change of colour space in a separate buffer, outside Smithay's swapchain.
     pub switching: bool,
+    /// This frame leaves the overlay planes alone so that the next one can switch the rate.
+    pub clears: bool,
     /// The picture of a fullscreen window that was scanned out last, and since when.
     window: Option<((Id, CommitCounter), Time)>,
     /// Whether the last frame waited for no refresh.
@@ -273,6 +275,7 @@ impl Screen {
             sunlight: Sunlight::default(),
             tint: Tint::default(),
             switching: false,
+            clears: false,
             window: None,
             tore: false,
             last: None,
@@ -378,6 +381,7 @@ impl Screen {
         plain: bool,
     ) -> Result<Drawn, BackendError> {
         let failed = |error: &dyn std::fmt::Display| BackendError::Unavailable(error.to_string());
+        let overlaid = self.overlaid();
         let Some(compositor) = &mut self.compositor else {
             return Err(failed(&"the last frame is still being handed over"));
         };
@@ -385,10 +389,11 @@ impl Screen {
         let game = frame.fullscreen.as_ref().is_some_and(|window| window.game);
         self.vrr.saw(game, false);
         self.vrr.override_game(frame.fullscreen.as_ref().and_then(|window| window.variable));
-        let plain = plain || frame.fullscreen.as_ref().is_some_and(|window| !window.overlays);
-        if !busy && !asking {
-            self.vrr.sync(&self.info.name, frame.time, &mut Display(compositor, self.connector));
-        }
+        let mut plain = plain || frame.fullscreen.as_ref().is_some_and(|window| !window.overlays);
+        self.clears = !busy
+            && !asking
+            && self.vrr.sync(&self.info.name, frame.time, &mut Display(compositor, self.connector, overlaid));
+        plain |= self.clears;
         if self.locks {
             compositor.reset_buffer_ages();
         }
@@ -507,11 +512,9 @@ impl Screen {
         let Some(compositor) = &mut self.compositor else { return Ok(()) };
         let tears = tears && compositor.supports_async_page_flip();
         let result = compositor.queue_frame_tearing(self.number, tears);
-        if let Some(error) = compositor.take_vrr_rejection() {
-            self.vrr.rejected(&self.info.name, &error.to_string());
-        }
         // The pointer has moved as well, for example. It went out as an ordinary frame.
         let refused = compositor.take_async_rejection();
+        self.rate_refused();
         self.tore = tears && refused.is_none() && result.is_ok();
         if result.is_err() {
             self.refused();
@@ -519,6 +522,14 @@ impl Screen {
             flight.tears = self.tore;
         }
         result.map_err(|error| BackendError::Unavailable(error.to_string()))
+    }
+
+    /// Notes a frame that the driver took only with a fixed rate. Smithay keeps that until it is asked, so this is for wherever
+    /// it may have handed over a frame.
+    pub fn rate_refused(&mut self) {
+        if let Some(error) = self.compositor.as_mut().and_then(|compositor| compositor.take_vrr_rejection()) {
+            self.vrr.rejected(&self.info.name, now(), &error.to_string());
+        }
     }
 
     /// The last frame will not be seen. Smithay counts its buffer as shown all the same, so what is different in the next one
@@ -586,6 +597,7 @@ impl Screen {
         {
             tracing::warn!(%error, output = self.info.name, "the next frame was refused");
         }
+        self.rate_refused();
         let flight = self.flight.take()?;
         // A pipe that was only just switched on stamps its first flip with a refresh of long ago, or with 0.
         let at = if at < flight.began { now() } else { at };
@@ -637,7 +649,7 @@ impl Screen {
             self.did.missed += u64::from(!in_time);
             self.did.refused += u64::from(refused);
             self.did.variable += u64::from(self.varies());
-            self.did.variable_refused = self.vrr.refused();
+            self.did.variable_refused = self.vrr.refusal();
         } else {
             self.lit_at = at;
         }
