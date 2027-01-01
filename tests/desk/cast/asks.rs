@@ -319,7 +319,8 @@ fn an_app_hears_what_is_done_with_its_notification() {
         ("buttons", vec![button].into()),
         ("default-action", "show".into()),
     ]);
-    frontend.call::<()>(NOTIFICATION, "AddNotification", &(APP, "call", said)).unwrap();
+    let added = frontend.call::<()>(NOTIFICATION, "AddNotification", &(APP, "call", said));
+    assert!(added.is_ok(), "{added:?}, and the shell was asked: {:?}", shown.try_recv());
     let (title, body, actions) = shown.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!((&*title, &*body), ("Kai calls", "2 &lt; 3"));
     let key = actions.chunks(2).find(|action| action[1] == "Answer").unwrap()[0].clone();

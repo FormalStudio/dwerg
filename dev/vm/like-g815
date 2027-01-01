@@ -371,8 +371,9 @@ def differs(a, b, box=None):
     return 100 * seen.histogram()[255] / (a.width * a.height)
 
 
-def splash(m, told, words):
-    """How long the login screen took to its first picture, from /run/cards."""
+def splash(m, told, words, held=False):
+    """How long the login screen took to its first picture, from /run/cards. `held` is for a splash screen that is known to
+    keep the displays."""
     m.prompt(seconds=90)
     pid = m.pid("dwerg --greeter")
     names = set(m.guest.root(f"cat /proc/{pid}/task/*/comm").split("\n")) - {""}
@@ -389,7 +390,7 @@ def splash(m, told, words):
     before = [who for at, who in lines if first is None or float(at) < first]
     attempt(lambda: pictures(m, words.replace(" ", "-")))
     (m.log.folder / f"{words.replace(' ', '-')}.journal.txt").write_text(m.guest.root("journalctl -b --no-pager -o short-monotonic"))
-    told(first is not None and first - since < SOON,
+    told(first is not None and (first - since < SOON) != held,
          f"{words}: greetd starts at {since:.1f} s, Dwerg at {began:.1f} s, its first picture at {first} s; before it: {before[-1] if before else 'nothing'}")
     return before
 
@@ -403,7 +404,7 @@ def boot_formalboot(m, told):
     g = m.guest
     g.root("systemctl daemon-reload; systemctl enable formalboot formalos-splash-end; sync")
     g.reset()
-    before = splash(m, told, "after FormalBoot without the drop-in")
+    before = splash(m, told, "after FormalBoot without the drop-in", held=True)
     told(any("formalboot" in one for one in before), "FormalBoot had the displays before")
     g.root("install -D -m 644 /root/10-formalboot.conf /etc/systemd/system/dwerg-greeter.service.d/10-formalboot.conf; systemctl daemon-reload; sync")
     g.reset()
