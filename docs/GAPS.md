@@ -91,6 +91,10 @@ Left in Smithay: its X11 window manager waits for Xwayland's answers on the main
 | A program allowed to capture keeps its permission when an update replaces the file its link names (2026-12-30), only while the link and its folders are writable by root alone | The capture grants in `crates/dwerg-comp` | Same agent and same package |
 | AirDrop between his iPhone and the MacBook as a part of Dwerg and Trove (the owner, 2026-12-31) | 3S, [`design/nearby-sharing.md`](design/nearby-sharing.md) | Designed, no code. PolyDrop and its Wi-Fi driver are installed on the MacBook by the spec |
 | The whole desktop on a TV as easily as AirPlay does it on a Mac (the owner, 2026-12-31, "i want an easy airplay style way to stream to my tv. supporting airplay would be good and chromecast too. for the whole desktop"): pick a TV on the network and the desktop is on it, over AirPlay and Google Cast | No package yet. Next to it: the cast in 3B, the sharing indicator and private windows in 3N, mirroring in [`design/displays.md`](design/displays.md). His Sony BRAVIA XR-55A80L takes both protocols | Open, no design and no code |
+| Now Playing in the bar is hidden in recordings, by default and with a switch (the owner, 2026-12-31) | `crates/dwerg-comp/src/protocols/capture`, `crates/dwerg-shell/src/now_playing`, Settings | Mission run 7, `bar-private` |
+| Helium's corners are round and its own square shadow still shows behind them (the owner, 2026-12-31) | `crates/dwerg-comp/src/frames` | Mission run 7, `frames-shadow` |
+| The Store's carousel feels buggy in use, and an install stands at 50% for long (the owner, 2026-12-31) | NativeDesktop `dwerg-kit`, `FormalStudio/store`, the progress of `fspec app` | Mission run 7, `kit-focus`, `fspec-progress`, `store-ui` |
+| NativeDesktop apps feel like web pages because everything can be selected and gets an outline (the owner, 2026-12-31) | NativeDesktop `dwerg-kit`: an outline only while moving by keyboard | Mission run 7, `kit-focus` |
 
 ### Where each request stood at the end of 2026-12-30
 
