@@ -1,3 +1,10 @@
+# sysusers changes no account that is there, and until 2027 it made this one expired.
+post_upgrade() {
+    if getent passwd dwerg-greeter >/dev/null; then
+        chage -E -1 dwerg-greeter
+    fi
+}
+
 # Before the program is gone that can do it, each user's GNOME gets the settings back that a session of Dwerg's had to leave.
 pre_remove() {
     local user uid home shell
