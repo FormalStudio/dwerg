@@ -154,15 +154,14 @@ async fn hears_of_idle_from_one(bus: &Connection, tell: impl Fn(bool) -> bool) -
     let mut changes = manager.receive_block_inhibited_changed().await;
     let is_idle = |what: &str| what.split(':').any(|what| what == "idle");
     loop {
-        let (mut ours, mut others) = (false, false);
-        if is_idle(&manager.block_inhibited().await?) {
+        let is_any = is_idle(&manager.block_inhibited().await?);
+        let mut ours = false;
+        if is_any {
+            // Another user's would keep this session from being locked.
             let trusted = [0, rustix::process::geteuid().as_raw()];
-            for (what, _, _, how, user, _) in manager.list_inhibitors().await? {
-                if how == "block" && is_idle(&what) {
-                    // Another user's would keep this session from being locked.
-                    *if trusted.contains(&user) { &mut ours } else { &mut others } = true;
-                }
-            }
+            let all = manager.list_inhibitors().await?;
+            ours =
+                all.iter().any(|(what, _, _, how, user, _)| how == "block" && is_idle(what) && trusted.contains(user));
         }
         if !tell(ours) {
             return Ok(());
@@ -170,7 +169,7 @@ async fn hears_of_idle_from_one(bus: &Connection, tell: impl Fn(bool) -> bool) -
         Timer::after(REST).await;
         let changes = async { poll_fn(|cx| Pin::new(&mut changes).poll_next(cx)).await.map(drop).ok_or_else(gone) };
         let looks = async {
-            if !others {
+            if !is_any {
                 return pending().await;
             }
             Timer::after(LOOKS).await;

@@ -943,6 +943,9 @@ fn an_idle_inhibitor_of_another_user_does_not_keep_the_session_unlocked() {
     machine.until("it is looked for again", |_| begin.elapsed() > Duration::from_secs(12));
     machine.unlock();
     stays_unlocked(&mut machine);
+    // And lets it go while the other one stays, which logind does not say either.
+    *logind.asked.of.lock().unwrap() = 1;
+    machine.until("the other one alone holds nothing", |compositor| compositor.state().is_locked());
 }
 
 #[test]
