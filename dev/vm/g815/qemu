@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+"""Stands in for QEMU on a runner: Arch's, from /opt/arch, with the lab's machine fitted to four processors, a network that
+reaches the internet, the real time, and a splash at the boot. What is in the file `cmdline` beside the image goes to the kernel too."""
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = "/opt/arch"
+name, args = Path(sys.argv[0]).name, sys.argv[1:]
+if name == "qemu-system-x86_64":
+    for n, arg in enumerate(args):
+        if "root=/dev/vda" in arg:
+            extra = Path(args[args.index("-kernel") + 1]).with_name("cmdline")
+            arg = re.sub(r"(video=Virtual-1:)\S+ (video=Virtual-2:)\S+", r"\g<1>1920x1080@60 \g<2>1600x1000@60", arg)
+            args[n] = f"{arg} {extra.read_text().strip() if extra.exists() else ''}"
+        elif args[n - 1] == "-smp":
+            args[n] = "4"
+        elif args[n - 1] == "-m":
+            args[n] = "6144"
+        elif args[n - 1] == "-rtc":
+            # A certificate of today is not valid yet on the lab's date.
+            args[n] = "base=utc"
+        elif "restrict=on" in arg:
+            args[n] = arg.replace("restrict=on", "restrict=off")
+        elif '"xres"' in arg:
+            args[n] = arg.replace('"xres": 3024, "yres": 1964', '"xres": 1920, "yres": 1080')
+    args += ["-L", f"{ROOT}/usr/share/qemu"]
+os.environ["QEMU_MODULE_DIR"] = f"{ROOT}/usr/lib/qemu"
+loader = f"{ROOT}/usr/lib/ld-linux-x86-64.so.2"
+os.execv(loader, [loader, "--library-path", f"{ROOT}/usr/lib", f"{ROOT}/usr/bin/{name}", *args])

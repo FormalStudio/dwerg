@@ -1,0 +1,860 @@
+#!/usr/bin/env python3
+"""A machine set up like the g815, in the lab's virtual machine on GitHub's x86_64 runners: Arch, greetd with Dwerg's login
+screen after Plymouth or FormalBoot, two displays on two cards, PipeWire, Wine, Orca and Flatpak. See docs/LAB.md.
+
+  dev/vm/like-g815 PACKAGE [check...]    all of the checks below, on three runners at once, or only these on one
+
+PACKAGE is a file dwerg-*-x86_64.pkg.tar.zst, its https address, or `release` for the newest one that is published. The
+checks run with this tree's tools. Logs, pictures and a table come to artifacts/ci-runs/<name>-<run>/artifacts-x86_64/artifacts/like-g815.
+
+  boot switch lit tray orca gears flatpak displays"""
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent.parent
+HERE = REPO / "dev/vm/g815"
+PIECES = HERE / "package"
+OUT = REPO / "artifacts/like-g815"
+ARCH = Path("/opt/arch")
+# The checks that share a runner. Each group takes its own, and a machine is built on each.
+GROUPS = {"login": ["boot", "switch", "lit"], "apps": ["tray", "orca", "gears"], "screens": ["flatpak", "displays"]}
+FORMALBOOT = "https://github.com/FormalStudio/formalboot", "e8b4b1a349e5993adac7a64a2d4fea00ebd44287"
+PLYMOUTH, NO_PLYMOUTH = "splash plymouth.ignore-serial-consoles", "splash plymouth.enable=0"
+# The wait that FormalBoot's own patience ends is 30 s. This machine draws with its processors.
+SOON = 15
+APP, APP_ID = "Amberol", "io.bassi.Amberol"
+
+
+# Outside: what a runner needs, and the start of it.
+
+def address(repo, pattern):
+    """The file of the newest release, prereleases included."""
+    tag = subprocess.run(["gh", "release", "list", "-R", repo, "--limit", "1", "--json", "tagName", "--jq", ".[0].tagName"],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    urls = subprocess.run(["gh", "release", "view", tag, "-R", repo, "--json", "assets", "--jq", ".assets[].url"],
+                          capture_output=True, text=True, check=True).stdout.split()
+    return next(url for url in urls if re.search(pattern, url))
+
+
+def patch(package, work):
+    """The package as an addition to what is sent. GitHub takes no file above 100 MB, so it goes in pieces."""
+    if PIECES.exists():
+        raise SystemExit(f"{PIECES} is in the way")
+    new = work / PIECES.relative_to(REPO)
+    new.mkdir(parents=True)
+    data = package.read_bytes()
+    for n, at in enumerate(range(0, len(data), 45_000_000)):
+        (new / f"{n:02}").write_bytes(data[at:at + 45_000_000])
+    subprocess.run(["git", "init", "--quiet", work], check=True)
+    subprocess.run(["git", "-C", work, "add", "--all"], check=True)
+    with open(work / "package.patch", "wb") as out:
+        subprocess.run(["git", "-C", work, "diff", "--cached", "--binary"], stdout=out, check=True)
+    return work / "package.patch"
+
+
+def outside(args):
+    unknown = set(args.checks) - set(CHECKS)
+    if unknown:
+        raise SystemExit(f"no check {', '.join(sorted(unknown))}, there are: {' '.join(CHECKS)}")
+    groups = {"-".join(args.checks): args.checks} if args.checks else GROUPS
+    with tempfile.TemporaryDirectory() as folder:
+        sends, package = [], args.package
+        if package == "release":
+            package = address("FormalStudio/dwerg", r"/dwerg-\d[^/]*-x86_64\.pkg\.tar\.zst$")
+        elif not package.startswith("https://"):
+            file = Path(package).resolve(strict=True)
+            sends, package = ["--patch", str(patch(file, Path(folder)))], file.name
+        store = address("FormalStudio/store", r"/dwerg-store-\d[^/]*-x86_64\.pkg\.tar\.zst$")
+        runs = []
+        for name, checks in groups.items():
+            order = shlex.join(["dev/vm/like-g815", "--inside", "--store", store, package, *checks])
+            runs.append(subprocess.Popen([REPO / "dev/ci-run", f"like-g815-{name}", *sends, order], cwd=REPO))
+        codes = [run.wait() for run in runs]
+    sys.exit(any(codes))
+
+
+# Inside: the runner becomes the host of the lab's machine.
+
+def sh(script, **kw):
+    return subprocess.run(["bash", "-euo", "pipefail", "-c", script], check=True, text=True, **kw)
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(REPO / path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    return module
+
+
+def become_host():
+    sh("""sudo apt-get update -qq; sudo apt-get install -qq -y libarchive-tools python3-pil >/dev/null
+        sudo chmod 666 /dev/kvm
+        sudo loginctl enable-linger "$USER"
+        mkdir -p -m 700 ~/.ssh
+        [ -e ~/.ssh/runner ] || ssh-keygen -q -t ed25519 -N '' -C runner -f ~/.ssh/runner
+        cat ~/.ssh/runner.pub >>~/.ssh/authorized_keys
+        chmod 600 ~/.ssh/authorized_keys
+        printf 'Host runner\\n HostName 127.0.0.1\\n IdentityFile ~/.ssh/runner\\n StrictHostKeyChecking accept-new\\n' >>~/.ssh/config
+        sudo systemctl start ssh
+        ssh -o BatchMode=yes runner true""")
+    image = "dwerg-ci:" + hashlib.sha256((REPO / "dev/Dockerfile").read_bytes()).hexdigest()[:16]
+    sh(f"dev/box; docker tag {image} dwerg-dev; sudo mkdir -p {ARCH}", cwd=REPO)
+    # Ubuntu's QEMU is older than the lab's. This one comes with every library it was linked with, its C library included.
+    fetch = r"""set -e
+        # Arch's archive stalls now and then. What one try has fetched is there for the next.
+        for n in 1 2 3 4 5 6; do
+            pacman -Sy --noconfirm --needed qemu-system-x86 qemu-img qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-pci >/dev/null && break
+            [ $n -lt 6 ] && sleep 20
+        done
+        mkdir -p /out/usr/lib /out/usr/bin /out/usr/share
+        ldd /usr/bin/qemu-system-x86_64 /usr/bin/qemu-img /usr/lib/qemu/*.so 2>/dev/null | sed -n 's/.*=> \(\/[^ ]*\).*/\1/p' | sort -u |
+            while read -r one; do cp -L "$one" /out/usr/lib/; done
+        cp -L /usr/lib/ld-linux-x86-64.so.2 /out/usr/lib/
+        cp -rL /usr/lib/qemu /out/usr/lib/
+        cp -L /usr/bin/qemu-system-x86_64 /usr/bin/qemu-img /out/usr/bin/
+        cp -rL /usr/share/qemu /out/usr/share/ || true"""
+    subprocess.run(["docker", "run", "--rm", "-v", f"{ARCH}:/out", image, "sh", "-c", fetch], check=True)
+    for name in ("qemu-system-x86_64", "qemu-img"):
+        sh(f"sudo install -m 755 {HERE}/qemu /usr/bin/{name}; {name} --version | head -1")
+    return image
+
+
+def formalboot(image, work):
+    """Its program, built from source, and a theme in its format."""
+    from PIL import Image, ImageDraw
+    url, rev = FORMALBOOT
+    source, theme = work / "formalboot", work / "theme"
+    cache = os.environ.get("DWERG_CACHE", "dwerg-box")
+    sh(f"git clone --quiet {url} {source}; git -C {source} checkout --quiet {rev}")
+    subprocess.run(["docker", "run", "--rm", "-v", f"{source}:/src", "-v", f"{cache}:/cache", "-w", "/src", "-e", "RUSTUP_TOOLCHAIN=1.98.1",
+                    "-e", "RUSTC_WRAPPER=", "-e", "CARGO_TARGET_DIR=/src/target", image, "sh", "-c", f"cargo build --release --locked && chown -R {os.getuid()}:{os.getgid()} /src"], check=True)
+    theme.mkdir()
+    for name, size in ("logo", (160, 160)), ("wordmark", (320, 60)):
+        picture = Image.new("RGBA", size)
+        ImageDraw.Draw(picture).rounded_rectangle((4, 4, size[0] - 5, size[1] - 5), 16, fill=(240, 240, 240, 255))
+        picture.save(theme / f"{name}.png")
+    (theme / "theme.env").write_text("fg=f0f0f0\nmuted=909090\nfill=f0f0f0\nerror=e05050\ntrack=303030\nbackdrop=101014\n")
+    return source / "target/release/formalboot", theme
+
+
+def send(guest, file, path, mode="644"):
+    subprocess.run([*guest.ssh, f"install -D -m {mode} /dev/stdin {path}"], input=Path(file).read_bytes(), check=True)
+
+
+def furnish(lab, host, work, package, store, boot):
+    """What the lab's guest has not and the g815 has."""
+    names = re.sub(r"#.*", "", (HERE / "packages").read_text()).split()
+    folder = Path.home() / host.dir
+    subprocess.run(["qemu-img", "resize", "-q", folder / "image.qcow2", "26G"], check=True)
+    with lab.Guest(host, "--cold") as guest:
+        step = lambda words, script: (lab.say("furnish:", words), lab.say(guest.root("set -o pipefail; " + script)[-1500:]))
+        step("disk and network", "resize2fs /dev/vda 2>&1; until getent hosts archlinux.org; do sleep 1; done")
+        step("packages", f"systemctl stop gdm; pacman -Syu --noconfirm --needed --ignore linux {' '.join(names)} 2>&1 | tail -3; pacman -Q {' '.join(names)}")
+        for one in package, store:
+            send(guest, one, f"/root/{one.name}")
+        step("Dwerg and its Store", f"rm -f /usr/local/share/wayland-sessions/dwerg.desktop; pacman -U --noconfirm /root/{package.name} /root/{store.name} 2>&1 | tail -4; "
+             "pacman -Q dwerg dwerg-store; pacman -Ql dwerg-store | grep -E 'bin/|desktop'")
+        send(guest, HERE / "cards.sh", "/usr/local/libexec/cards.sh", "755")
+        send(guest, HERE / "cards.service", "/etc/systemd/system/cards.service")
+        send(guest, HERE / "a11y.py", "/usr/local/bin/a11y", "755")
+        send(guest, HERE / "tray.c", "/opt/tray/tray.c")
+        if boot:
+            program, theme = boot
+            send(guest, program, "/usr/local/bin/formalboot", "755")
+            for one in theme.iterdir():
+                send(guest, one, f"/usr/local/share/formalos-boot/{one.name}")
+            for one in (HERE / "formalboot").glob("*.service"):
+                send(guest, one, f"/etc/systemd/system/{one.name}")
+            send(guest, HERE / "formalboot/10-formalboot.conf", "/root/10-formalboot.conf")
+        step("the rest", r"""set -e
+            cd /opt/tray; winegcc -m64 -o tray.exe tray.c -lshell32; ls
+            printf '#!/bin/sh\nexec /usr/bin/orca --debug-file=/tmp/orca.log "$@"\n' >/usr/local/bin/orca; chmod 755 /usr/local/bin/orca
+            sed -i 's/^#\? *LogLevel .*/LogLevel 5/; s/^#\? *DefaultModule .*/DefaultModule espeak-ng/' /etc/speech-dispatcher/speechd.conf
+            echo snd-dummy >/etc/modules-load.d/sound.conf
+            flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+            ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=30 -t 120 -c:v libx264 -preset veryfast -pix_fmt yuv420p /opt/film.mkv
+            systemd-sysusers; id dwerg-greeter
+            systemctl disable gdm; systemctl daemon-reload; systemctl enable --force dwerg-greeter cards
+            sed -i 's/^HOOKS=.*/HOOKS=(base systemd plymouth modconf block filesystems)/' /etc/mkinitcpio.conf.d/lab.conf
+            mkinitcpio -P 2>&1 | tail -3; plymouth-set-default-theme
+            pacman -Scc --noconfirm >/dev/null; rm -f /root/*.pkg.tar.zst; locale -a; sync""")
+        (folder / "initramfs-linux.img").write_bytes(guest.root("cat /boot/initramfs-linux.img", text=False))
+        guest.labd.stdin.close()
+        guest.labd.wait()
+        guest.labd = None
+        guest.root(f"rm -rf /run/lab; {lab.UNTRACE}; sync")
+        lab.say("image is", guest.host("keep")["keep"] // 1_000_000, "MB")
+
+
+def inside(args):
+    if os.uname().machine != "x86_64":
+        print("the g815 is an x86_64 machine, nothing to do here")
+        return
+    OUT.mkdir(parents=True, exist_ok=True)
+    begin = time.time()
+    image = become_host()
+    global login, session, lab, Image, ImageChops
+    from PIL import Image, ImageChops
+    login = load("login", "dev/vm/login")
+    session, lab = login.session, login.lab
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        package, store = work / Path(args.package).name, work / Path(args.store).name
+        for file, source in (package, args.package), (store, args.store):
+            if source.startswith("https://"):
+                subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", file, source], check=True)
+            else:
+                file.write_bytes(b"".join(piece.read_bytes() for piece in sorted(PIECES.iterdir())))
+            lab.say(file.name, hashlib.sha256(file.read_bytes()).hexdigest())
+        boot = formalboot(image, work) if "boot" in args.checks else None
+        host = lab.Host("runner")
+        lab.prime = lambda host: furnish(lab, host, work, package, store, boot)
+        lab.image(argparse.Namespace(keep_disk=False), host)
+    lab.say(f"the machine is ready after {time.time() - begin:.0f} s")
+    table = []
+    for name in args.checks:
+        folder = OUT / name
+        folder.mkdir(exist_ok=True)
+        session.OUT = login.OUT = folder
+        for what, check, cmdline in CHECKS[name]:
+            (Path.home() / host.dir / "cmdline").write_text(cmdline)
+            start = time.time()
+            lab.say(f"{name}: {what}")
+            told = Told()
+            try:
+                with lab.Guest(host, "--cold", "--gpus", "2") as guest:
+                    m = machine(guest)
+                    try:
+                        check(m, told)
+                    except Exception as error:
+                        told(False, f"{type(error).__name__}: {str(error)[:600]}")
+                        traceback.print_exc()
+                        attempt(lambda: pictures(m, "failed"))
+                    attempt(lambda: leave(m, folder, check.__name__))
+            except (Exception, SystemExit) as error:
+                told(False, f"the machine: {str(error)[:600]}")
+            for passed, words in told.said:
+                table.append({"check": name, "what": what, "passed": passed, "seen": words})
+                lab.say("  passed:" if passed else "  FAILED:", words)
+            lab.say(f"  {time.time() - start:.0f} s")
+            (OUT / "results.json").write_text(json.dumps(table, indent=1))
+    rows = [f"| {one['check']}: {one['what']} | {'pass' if one['passed'] else 'FAIL'} | {one['seen'].replace('|', '/').replace(chr(10), ' ')} |" for one in table]
+    (OUT / "results.md").write_text("\n".join(["| Check | Result | Seen |", "| --- | --- | --- |", *rows]) + "\n")
+    host.run('python3 bin/vm.py "$LAB" stop; rm -f image.qcow2')
+    sys.exit(not all(one["passed"] for one in table))
+
+
+class Told:
+    def __init__(self):
+        self.said = []
+
+    def __call__(self, passed, words):
+        self.said.append((bool(passed), words))
+        return passed
+
+
+def attempt(work):
+    try:
+        return work()
+    except Exception as error:
+        lab.say(f"  and no more of it: {str(error)[:300]}")
+
+
+# What the checks do on the machine.
+
+def machine(guest):
+    m = login.Machine(guest, False)
+    # Arch's greetd, as the g815 has it.
+    m.stock = True
+    return m
+
+
+def pictures(m, name):
+    """Every display. Returns them in the order of the displays."""
+    view = lab.Session(m.guest, {}, m.log)
+    view.shot(name)
+    return [Image.open(m.log.folder / file).convert("RGB") for file in m.log.shots[name][-len(view.outputs):]]
+
+
+def leave(m, folder, name):
+    for file, script in {
+        "journal": "journalctl -b --no-pager -o short-monotonic",
+        "displays": "cat /sys/kernel/debug/dri/[0-9]*/state",
+        "cards": "cat /run/cards",
+        "crashes": "coredumpctl list --no-pager 2>&1 || true",
+    }.items():
+        (folder / f"{name}.{file}.txt").write_text(m.guest.root(script))
+
+
+def enters(m):
+    """From the login screen of a fresh start to the desktop."""
+    m.keep_systemd()
+    m.prompt()
+    m.logs_in()
+    # What an assistive program does as it starts. Only then do programs say what they show.
+    for one in "IsEnabled", "ScreenReaderEnabled":
+        m.user(f"busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status {one} b true")
+
+
+def starts(m, unit, command, env=""):
+    m.user(f"systemd-run --user --quiet --collect --unit={unit} {env} {command}")
+
+
+def is_active(m, unit):
+    return m.user(f"systemctl --user is-active {unit}") == "active"
+
+
+def tree(m, name):
+    """What is on the desktop, as an assistive program has it."""
+    said = m.user("timeout 60 a11y tree 2>&1")
+    (m.log.folder / f"{name}.tree.txt").write_text(said + "\n")
+    return said
+
+
+def find(m, name, role=""):
+    said = m.user(f"timeout 30 a11y find {shlex.quote(name)} {shlex.quote(role) if role else ''} 2>/dev/null")
+    return json.loads(said) if said.startswith("{") else None
+
+
+def press(m, name, role=""):
+    return m.user(f"timeout 30 a11y press {shlex.quote(name)} {shlex.quote(role) if role else ''} 2>&1")
+
+
+def waits(what, seconds, every=0.5):
+    """What `what` answers, as soon as that is something."""
+    end = time.time() + seconds
+    while not (got := what()) and time.time() < end:
+        time.sleep(every)
+    return got
+
+
+def points(m, x, y):
+    """To a place in pixels from the top left of the first display."""
+    outputs = m.guest("hello")["outputs"]
+    m.guest("point", x=x / sum(one["width"] for one in outputs), y=y / max(one["height"] for one in outputs))
+    time.sleep(0.3)
+
+
+def clicks(m, x, y, right=False):
+    points(m, x, y)
+    if not right:
+        m.guest("click")
+        return
+    node = m.guest("hello")["input"][1]
+    m.guest.root(f"""python3 -c "
+import struct, time
+with open('{node}', 'wb', buffering=0) as out:
+    for down in 1, 0:
+        out.write(struct.pack('llHHi', 0, 0, 1, 0x111, down) + struct.pack('llHHi', 0, 0, 0, 0, 0))
+        time.sleep(0.05)" """)
+
+
+def differs(a, b, box=None):
+    """The share of pixels that are not the same, in percent."""
+    a, b = (one.crop(box) if box else one for one in (a, b))
+    if a.size != b.size:
+        return 100.0
+    seen = ImageChops.difference(a, b).convert("L").point(lambda value: 255 if value > 8 else 0)
+    return 100 * seen.histogram()[255] / (a.width * a.height)
+
+
+def splash(m, told, words):
+    """How long the login screen took to its first picture, from /run/cards."""
+    m.prompt(seconds=90)
+    pid = m.pid("dwerg --greeter")
+    names = set(m.guest.root(f"cat /proc/{pid}/task/*/comm").split("\n")) - {""}
+    since = int(m.guest.root("systemctl show dwerg-greeter --value -p ExecMainStartTimestampMonotonic")) / 1e6
+    began = float(m.guest.root(f"awk '{{print $22}}' /proc/{pid}/stat")) / 100
+    # A login screen without a display is at rest too, so how long that lasts is waited for here.
+    def shows():
+        lines = [line.split(" ", 1) for line in m.guest.root("cat /run/cards").splitlines()]
+        return lines if any(names & set(re.split(r"[:, ]", who)) for _, who in lines) else None
+
+    lines = waits(shows, 90, 1) or [line.split(" ", 1) for line in m.guest.root("cat /run/cards").splitlines()]
+    (m.log.folder / f"{words.replace(' ', '-')}.cards.txt").write_text("\n".join(" ".join(one) for one in lines) + "\n")
+    first = next((float(at) for at, who in lines if names & set(re.split(r"[:, ]", who)) and float(at) >= since - 1), None)
+    before = [who for at, who in lines if first is None or float(at) < first]
+    attempt(lambda: pictures(m, words.replace(" ", "-")))
+    (m.log.folder / f"{words.replace(' ', '-')}.journal.txt").write_text(m.guest.root("journalctl -b --no-pager -o short-monotonic"))
+    told(first is not None and first - since < SOON,
+         f"{words}: greetd starts at {since:.1f} s, Dwerg at {began:.1f} s, its first picture at {first} s; before it: {before[-1] if before else 'nothing'}")
+    return before
+
+
+def boot_plymouth(m, told):
+    before = splash(m, told, "after Plymouth")
+    told(any("plymouth" in one for one in before), "Plymouth had the displays before")
+
+
+def boot_formalboot(m, told):
+    g = m.guest
+    g.root("systemctl daemon-reload; systemctl enable formalboot formalos-splash-end; sync")
+    g.reset()
+    before = splash(m, told, "after FormalBoot without the drop-in")
+    told(any("formalboot" in one for one in before), "FormalBoot had the displays before")
+    g.root("install -D -m 644 /root/10-formalboot.conf /etc/systemd/system/dwerg-greeter.service.d/10-formalboot.conf; systemctl daemon-reload; sync")
+    g.reset()
+    before = splash(m, told, "after FormalBoot with the drop-in")
+    told(any("formalboot" in one for one in before), "FormalBoot had the displays before, with the drop-in")
+
+
+def seen(m):
+    path = "$(loginctl show-seat seat0 --value -p ActiveSession)"
+    shown = m.guest.root(f"loginctl show-session {path} -p Name -p Class -p LockedHint -p VTNr -p Id || true")
+    return dict(line.split("=", 1) for line in shown.splitlines())
+
+
+def greeters(m):
+    """The units of login screens beside the first one, and the compositors of all."""
+    units = m.guest.root("systemctl list-units --plain --no-legend 'dwerg-switch@*' || true").split("\n")
+    return [line.split()[0] for line in units if line], m.guest.root("pgrep -f '^([^ ]*/)?dwerg --greeter' || true").split()
+
+
+def switches(m):
+    """Switch User, from the session that is seen. Returns the login screen's session."""
+    m.user("busctl --user call org.dwerg.Shell /org/dwerg/Shell org.freedesktop.Application ActivateAction 'sava{sv}' switch-user 0 0")
+    assert waits(lambda: seen(m).get("Class") == "greeter", 40, 0.1), f"{seen(m)} is seen, no login screen"
+    m.is_drawn("the login screen beside the session")
+    return seen(m)
+
+
+def goes_back(m):
+    m.write("l")
+    m.enter()
+    assert waits(lambda: seen(m).get("Class") == "user", 40, 0.1), f"{seen(m)} is seen, not the user's session"
+    m.is_drawn("the lock")
+    hint = seen(m)["LockedHint"]
+    m.write(lab.PASSWORD)
+    m.enter()
+    return hint == "yes" and waits(lambda: seen(m).get("LockedHint") == "no", 20, 0.1)
+
+
+def switch_one(m, told):
+    m.keep_systemd()
+    m.prompt()
+    m.logs_in()
+    first = seen(m)
+    pictures(m, "1-logged-in")
+    for n in 1, 2, 3:
+        beside = switches(m)
+        pictures(m, f"{n}-login-screen")
+        told(beside["VTNr"] != first["VTNr"] and len(greeters(m)[1]) == 1, f"Switch User {n}: a login screen on terminal {beside['VTNr']}, the session is on {first['VTNr']}")
+        told(goes_back(m), f"switch back {n}: the session was locked, and the password opens it")
+        gone = waits(lambda: greeters(m) == ([], []), 20)
+        told(gone, f"switch back {n}: the second login screen has ended, left: {greeters(m)}")
+        pictures(m, f"{n}-back")
+    told(len(m.sessions()) == 1, f"one session of the user: {m.sessions()}")
+
+
+def switch_two(m, told):
+    m.keep_systemd()
+    m.prompt()
+    login.two_users_go_back_and_forth(m)
+    told(True, "two users go back and forth, log out and end, as dev/vm/login tests it")
+
+
+CACHE = "find /run/user/$(id -u dwerg-greeter)/dwerg-greeter-cache -type f -printf '%T@ %A@ %s %P\\n' 2>/dev/null | sort -k4 || true"
+
+
+def cached(m, name):
+    said = m.guest.root(CACHE)
+    (m.log.folder / f"cache-{name}.txt").write_text(said)
+    return {line.split(" ", 3)[3]: line.split(" ", 3)[:3] for line in said.splitlines()}
+
+
+def ages(m):
+    """A file that is read after this has a new time of access."""
+    m.guest.root("find /run/user/$(id -u dwerg-greeter)/dwerg-greeter-cache -type f -exec touch -a -d '3 days ago' {} + 2>/dev/null || true")
+
+
+def reused(m, told, before, name, words):
+    after = cached(m, name)
+    old = time.time() - 86400
+    read = [file for file in before if file in after and float(after[file][1]) > old]
+    told(before and read, f"{words}: {len(before)} files were there, {len(read)} of them were read, {len(set(after) - set(before))} are new")
+
+
+def lit(m, told):
+    m.keep_systemd()
+    m.prompt()
+    watch = ("cd /sys/class; last=; while [ -e /run/watch ]; do now=\"$(cat drm/card*-*/enabled drm/card*-*/dpms | tr '\\n' ' ')$(grep -hc 'active=1' "
+             "/sys/kernel/debug/dri/[0-9]*/state | tr '\\n' ' ')\"; [ \"$now\" = \"$last\" ] || echo \"$(date +%s.%N) $now\" >>/run/watched; last=$now; sleep 0.05; done")
+    m.guest.root(f"rm -f /run/watched; touch /run/watch; systemd-run --quiet --collect sh -c {shlex.quote(watch)}")
+    written = cached(m, "first-start")
+    told(written, f"the first login screen wrote {len(written)} files, {sum(int(one[2]) for one in written.values())} bytes, into its shader cache")
+    # Displays go off after 300 s without input, so the time in use is longer than that.
+    begin = time.time()
+    while time.time() - begin < 330:
+        m.guest("key", keys="a")
+        time.sleep(7)
+        m.guest("key", keys="Backspace")
+        time.sleep(7)
+    m.guest.root("rm /run/watch; sleep .2")
+    watched = m.guest.root("cat /run/watched").splitlines()
+    told(len(watched) == 1, f"{time.time() - begin:.0f} s in use, the displays had these states: {[line.split(' ', 1)[1] for line in watched]}")
+    pictures(m, "in-use")
+    m.guest("key", keys="Escape")
+    ages(m)
+    before = cached(m, "before-restart")
+    old = m.pid(login.SCREEN)
+    m.guest.root("pkill -KILL -o -f '^([^ ]*/)?dwerg --greeter'")
+    m.prompt(but=old)
+    reused(m, told, before, "after-restart", "the login screen starts again")
+    m.logs_in()
+    session.a_logout(m)
+    m.prompt()
+    cached(m, "after-logout")
+    m.logs_in()
+    time.sleep(15)
+    cached(m, "logged-in")
+    switches(m)
+    told(True, f"the login screen of Switch User, 15 s after the login: {len(cached(m, 'switch-user'))} files in the cache")
+    lines = m.guest.root("journalctl -b --no-pager -o cat | grep -i 'shader cache' | sort | uniq -c || true").strip()
+    told("Failed to create" not in lines, f"the journal about the shader cache: {lines or 'nothing'}")
+
+
+TIP = "A tray icon of Wine"
+
+
+def tray(m, told):
+    enters(m)
+    # The pointer is in the pictures, so each that is compared has it here.
+    points(m, 800, 600)
+    time.sleep(1)
+    desk = pictures(m, "1-before")
+    before = tree(m, "1-before")
+    starts(m, "tray", "sh -c 'wineboot -i; exec /opt/tray/tray.exe'", "--setenv=WINEDEBUG=-all --setenv=WINEDLLOVERRIDES=mscoree,mshtml=")
+    log = lambda: m.guest.root("journalctl -b -o cat --no-pager _SYSTEMD_USER_UNIT=tray.service")
+    told(waits(lambda: "added 1" in log(), 180), "the program has added its icon")
+    m.rest(3000)
+    shown = pictures(m, "2-icon")
+    after = tree(m, "2-icon")
+    for n, (a, b) in enumerate(zip(desk, shown)):
+        lab.say(f"  display {n}: bar {differs(a, b, (0, 0, a.width, 40)):.3f} %, the rest {differs(a, b, (0, 40, a.width, a.height)):.3f} %")
+    told(all(differs(a, b, (0, 40, a.width, a.height)) < 0.01 for a, b in zip(desk, shown)), "nothing of it on the desktop below the bar")
+    new = [line for line in after.splitlines() if line.strip() and line not in before.splitlines()]
+    lab.say("  new in the tree:", *new[:20])
+    # Every such icon is a window of Wine's explorer, and has its name.
+    icon = find(m, TIP) or find(m, "explorer.exe")
+    if not told(icon, f"the icon is in the bar: {icon or new[:6]}"):
+        return
+    x, y, width, height = icon["at"]
+    at = x + width / 2, y + height / 2
+    clicks(m, *at)
+    time.sleep(1)
+    points(m, 800, 600)
+
+    def clears(name):
+        """Seconds until the desktop is as before. Wine shows a tip at its icon, and that is no second icon when it goes."""
+        begin = time.time()
+        clean = lambda: all(differs(a, b, (0, 40, a.width, a.height)) < 0.01 for a, b in zip(desk, pictures(m, name)))
+        return time.time() - begin if waits(clean, 20, 0.5) else None
+
+    time.sleep(1)
+    pictures(m, "3-left-click")
+    gone = clears("3-later")
+    left = pictures(m, "3-clear")
+    told("tray 201" in log() and "tray 202" in log(), "a left click reaches it")
+    told(gone is not None, "after the click " + (f"the desktop is clear in {gone + 1:.0f} s" if gone is not None else "something stays on the desktop for 20 s"))
+    clicks(m, *at, right=True)
+    time.sleep(2)
+    menu = pictures(m, "4-menu")
+    tree(m, "4-menu")
+    told("tray 205" in log() and max(differs(a, b) for a, b in zip(left, menu)) > 0.1, "a right click opens its menu")
+    under = (0, 40, menu[0].width, 300)
+    place = ImageChops.difference(left[0].crop(under), menu[0].crop(under)).convert("L").point(lambda value: 255 if value > 8 else 0).getbbox()
+    if told(place, f"the menu is below the bar, at {place}"):
+        clicks(m, place[0] + 40, 40 + (place[3] - place[1]) / 4)
+    told(waits(lambda: "menu 1" in log(), 5), "a click on its first entry takes that")
+    clicks(m, *at, right=True)
+    time.sleep(2)
+    clicks(m, 800, 600)
+    told(waits(lambda: "menu 0" in log(), 5), "a click on the desktop closes the menu")
+    points(m, 800, 600)
+    time.sleep(1)
+    pictures(m, "5-after-menu")
+    gone = clears("5-later")
+    last = pictures(m, "5-after")
+    count = tree(m, "5-after").count(repr(icon["name"]))
+    told(count == after.count(repr(icon["name"])), f"the icon is there as often as before the clicks: {count}")
+    told(gone is not None, "after the menu " + (f"the desktop is clear in {gone + 1:.0f} s" if gone is not None else "something stays on the desktop for 20 s"))
+    told(all(differs(a, b, (0, 0, a.width, 40)) < 1 for a, b in zip(shown, last)), "the bar is as before the clicks")
+
+
+def orca(m, told):
+    enters(m)
+    for name in "1", "2":
+        m.guest("app", program=m.guest.program, send={"open": name})
+    for folder in "/usr/share", "/var/lib":
+        m.user(f"systemd-run --user --quiet --collect nautilus --new-window {folder}")
+        time.sleep(4)
+    m.rest()
+    m.guest("key", keys="Super+Alt+s")
+    told(waits(lambda: m.user("pgrep -x orca"), 20), "Super+Alt+S starts Orca")
+    spoken = "$(find ~/.cache/speech-dispatcher /run/user/1000/speech-dispatcher -name speech-dispatcher.log 2>/dev/null)"
+    waits(lambda: m.user("wc -c </tmp/orca.log"), 20)
+    time.sleep(8)
+
+    def says(name, names, *steps, after=()):
+        """`names` are those that the steps select, and two of them have to be said. What `after` does is not listened to."""
+        g = m.guest
+        orca_at, speech_at = (int(m.user(f"cat {file} 2>/dev/null | wc -c") or 0) for file in ("/tmp/orca.log", spoken))
+        starts(m, "listen", f"parecord -d @DEFAULT_MONITOR@ --file-format=wav /tmp/{name}.wav")
+        for do, keys in steps:
+            g(do, **({"text": keys, "gap": 60} if do == "type" else {"keys": keys}))
+            time.sleep(1.5)
+        pictures(m, name)
+        time.sleep(2)
+        m.user("systemctl --user stop listen")
+        loud = m.user(f"ffmpeg -hide_banner -i /tmp/{name}.wav -af volumedetect -f null - 2>&1 | sed -n 's/.*max_volume: //p'")
+        logs = {"orca": m.user(f"tail -c +{orca_at + 1} /tmp/orca.log"), "speech": m.user(f"cat {spoken} | tail -c +{speech_at + 1}")}
+        for log, text in logs.items():
+            (m.log.folder / f"{name}.{log}.txt").write_text(text)
+        for do, keys in after:
+            g(do, keys=keys)
+        said = re.findall(r"SPEECH OUTPUT: '(.*?)'\{", logs["orca"])
+        heard = {one for one in names if any(one.lower() in words.lower() for words in said)}
+        told(len(heard) >= 2 and loud and not loud.startswith("-91"), f"{name}: volume {loud or 'none'}, Orca said {said[:14]}")
+
+    apps = "Calculator", "Calendar", "Characters", "Clocks", "Document Viewer", "Files", "Fonts"
+    says("grid", apps, ("key", "Super+a"), ("key", "Right"), ("key", "Right"), ("key", "Down"), ("key", "Right"))
+    m.guest("key", keys="Escape")
+    m.guest("key", keys="Escape")
+    m.rest()
+    # Right belongs to the text until Down has gone to the results.
+    says("search", ("Calendar", "Hardware", "Week Numbers"), ("key", "Super"), ("type", "cal"), ("key", "Down"), ("key", "Right"), ("key", "Down"))
+    for _ in range(3):
+        m.guest("key", keys="Escape")
+    m.rest()
+    windows = "Window 1", "Window 2", "Files"
+    says("alt-tab", windows, ("hold", "Alt"), ("key", "Tab"), ("key", "Tab"), ("key", "Tab"), after=[("key", "Escape"), ("release", "Alt")])
+    m.rest()
+    # Escape has left the window of the file manager in front.
+    says("grouped-windows", ("share", "lib"), ("hold", "Super"), ("key", "`"), ("key", "`"), ("key", "`"), after=[("release", "Super")])
+    (m.log.folder / "orca.log").write_text(m.user("cat /tmp/orca.log"))
+
+
+def gears(m, told):
+    enters(m)
+    for n in 1, 2, 3:
+        starts(m, "gears", "eglgears_wayland")
+        time.sleep(4)
+        if n == 1:
+            pictures(m, "1-gears")
+        m.guest("key", keys="Super")
+        time.sleep(1.5)
+        pictures(m, f"{n}-overview")
+        m.guest("hold", keys="Escape")
+        time.sleep(2.5)
+        m.guest("release", keys="Escape")
+        time.sleep(1)
+        a = pictures(m, f"{n}-after-a")
+        time.sleep(0.3)
+        b = pictures(m, f"{n}-after-b")
+        moves = max(differs(*pair) for pair in zip(a, b))
+        runs = is_active(m, "gears")
+        told(runs and moves > 0.01, f"time {n}: Escape held for 2.5 s, the gears {'run' if runs else 'have ended'}, {moves:.2f} % of the picture changes")
+        if n == 3 and is_active(m, "gears"):
+            m.guest("key", keys="Escape")
+            told(waits(lambda: not is_active(m, "gears"), 5), "without the overview Escape does end them")
+        m.user("systemctl --user stop gears")
+
+
+def flatpak(m, told):
+    enters(m)
+    told("yes" == m.user("busctl --user get-property org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.FileChooser version >/dev/null && echo yes"), "the portal answers")
+    starts(m, "store", "dwerg-store")
+    time.sleep(12)
+    pictures(m, "1-store")
+    tree(m, "1-store")
+    m.guest("key", keys="Ctrl+f")
+    m.write(APP)
+    time.sleep(8)
+    pictures(m, "2-search")
+    said = tree(m, "2-search")
+    lab.say("  Store:", *[line.strip() for line in said.splitlines() if APP in line][:12])
+    lab.say("  press:", press(m, f"View {APP}", "button"))
+    time.sleep(4)
+    # Arch has the app too, and the Store offers that one first.
+    if find(m, "Source", "combo box"):
+        lab.say("  press:", press(m, "Source", "combo box"))
+        time.sleep(2)
+        pictures(m, "3-sources")
+        offers = re.findall(r"'([^']*Flathub[^']*)'", tree(m, "3-sources"))
+        lab.say("  sources:", *offers)
+        if offers:
+            lab.say("  press:", press(m, offers[-1]))
+        time.sleep(2)
+    # The button waits for what Flathub says of the app.
+    ready = lambda: "ENABLED" in (find(m, "Install", "button") or {"states": []})["states"]
+    got = waits(ready, 60, 2)
+    pictures(m, "3-page")
+    tree(m, "3-page")
+    if not told(got, f"the page of {APP} offers to install it"):
+        return
+    lab.say("  press:", press(m, "Install", "button"))
+    time.sleep(5)
+    pictures(m, "4-installing")
+    # The dialog is in the tree at any time, and as high as its title until it asks.
+    asks = re.search(r"alert 'Authentication Required' \[-?\d+, -?\d+, \d+, (\d+)\]", tree(m, "4-installing"))
+    if asks and int(asks[1]) > 100:
+        m.write(lab.PASSWORD)
+        m.enter()
+        time.sleep(5)
+        pictures(m, "4-password")
+    installed = lambda: APP_ID in m.user("flatpak list --app --columns=application")
+    begin = time.time()
+    got = waits(installed, 420, 5)
+    time.sleep(5)
+    pictures(m, "5-installed")
+    tree(m, "5-installed")
+    if not told(got, f"the Store installs {APP} from Flathub, {time.time() - begin:.0f} s"):
+        return
+    m.user("systemctl --user stop store")
+    time.sleep(2)
+    m.guest("key", keys="Super")
+    time.sleep(2)
+    m.write(APP)
+    time.sleep(3)
+    pictures(m, "6-overview")
+    m.enter()
+    told(waits(lambda: APP_ID in m.user("flatpak ps --columns=application"), 60), f"{APP} starts from the overview")
+    time.sleep(10)
+    pictures(m, "7-started")
+    told(APP_ID in m.user("flatpak ps --columns=application"), "it still runs 10 s later")
+
+
+BLUE = (0x35, 0x84, 0xe4)
+
+
+def blue(picture):
+    """How much of it is the colour of the lab's first window, in percent."""
+    near = sum(count for count, colour in picture.getcolors(1 << 24) if all(abs(a - b) < 12 for a, b in zip(colour, BLUE)))
+    return 100 * near / (picture.width * picture.height)
+
+
+def connector(m, which, state):
+    """The cable of a display: `off` or `on`."""
+    m.guest.root(f"echo {state} >{which}/status; udevadm trigger --action=change --subsystem-match=drm; sleep 3")
+
+
+def displays(m, told):
+    enters(m)
+    cables = m.guest.root("ls -d /sys/class/drm/card*-Virtual-*").split()
+    drivers = m.guest.root("for c in /sys/class/drm/card[0-9]; do echo $c $(readlink -f $c/device); done")
+    lab.say("  cards:", drivers.replace("\n", ", "), cables)
+    told(len(cables) == 2 and len(pictures(m, "1-two")) == 2, f"two displays on two cards: {[Path(one).name for one in cables]}")
+    m.guest("app", program=m.guest.program, send={"open": "1"})
+    m.guest("wait-app", event={"event": "focus", "window": "1"}, after=0)
+    m.rest()
+    parts = lambda name: [round(blue(one), 1) for one in pictures(m, name)]
+    at = parts("2-window")
+    told(max(at) > 3, f"the window is on a display, its colour there: {at} %")
+    home = at.index(max(at))
+    way, back = ("Right", "Left") if home == 0 else ("Left", "Right")
+    m.guest("key", keys=f"Super+Ctrl+Shift+{way}")
+    m.rest()
+    moved = parts("3-moved")
+    told(moved[1 - home] > 3 and moved[home] < 1, f"moved to the other display: {moved} %")
+    # The second display is the one that is unplugged, with the window on it.
+    if home == 1:
+        m.guest("key", keys=f"Super+Ctrl+Shift+{back}")
+        m.rest()
+    connector(m, cables[1], "off")
+    alone = attempt(lambda: parts("4-unplugged")) or [0]
+    told(alone[0] > 3, f"the second display is unplugged, and the window is on the first: {alone} %")
+    connector(m, cables[1], "on")
+    time.sleep(3)
+    again = parts("5-plugged")
+    told(len(again) == 2 and max(again) > 3 and min(login.light(Image.open(m.log.folder / f"5-plugged-{n}.png")) for n in (0, 1)) > 0.2,
+         f"plugged again: both displays show a picture, the window: {again} %")
+    told(is_active(m, "dwerg.service"), "the compositor is the same one: active")
+    # A recording of the first display while a film plays on the second.
+    m.guest("app", program=m.guest.program, send={"close": "all"})
+    time.sleep(1)
+    starts(m, "film", "mpv --no-config --vo=wlshm --loop --geometry=900x506 /opt/film.mkv")
+    time.sleep(5)
+    film = [differs(*pair) for pair in zip(pictures(m, "6-film-a"), pictures(m, "6-film-b"))]
+    if film[1] < 1:
+        m.guest("key", keys="Super+Ctrl+Shift+Right")
+        time.sleep(3)
+        film = [differs(*pair) for pair in zip(pictures(m, "7-film-a"), pictures(m, "7-film-b"))]
+    told(film[1] > 1, f"the film plays on the second display, this much changes: {[round(one, 2) for one in film]} %")
+    # A press on the first display gives it the keyboard, and the picker starts where that is.
+    clicks(m, 900, 700)
+    time.sleep(1)
+    before = pictures(m, "8-before")
+    # Not with the shortcut for a recording: the key table marks it as not there yet.
+    m.guest("key", keys="Print")
+    time.sleep(3)
+    points(m, 905, 705)
+    picker = pictures(m, "8-picker")
+    told(differs(before[0], picker[0]) > 1, f"Print opens the picker: {differs(before[0], picker[0]):.0f} % of the first display is another")
+    m.guest("key", keys="r")
+    time.sleep(1)
+    pictures(m, "8-video")
+    m.enter()
+    time.sleep(2)
+    begin = m.guest("clock")["t"]
+    for n in range(20):
+        points(m, 300 + 50 * n, 400)
+        time.sleep(0.2)
+    now = pictures(m, "9-recording")
+    flips = [one["t"] for one in m.guest("flips", after=begin)["flips"] if one["output"] == m.guest("hello")["outputs"][1]["slot"]]
+    gaps = [(b - a) / 1e6 for a, b in zip(flips, flips[1:])]
+    m.guest("key", keys="Print")
+    time.sleep(5)
+    pictures(m, "10-recorded")
+    file = m.user("ls -t ~/Videos/Screencasts/* | head -1")
+    told(file, f"a recording is there: {file}")
+    facts = m.user(f"ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=codec_name,width,height,nb_read_frames:format=duration -of default=nw=1 {shlex.quote(file)}") if file else ""
+    told(gaps and max(gaps) < 500, f"the film went on meanwhile: {len(flips)} pictures on the second display, the longest stood for {max(gaps, default=0):.0f} ms")
+    if file:
+        m.user(f"ffmpeg -loglevel error -y -ss 1 -i {shlex.quote(file)} -frames:v 1 /tmp/frame.png")
+        picture = m.log.folder / "11-from-the-recording.png"
+        picture.write_bytes(m.guest.root("cat /tmp/frame.png", text=False))
+        (m.log.folder / f"recording{Path(file).suffix}").write_bytes(m.guest.root(f"cat {shlex.quote(file)}", text=False))
+        # Both displays can have the same size, so the picture has to say which one it is.
+        frame = Image.open(picture).convert("RGB")
+        far = [differs(frame, one.resize(frame.size), (0, 60, frame.width, frame.height)) for one in now]
+        told(far[0] < far[1], f"of the first display: {' '.join(facts.split())}; its picture differs by {far[0]:.0f} % from the first and {far[1]:.0f} % from the second")
+
+
+# What each name runs: its words, what it does, and what the kernel is told. Each has a machine of its own.
+CHECKS = {
+    "boot": [("the login screen after Plymouth", boot_plymouth, PLYMOUTH), ("the login screen after FormalBoot", boot_formalboot, NO_PLYMOUTH)],
+    "switch": [("one user", switch_one, ""), ("two users", switch_two, "")],
+    "lit": [("displays and shader cache of the login screen", lit, "")],
+    "tray": [("an old program's tray icon", tray, "")],
+    "orca": [("Orca speaks", orca, "")],
+    "gears": [("Escape held over the gears", gears, "")],
+    "flatpak": [("an app from Flathub", flatpak, "")],
+    "displays": [("two displays", displays, "")],
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("package")
+    parser.add_argument("checks", nargs="*")
+    parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--store", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    inside(args) if args.inside else outside(args)
+
+
+if __name__ == "__main__":
+    main()

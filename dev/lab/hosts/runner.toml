@@ -1,0 +1,10 @@
+# One of GitHub's x86_64 runners, as the host of its own VMs. dev/vm/like-g815 makes `ssh runner` work there.
+dir = "build/dwerg-lab"
+arch = "x86_64"
+rootfs = "https://geo.mirror.pkgbuild.com/iso/latest/archlinux-bootstrap-x86_64.tar.zst"
+signer = "arch.asc"
+snapshot = false
+lock = "/tmp/dwerg-runner.lock"
+spare_gb = 2
+cores_away = 4
+cores_present = 4

@@ -1,0 +1,11 @@
+[Unit]
+Description=End a boot screen no compositor took over
+After=display-manager.service
+ConditionPathExists=/run/formalboot.pid
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/formalboot quit --patience 30
+
+[Install]
+WantedBy=multi-user.target

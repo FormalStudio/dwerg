@@ -1,0 +1,12 @@
+[Unit]
+Description=Who has a picture on each card
+DefaultDependencies=no
+After=sys-kernel-debug.mount
+Wants=sys-kernel-debug.mount
+
+[Service]
+ExecStart=/usr/local/libexec/cards.sh
+IgnoreSIGPIPE=no
+
+[Install]
+WantedBy=sysinit.target

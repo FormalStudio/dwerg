@@ -1,0 +1,4 @@
+# What g815 has and the lab's guest has not.
+greetd plymouth flatpak polkit libpulse pipewire-alsa alsa-utils ffmpeg mpv mesa-utils
+wine gcc
+orca speech-dispatcher espeak-ng at-spi2-core

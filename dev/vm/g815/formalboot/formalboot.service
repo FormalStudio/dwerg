@@ -1,0 +1,15 @@
+[Unit]
+Description=The boot screen
+DefaultDependencies=no
+ConditionKernelCommandLine=splash
+IgnoreOnIsolate=yes
+
+[Service]
+Type=exec
+ExecStart=@/usr/local/bin/formalboot @formalboot
+RemainAfterExit=yes
+KillMode=none
+SendSIGKILL=no
+
+[Install]
+WantedBy=sysinit.target

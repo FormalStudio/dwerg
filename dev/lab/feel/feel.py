@@ -14,13 +14,16 @@ What else it finds in <dir> it uses:
                 `Frame time (ms)` column
   events.txt    `<epoch s> <what happened>`, set beside the hitches
   presentmon.csv  a run on Windows, from `PresentMon --v1_metrics --date_time`: used for the flips and the game
+
+FEEL_CRTC names the game's output when that is not the busiest one. FEEL_HZ is the rate of a screen that refreshes at a fixed
+one and whose driver does not count its refreshes, as NVIDIA's does not.
 """
-import bisect, csv, json, math, os, re, signal, statistics, subprocess, sys, threading, time
+import bisect, csv, itertools, json, math, os, re, signal, statistics, subprocess, sys, threading, time
 from pathlib import Path
 
 TRACE = "/sys/kernel/tracing/instances/dwerg-feel"
 HITCH = 25.0  # ms, and any frame over twice the running median
-FLIP = re.compile(r"(\d+\.\d+): (drm_vblank_event_(?:delivered|queued)): file=(\w+), crtc=(\d+)")
+FLIP = re.compile(r"(\d+\.\d+): (drm_vblank_event_(?:delivered|queued)): file=(\w+), crtc=(\d+)(?:, seq=(\d+))?")
 # time, energy of the package in uJ, its heat in 0.001 degrees, busy and all ticks, mean MHz of the six fastest cores,
 # busy ticks of the fast cores alone
 CPU = r"""h=$(grep -l coretemp /sys/class/hwmon/*/name | head -1)
@@ -85,7 +88,44 @@ def running_median(gaps, width=61):
     return out
 
 
-def shape(gaps):
+def refresh_of(flips, counts):
+    """Milliseconds between two refreshes of a screen that has a fixed rate, by how many of them its flips were apart. None
+    when its flips tear, for then no refresh makes a frame longer."""
+    if hz := os.environ.get("FEEL_HZ"):
+        steps = [(b - a) * float(hz) for a, b in zip(flips, flips[1:])]
+        between = sum(step < .5 or abs(step - round(step)) > .2 for step in steps)
+        return None if between > len(steps) / 10 else 1000 / float(hz)
+    each = sorted((b - a) * 1000 / (n - m) for a, b, m, n in zip(flips, flips[1:], counts, counts[1:]) if n > m)
+    if len(each) < len(flips) * .9 or at(each, .95) > 1.05 * at(each, .05):
+        return None
+    return at(each, .5)
+
+
+def breaks(gaps, refresh=None):
+    """Which gaps the game panel counts as hitches, by the rule in crates/dwerg-comp/src/game_panel/history.rs. Dwerg takes
+    those out as well that its panel caused, which no flip tells."""
+    def usual(i):
+        start = max(0, min(i - 8, len(gaps) - 17))
+        beside = sorted(gaps[start:i] + gaps[i + 1:start + 17], reverse=True)
+        return beside[2] if len(beside) > 2 else math.inf
+
+    def in_step(i):
+        if not refresh or not usual(i) + .9 * refresh <= gaps[i] <= usual(i) + 1.1 * refresh:
+            return False
+        longer = usual(i) + .9 * refresh
+        is_alike = lambda n: gaps[n] >= longer and abs(gaps[n] - gaps[i]) < refresh / 2
+        alike = lambda numbers: list(itertools.islice(filter(is_alike, numbers), 3))
+        beats = alike(range(i - 1, -1, -1))[::-1] + [i] + alike(range(i + 1, len(gaps)))
+        for first in range(len(beats) - 3):
+            apart = [b - a for a, b in zip(beats[first:first + 4], beats[first + 1:first + 4])]
+            if max(apart) - min(apart) <= max(2, max(apart) // 5):
+                return True
+        return False
+
+    return [i for i, g in enumerate(gaps) if g > max(1.5 * usual(i), usual(i) + 3) and not in_step(i)]
+
+
+def shape(gaps, refresh=None):
     s = sorted(gaps)
     slow = lambda share: statistics.fmean(s[-max(1, int(len(s) * share)):])
     mid = running_median(gaps)
@@ -94,6 +134,7 @@ def shape(gaps):
     return {"frames": len(s), "fps": 1000 / statistics.fmean(s), "median": at(s, .5), "p95": at(s, .95), "p99": at(s, .99),
             "p999": at(s, .999), "worst": s[-1], "low1": 1000 / slow(.01), "low01": 1000 / slow(.001),
             "step": at(steps, .5), "step99": at(steps, .99), "hitches": len(hitches),
+            "breaks": len(breaks(gaps, refresh)),
             "hitch_ms": sum(g - m for (_, g), m in ((h, mid[h[0]]) for h in hitches)), "over25": sum(g > HITCH for g in s)}, hitches
 
 
@@ -116,15 +157,15 @@ def presentmon(out):
 
 
 def flips_of(out):
-    """Flip times by output in epoch seconds. An output is a DRM file and one of its CRTCs."""
+    """Flip times by output in epoch seconds, each with the count of refreshes. An output is a DRM file and one of its CRTCs."""
     if (out / "presentmon.csv").exists():
-        return {("game", 0): sorted(t for t in presentmon(out)[1] if t)}, {}
+        return {("game", 0): sorted((t, 0) for t in presentmon(out)[1] if t)}, {}
     shift = json.loads((out / "clock.json").read_text())["wall_minus_mono"]
     outputs, asked = {}, {}
     for line in open(out / "flips.txt", errors="replace"):
         if m := FLIP.search(line):
             into = outputs if m[2].endswith("delivered") else asked
-            into.setdefault((m[3], int(m[4])), []).append(float(m[1]) + shift)
+            into.setdefault((m[3], int(m[4])), []).append((float(m[1]) + shift, int(m[5] or 0)))
     # An event a compositor asked for without a flip arrives as delivered too, so such an output is marked.
     return outputs, {k: len(v) for k, v in asked.items()}
 
@@ -197,16 +238,16 @@ def window_of(out):
 def report(out, draw=True):
     start, stop = window_of(out)
     outputs, asked = flips_of(out)
-    cut = {k: [t for t in v if start <= t <= stop] for k, v in outputs.items()}
+    cut = {k: [(t, n) for t, n in v if start <= t <= stop] for k, v in outputs.items()}
     cut = {k: v for k, v in cut.items() if len(v) > 20}
     result = {"run": out.name}
     if cut:
         # The game's output is the busiest one, unless the run says which.
         named = os.environ.get("FEEL_CRTC")
         key = next((k for k in cut if named and str(k[1]) == named), max(cut, key=lambda k: len(cut[k])))
-        flips = cut[key]
+        flips, counts = zip(*cut[key])
         gaps = [(b - a) * 1000 for a, b in zip(flips, flips[1:])]
-        result["screen"], hitches = shape(gaps)
+        result["screen"], hitches = shape(gaps, refresh_of(flips, counts))
         result["screen"]["other_outputs"] = {f"{k[0][-4:]}/{k[1]}": len(v) for k, v in cut.items() if k != key}
         if asked.get(key):
             result["screen"]["events_without_a_flip"] = asked[key]
@@ -285,7 +326,8 @@ def line(r):
         if s := r.get(part):
             out.append(f"  {label}: {s['frames']} frames, {s['fps']:.1f} fps; median {s['median']:.2f}, 95% {s['p95']:.2f}, 99% {s['p99']:.2f}, "
                        f"99.9% {s['p999']:.2f}, worst {s['worst']:.1f} ms; lows 1% {s['low1']:.1f}, 0.1% {s['low01']:.1f} fps; "
-                       f"neighbours differ {s['step']:.2f}, 99% {s['step99']:.2f} ms; {s['hitches']} hitches ({s['hitch_ms']:.0f} ms lost), {s['over25']} over 25 ms")
+                       f"neighbours differ {s['step']:.2f}, 99% {s['step99']:.2f} ms; {s['hitches']} hitches ({s['hitch_ms']:.0f} ms lost), {s['over25']} over 25 ms, "
+                       f"{s['breaks']} by the game panel's rule")
     if p := r.get("pace"):
         out.append(f"  off the game's beat: median {p['offbeat']:.2f}, 99% {p['offbeat99']:.2f} ms, {p['offbeat_over_4ms']} frames by over 4 ms; {p['never_shown']} never shown")
     if g := r.get("gpu"):

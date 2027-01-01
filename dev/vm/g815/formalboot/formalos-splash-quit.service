@@ -1,0 +1,9 @@
+[Unit]
+Description=End the boot screen before a compositor takes the display
+ConditionPathExists=/run/formalboot.pid
+
+[Service]
+Type=oneshot
+TimeoutStartSec=5s
+TimeoutStopSec=1s
+ExecStart=/usr/local/bin/formalboot quit

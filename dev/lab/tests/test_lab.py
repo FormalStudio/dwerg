@@ -3,6 +3,7 @@
 tests/on-a-vt tries the same session handling with a real logind, in a VM."""
 import importlib.machinery
 import importlib.util
+import itertools
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -27,6 +29,7 @@ def script(name, path):
 
 lab = script("lab", "lab")
 real = script("real", "real/real.py")
+feel = script("feel", "feel/feel.py")
 MS = 1_000_000
 
 
@@ -277,6 +280,64 @@ class Restore(Folder):
 
     def test_without_its_record_it_fails(self):
         self.assertEqual(subprocess.run(["bash", str(HERE / "real/restore.sh"), str(self.dir)], input="", text=True).returncode, 1)
+
+
+class Feel(Folder):
+    """The hitches by the rule of the game panel, whose own tests are in crates/dwerg-comp/src/game_panel/history.rs."""
+
+    def steady(self, rate, hz, frames=1200):
+        """When the frames of a game that draws so many a second are on a screen: at its first refresh after each."""
+        shown = [-(-(number * hz) // rate) for number in range(frames)]
+        return [(b - a) * 1000 / hz for a, b in zip(shown, shown[1:])]
+
+    def test_a_steady_rate_has_none(self):
+        for rate, hz in [(30, 60), (50, 60), (55, 60), (60, 60), (60, 144), (100, 144), (144, 144), (200, 240), (240, 240)]:
+            gaps = self.steady(rate, hz)
+            self.assertEqual(feel.breaks(gaps, 1000 / hz), [], f"{rate} on {hz}")
+            gaps[700] += 100
+            self.assertEqual(feel.breaks(gaps, 1000 / hz), [700], f"{rate} on {hz}")
+
+    def test_early_ones_count_and_each_once(self):
+        gaps = [1000 / 60] * 40
+        gaps[1] = 100
+        self.assertEqual(feel.breaks(gaps, 1000 / 60), [1])
+        self.assertEqual(feel.breaks([1.6] * 20 + [5.767] * 2 + [1.6] * 20), [20, 21])
+
+    def test_less_than_a_refresh_is_no_beat(self):
+        gaps = [4.0] * 600
+        gaps[300] = 8.0
+        self.assertEqual(feel.breaks(gaps, 1000 / 60), [300])
+        late = range(7, 600, 20)
+        self.assertEqual(feel.breaks([13.0 if n in late else 4.0 for n in range(600)], 1000 / 60), list(late))
+
+    def test_a_game_that_tears_has_no_beat(self):
+        late = range(7, 600, 20)
+        gaps = [4 + 1000 / 60 if n in late else 4.0 for n in range(600)]
+        flips = list(itertools.accumulate([1000.0] + [gap / 1000 for gap in gaps]))
+        with unittest.mock.patch.dict(feel.os.environ, {"FEEL_HZ": "60"}):
+            self.assertEqual(feel.breaks(gaps, feel.refresh_of(flips, [0] * len(flips))), list(late))
+            held = [1000 + n / 60 for n in range(600)]
+            self.assertAlmostEqual(feel.refresh_of(held, [0] * 600), 1000 / 60)
+            # Most of these are nearer to no refresh at all than to a part of one.
+            fast = [2 + 1000 / 60 if n in late else 2.0 for n in range(600)]
+            flips = list(itertools.accumulate([1000.0] + [gap / 1000 for gap in fast]))
+            self.assertEqual(feel.breaks(fast, feel.refresh_of(flips, [0] * len(flips))), list(late))
+
+    def test_the_rate_of_the_screen_is_read_where_the_driver_counts(self):
+        def flips(counts):
+            """50 frames a second on a screen of 60."""
+            lines, at = [], 1000.0
+            for number in range(300):
+                lines.append(f"  a-1 [000] ..1. {at:.6f}: drm_vblank_event_delivered: file=0000000000000000, crtc=0, seq={round(at * 60) if counts else 0}\n")
+                at += (2 if number % 5 == 4 else 1) / 60
+            (self.dir / "flips.txt").write_text("".join(lines))
+            (self.dir / "clock.json").write_text('{"wall_minus_mono": 0}')
+            return feel.report(self.dir, draw=False)["screen"]
+
+        self.assertEqual(flips(True)["breaks"], 0)
+        # Without the rate those frames are longer than others, and nothing tells why.
+        self.assertGreater(flips(False)["breaks"], 50)
+        self.assertEqual(flips(False)["over25"], flips(True)["over25"])
 
 
 if __name__ == "__main__":

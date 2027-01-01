@@ -117,6 +117,13 @@ recording on Windows, for the same report. None of them takes a lock: start thos
 `spikes/two-gpus/game-on-screens.sh` does. A flip says that the screen got a frame, not that the game drew it, so read its numbers
 next to the game's.
 
+The report counts hitches in three ways. `hitches` (over 25 ms, or over twice the median of the 61 frames around) and `over25` are the
+same in all runs there are. `breaks` is the rule of Dwerg's game panel: over one and a half times what is usual around it and by more than
+3 ms, without the long frames that a steady rate has on a screen with another one. For those it has to know that the screen has a fixed
+rate. The kernel's count of refreshes says so on Intel. NVIDIA's driver counts none, so give `FEEL_HZ=60` there, and nothing when
+the rate is variable. Flips that are not whole refreshes apart tear, as those do that are less than half of one apart, and then no long frame is left out for the screen's rate. The panel itself also leaves out a frame that one of its own pictures held up, which a flip does
+not tell, so with the panel open `breaks` is the higher of the two.
+
 ## On an M4 laptop
 
 It runs Arch Linux ARM with 16 KB pages, a 120 Hz panel of 3024x1964 and at times a monitor. Dwerg runs there on a terminal of its own.
@@ -225,6 +232,25 @@ In the results, `imported`, `between`, `vulkan` and `read` are the rows of that 
 `wgpu` for, which are the same with every driver. The commits are in the script, `--before` and `--after` name others. By itself it draws with the software
 renderer in the build container. `--gpu <ssh>` runs it on another machine, x86-64 or ARM, and adds what that GPU's driver says. The machine needs
 Python and Mesa, and gets a folder in `/var/tmp` that is removed at the end.
+
+## A machine set up like the g815
+
+    dev/vm/like-g815 PACKAGE [check...]
+
+builds one on GitHub's x86_64 runners, installs the package as a user does, and checks there what needs such a machine: `boot`,
+`switch`, `lit`, `tray`, `orca`, `gears`, `flatpak` and `displays`. `PACKAGE` is a `dwerg-*-x86_64.pkg.tar.zst`, its https address, or
+`release`. Without a name all checks run, on three runners at once. With names they share one. It goes through `dev/ci-run`, so
+this tree and the package are on GitHub for as long as the run takes.
+
+The guest is the lab's, with what `dev/vm/g815/packages` names on top: greetd with Dwerg's login screen in place of GDM, Plymouth, Wine,
+Orca with its speech, Flatpak with Flathub, and the Store's newest release. It has one display on each of two virtio cards, the real
+time and the internet. `dev/vm/g815/qemu` makes those changes to the lab's command line on the runner (`dev/lab/hosts/runner.toml`).
+FormalBoot is built from its source, with units that do what the g815's do. Only the second half of `boot` uses them.
+
+Each check has a boot of its own, from a copy of the image. The table is `results.md` under `artifacts/ci-runs/like-g815-*/`, beside a
+folder for each check with its pictures, the journal and who had a picture on each card since the start. The command fails when a check does.
+
+It draws with four processors and no GPU, so its times are not the g815's. NVIDIA, HDMI and Proton stay for the real machine.
 
 ## Drop in a Dwerg build
 
