@@ -100,6 +100,27 @@ Left in Smithay: its X11 window manager waits for Xwayland's answers on the main
 | What the virtual g815 found (`dev/vm/like-g815`, 2027-01-01): a selected search result was not spoken, Ctrl+Alt+Shift+R did nothing, the login screen's account had expired, and FormalBoot held the login screen for 30 s | `dwerg-shell/src/results`, `capture`, `packaging/system/sysusers.conf`, the spec's `boot.star` | In the source with tests, in package 3. The drop-in for FormalBoot is in the spec (`005a7e76`) |
 | Under Wine, the keyboard does not reach the menu of a tray icon (a click does), and Wine's own tip stays 2 to 4 s after the pointer has left the icon (`dev/vm/like-g815`, 2027-01-01) | `crates/dwerg-comp/src/x11/tray.rs`, `crates/dwerg-services/src/xembed.rs` (`send_click` leaves X's pointer on the icon) | Open, for run 8 |
 
+### What package 3 showed on the MacBook, 2027-01-01
+
+`0.1.0.r2161.ge9a8f6dd` with the Store `0.1.0.r42`, on the real session with the PA278CGV at scale 1.
+
+| Asked for | Seen | Left |
+| --- | --- | --- |
+| Now Playing stays out of recordings | The bar of a recording has no Now Playing, a screenshot of the same minute has it | Nothing |
+| Helium without its own square shadow | A Helium app window has round corners and only Dwerg's shadow | A picture of a Helium window with its own title bar, at 100% and 125% |
+| The Store's carousel | A scroll of any length tried ended on a whole page | A touchpad swipe by hand |
+| No outlines as in a web page | A click leaves none, Tab shows one | Nothing |
+| A game on a rule's workspace is seen, and gets the variable rate by itself | Not tried yet | The BeamNG runs on this package |
+
+A recording of the whole display costs more than it should: 2560 by 1440 came out at 20 frames a second, with about 66% of a
+core for `ffmpeg` and 32% for the shell, which copies each frame through memory (`dwerg-shell/src/capture/record.rs`).
+Turning the variable rate on or off takes 265 to 380 ms without a picture on Apple's controller, so a game that leaves for a
+moment keeps it for 3 s. BeamNG at 25 frames a second ran 8 to 11% slower with it than without, below the panel's floor of
+48 Hz: whether Dwerg should repeat frames there is to be decided on the runs with this package.
+
+`cast::asks::an_app_hears_what_is_done_with_its_notification` failed once on aarch64 and then passed 100 times. The cause is
+not known, and the test now says which side lost the message.
+
 ### Where each request stood at the end of 2026-12-30
 
 The run was stopped at 15:20 UTC on the owner's order, packaged as `7ce05e3ec`, and resumed the same hour on his
