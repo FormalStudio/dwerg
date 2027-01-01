@@ -191,11 +191,15 @@ fn path_of(of: &Props, key: &str) -> Result<Option<PathBuf>, EnterpriseError> {
 
 /// Whether it is a domain that somebody can own. All of `org` is in the domain `org`.
 fn is_domain(name: &str) -> bool {
+    name.contains('.') && is_host_name(name)
+}
+
+pub(super) fn is_host_name(name: &str) -> bool {
     let is_part = |part: &str| {
         let is_plain = part.bytes().all(|it| it.is_ascii_alphanumeric() || it == b'-');
         (1..=63).contains(&part.len()) && is_plain && !part.starts_with('-') && !part.ends_with('-')
     };
-    name.len() <= 253 && name.contains('.') && name.split('.').all(is_part)
+    name.len() <= 253 && name.split('.').all(is_part)
 }
 
 /// Every key of the setting that [`Enterprise`] says. The others of a profile stay as they are.

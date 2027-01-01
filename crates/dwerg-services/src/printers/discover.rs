@@ -61,12 +61,19 @@ impl Found {
 
     /// Whether CUPS has it already, by the address of one of its printers.
     pub(super) fn is_at(&self, uri: &str) -> bool {
-        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-        let name =
-            |uri: &str| uri.split_once("://").and_then(|(_, rest)| rest.split_once("._ipp")).map(|it| it.0.to_owned());
-        same(uri, &self.uri)
-            || self.uuid.as_ref().is_some_and(|uuid| uri.to_ascii_lowercase().contains(&uuid.to_ascii_lowercase()))
-            || name(uri).zip(name(&self.uri)).is_some_and(|(a, b)| same(&a, &b))
+        fn service(uri: &str) -> Option<(&str, &str)> {
+            let host = uri.split_once("://")?.1.split('/').next()?;
+            host.rsplit_once("._ipp._tcp.").or_else(|| host.rsplit_once("._ipps._tcp."))
+        }
+        let same_service = service(uri)
+            .zip(service(&self.uri))
+            .is_some_and(|((a, domain), (b, other))| a.eq_ignore_ascii_case(b) && domain.eq_ignore_ascii_case(other));
+        let uuid = uri.split_once('?').and_then(|(_, query)| {
+            url::form_urlencoded::parse(query.as_bytes()).find(|(key, _)| key.eq_ignore_ascii_case("uuid"))
+        });
+        self.uri.eq_ignore_ascii_case(uri)
+            || same_service
+            || self.uuid.as_ref().zip(uuid).is_some_and(|(a, (_, b))| a.eq_ignore_ascii_case(&b))
     }
 
     fn read(name: &str, kind: &str, domain: &str, text: &[Vec<u8>], flags: u32) -> Option<Self> {
@@ -97,7 +104,7 @@ impl Found {
     }
 }
 
-type Service = (String, String);
+type Service = (String, String, String);
 
 /// What is heard of, which comes once for each card and version of the addresses.
 #[derive(Default)]
@@ -111,7 +118,7 @@ impl Heard {
     fn all(&self) -> Vec<Found> {
         let mut all: Vec<Found> = Vec::new();
         for kind in KINDS {
-            let of_kind = self.printers.iter().filter(|((_, of), _)| of == kind).map(|(_, found)| found);
+            let of_kind = self.printers.iter().filter(|((_, of, _), _)| of == kind).map(|(_, found)| found);
             for found in of_kind {
                 if !all.iter().any(|other| other.is_at(&found.uri) || found.is_at(&other.uri)) {
                     all.push(found.clone());
@@ -134,8 +141,7 @@ const LONGEST: usize = 255;
 /// What Avahi says, each place and each service with the last of it.
 #[derive(Default)]
 struct Waiting {
-    /// With the domain while it is there.
-    places: BTreeMap<Place, Option<String>>,
+    places: BTreeMap<Place, bool>,
     found: BTreeMap<Service, Found>,
     /// What was there from before has been told.
     is_all: bool,
@@ -143,7 +149,7 @@ struct Waiting {
 }
 
 enum News {
-    Place(Place, Option<String>),
+    Place(Place, bool),
     Found(Service, Found),
     All,
     /// There was no room for something.
@@ -164,12 +170,12 @@ impl Inbox for Waiting {
                 if !names(&name, &kind, &domain) {
                     return;
                 }
-                let place = ((name, kind), (card, version));
+                let place = ((name, kind, domain), (card, version));
                 if self.places.len() == MAX_WAITING && !self.places.contains_key(&place) {
                     self.is_missed = true;
                     return;
                 }
-                self.places.insert(place, (member == "ItemNew").then_some(domain));
+                self.places.insert(place, member == "ItemNew");
             }
             (Some("org.freedesktop.Avahi.ServiceResolver"), "Found") => {
                 #[allow(clippy::type_complexity, reason = "it is what Avahi says")]
@@ -181,7 +187,7 @@ impl Inbox for Waiting {
                     return;
                 }
                 let Some(found) = Found::read(&name, &kind, &domain, &text, flags) else { return };
-                let service = (name, kind);
+                let service = (name, kind, domain);
                 if self.found.len() == MAX_WAITING && !self.found.contains_key(&service) {
                     self.is_missed = true;
                     return;
@@ -200,7 +206,7 @@ impl Waiting {
         if self.is_missed {
             return Some(News::Missed);
         }
-        let place = self.places.pop_first().map(|(place, domain)| News::Place(place, domain));
+        let place = self.places.pop_first().map(|(place, present)| News::Place(place, present));
         let found = || self.found.pop_first().map(|(service, found)| News::Found(service, found));
         place.or_else(found).or_else(|| std::mem::take(&mut self.is_all).then_some(News::All))
     }
@@ -223,14 +229,14 @@ pub(super) async fn follow(system: &Connection, mut hear: impl FnMut(Vec<Found>)
     let (mut heard, mut told) = (Heard::default(), None);
     while let Some(news) = signals.next_of(Waiting::take).await {
         match news {
-            News::Place((service, place), Some(domain)) => {
+            News::Place((service, place), true) => {
                 let is_first = {
                     let places = heard.where_heard.entry(service.clone()).or_default();
                     places.insert(place) && places.len() == 1
                 };
                 if is_first {
                     // It tells again when the printer changes what it says.
-                    let what = &(place.0, place.1, service.0, service.1, domain, ANY, 0_u32);
+                    let what = &(place.0, place.1, service.0, service.1, service.2, ANY, 0_u32);
                     let resolver = system.call_method(Some(AVAHI), "/", Some(SERVER), "ServiceResolverNew", what);
                     if let Err(error) = resolver.await {
                         tracing::debug!("nobody says what a printer is: {}", bus::name_of(&error));
@@ -238,7 +244,7 @@ pub(super) async fn follow(system: &Connection, mut hear: impl FnMut(Vec<Found>)
                 }
                 continue;
             }
-            News::Place((service, place), None) => {
+            News::Place((service, place), false) => {
                 let is_gone = heard.where_heard.get_mut(&service).is_none_or(|places| {
                     places.remove(&place);
                     places.is_empty()
@@ -306,7 +312,7 @@ mod tests {
         }
         put("ItemNew", "Music", "_raop._tcp");
         put("ItemNew", &"x".repeat(LONGEST + 1), KINDS[0]);
-        assert!(matches!(all.take(), Some(News::Place(((name, _), (2, 0)), None)) if name == "Hall"));
+        assert!(matches!(all.take(), Some(News::Place(((name, _, _), (2, 0)), false)) if name == "Hall"));
         assert!(all.take().is_none());
         let mut put = |name: &str| {
             let of = ["/", "org.freedesktop.Avahi.ServiceBrowser", "ItemNew"];
@@ -317,6 +323,23 @@ mod tests {
         }
         assert_eq!(all.places.len(), MAX_WAITING);
         assert!(matches!(all.take(), Some(News::Missed)));
+    }
+
+    #[test]
+    fn equal_service_names_in_different_domains_are_distinct() {
+        let mut waiting = Waiting::default();
+        for domain in ["local", "office.example"] {
+            let browser = ["/", "org.freedesktop.Avahi.ServiceBrowser", "ItemNew"];
+            let body = (2, 0, "Hall", KINDS[0], domain, 0_u32);
+            waiting.put(&crate::bus::tests::signal(":1.1", browser, &body));
+            let resolver = ["/", "org.freedesktop.Avahi.ServiceResolver", "Found"];
+            let txt = text(&["pdl=image/urf"]);
+            let body = (2, 0, "Hall", KINDS[0], domain, "host", 0, "address", 631_u16, txt, 0_u32);
+            waiting.put(&crate::bus::tests::signal(":1.1", resolver, &body));
+        }
+        assert_eq!(waiting.places.len(), 2);
+        let heard = Heard { printers: waiting.found, ..Default::default() };
+        assert_eq!(heard.all().len(), 2);
     }
 
     #[test]

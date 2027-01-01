@@ -228,6 +228,11 @@ impl Asked {
         };
         // The one before it ends with the first, unless a button of this one was pressed before that.
         let ends_other = number == self.replaces && early.first() == Some(&Said::Closed);
+        // With nothing after it, it can be the end of this one as well. Shown once more under its number, it is there.
+        if ends_other && early.len() == 1 {
+            self.is_missed = true;
+            return;
+        }
         if let Some(first) = early.into_iter().nth(usize::from(ends_other)) {
             self.outcome.get_or_insert(first.into());
         }
@@ -522,8 +527,16 @@ mod tests {
     fn what_is_said_of_others_ends_no_offer() {
         let others: Vec<_> = ends(100..1100).chain([(PRESSED, 99)]).collect();
         assert_eq!(offered(0, &others, &others), (None, 1));
-        // The end of the one that it takes the place of is not its own.
-        assert_eq!(offered(7, &[(CLOSED, 7)], &[]), (None, 1));
+    }
+
+    #[test]
+    fn an_offer_that_may_have_ended_before_it_has_its_number_is_shown_once_more() {
+        assert_eq!(offered(7, &[(CLOSED, 7)], &[]), (None, 2));
+        assert_eq!(offered(7, &[(CLOSED, 7)], &[(PRESSED, 7)]).0, Some(Outcome::Pressed(String::new())));
+        assert_eq!(offered(7, &[(CLOSED, 7)], &[(CLOSED, 7)]).0, Some(Outcome::Closed));
+        // With more after it, it was the end of the one that it takes the place of.
+        assert_eq!(offered(7, &[(CLOSED, 7), (CLOSED, 7)], &[]), (Some(Outcome::Closed), 1));
+        assert_eq!(offered(7, &[(CLOSED, 7), (PRESSED, 7)], &[]), (Some(Outcome::Pressed(String::new())), 1));
     }
 
     #[test]

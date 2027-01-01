@@ -629,21 +629,31 @@ impl Tray {
         let Some(&Icon { frame, size: (width, height), .. }) = self.icons.get(&window) else { return Ok(()) };
         // Some programs go by the lower edge of their icon, and others by the pointer.
         let corner = (i32::from(at.0) - i32::from(width) / 2, i32::from(at.1) - i32::from(height));
-        let place = ConfigureWindowAux::new().x(corner.0).y(corner.1).stack_mode(StackMode::ABOVE);
-        self.x.configure_window(frame, &place)?;
-        self.pressed = at;
-        let time = self.now()?;
         let middle = ((width / 2) as i16, (height / 2) as i16);
-        match self.listener(window, middle)? {
-            Some((to, at_it)) => self.send_click(to, button, time, at, at_it)?,
+        let listener = self.listener(window, middle)?;
+        if self.parent_of_same(window)? != Some(frame) {
+            return Ok(());
+        }
+        let place = ConfigureWindowAux::new().x(corner.0).y(corner.1);
+        self.x.configure_window(frame, &place)?;
+        // Wine hit-tests the root point. The bottom edge of the icon is already outside it.
+        let center = self.x.translate_coordinates(window, self.root, middle.0, middle.1)?.reply()?;
+        let point = (center.dst_x, center.dst_y);
+        self.pressed = at;
+        match listener {
+            Some((to, at_it)) => {
+                let time = self.now()?;
+                self.send_click(to, button, time, point, at_it)?;
+            }
             // GTK 3 hears of buttons through the second version of XInput, whose events nobody can send.
             None if self.has_test => {
-                self.move_and_click(button, (corner.0 as i16 + middle.0, corner.1 as i16 + middle.1))?;
+                self.x.configure_window(frame, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+                let sent = self.move_and_click(button, point);
+                self.x.configure_window(frame, &ConfigureWindowAux::new().stack_mode(StackMode::BELOW))?;
+                sent?;
             }
             None => tracing::debug!("nobody hears a click on an old icon"),
         }
-        // There it would be over the windows that are near to the bar.
-        self.x.configure_window(frame, &ConfigureWindowAux::new().stack_mode(StackMode::BELOW))?;
         Ok(self.x.flush()?)
     }
 

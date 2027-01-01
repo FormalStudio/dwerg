@@ -190,7 +190,16 @@ impl Ip {
         }
         let mut dns = Vec::new();
         for server in self.dns {
-            let ip = parse(&server).ok_or(Invalid::Dns)?.to_string();
+            let (address, name) = server.split_once('#').map_or((server.as_str(), None), |(ip, name)| (ip, Some(name)));
+            let mut ip = parse(address).ok_or(Invalid::Dns)?.to_string();
+            if let Some(name) = name {
+                let host = name.strip_suffix('.').unwrap_or(name);
+                if !super::enterprise::is_host_name(host) {
+                    return Err(Invalid::Dns);
+                }
+                ip.push('#');
+                ip.push_str(name);
+            }
             if !dns.contains(&ip) {
                 dns.push(ip);
             }
@@ -402,7 +411,12 @@ async fn live(bus: &Connection, device: &Props, v6: bool) -> Ip {
 
 /// Prefer the active profile. An unplugged port can only edit a profile matched by NetworkManager or bound to it.
 pub async fn read(bus: &Connection, target: &Target) -> zbus::Result<Details> {
-    let device = properties(bus, target.path(), DEVICE).await.unwrap_or_default();
+    read_profile(bus, target, None).await
+}
+
+/// Keep the editor on its saved profile even if the device disconnects.
+pub async fn read_profile(bus: &Connection, target: &Target, pinned: Option<&Profile>) -> zbus::Result<Details> {
+    let device = properties(bus, target.path(), DEVICE).await?;
     let wireless = matches!(target, Target::Wifi(_));
     let kind = properties(bus, target.path(), if wireless { WIRELESS } else { ETHERNET }).await.unwrap_or_default();
     let mut details =
@@ -415,15 +429,23 @@ pub async fn read(bus: &Connection, target: &Target) -> zbus::Result<Details> {
     };
     let allowed = prop::<Vec<OwnedObjectPath>>(&device, "AvailableConnections").unwrap_or_default();
     let mut paths: Vec<OwnedObjectPath> = call(bus, SETTINGS, SAVED, "ListConnections", &()).await?;
+    if let Some(profile) = pinned {
+        paths.retain(|path| *path == profile.path);
+    }
     paths.sort_by_key(|p| (Some(p) != active.as_ref(), !allowed.contains(p)));
     let mut fallback = None;
     for path in paths {
-        let Ok(all) = call::<Settings>(bus, &path, PROFILE, "GetSettings", &()).await else { continue };
+        let all = match call::<Settings>(bus, &path, PROFILE, "GetSettings", &()).await {
+            Ok(all) => all,
+            Err(error) if pinned.is_some() => return Err(error),
+            Err(_) => continue,
+        };
         if !target.matches(&all) {
             continue;
         }
         let connected = Some(&path) == active.as_ref();
         if !connected
+            && pinned.is_none()
             && let Target::Wired(d) = target
             && !allowed.contains(&path)
             && prop::<String>(&all["connection"], "interface-name").as_deref() != Some(&d.interface)
@@ -474,4 +496,15 @@ pub async fn read(bus: &Connection, target: &Target) -> zbus::Result<Details> {
         details.v6 = live(bus, &device, true).await;
     }
     Ok(details)
+}
+
+#[test]
+fn dns_names_are_part_of_the_server_identity() {
+    let servers =
+        |entries: &[&str]| Ip { dns: entries.iter().map(|s| (*s).into()).collect(), ..Ip::default() }.normalized(false);
+    let Ok(ip) = servers(&["1.1.1.1#name", "1.1.1.1#other", "1.1.1.1#name"]) else { unreachable!() };
+    assert_eq!(ip.dns, ["1.1.1.1#name", "1.1.1.1#other"]);
+    for bad in ["1.1.1.1#", "1.1.1.1#host#extra", "1.1.1.1#bad name", "::1#name"] {
+        assert!(matches!(servers(&[bad]), Err(Invalid::Dns)));
+    }
 }

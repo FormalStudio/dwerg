@@ -83,12 +83,14 @@ impl Request {
         let path = self.path.clone();
         let named = self.with("requesting-user-name", IppValue::new_name_without_language(user));
         let mut body = named.message.map_err(said)?.to_bytes().to_vec();
+        let printing = !named.document.is_empty();
         body.extend(named.document);
         let answer = post(socket, user, &path, &body).map_err(|error| match error.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => Error::Missing,
             _ => Error::Failed(error.to_string()),
         })?;
-        let begin = answer.windows(4).position(|end| end == b"\r\n\r\n").ok_or_else(|| said("no answer"))?;
+        let lost = || if printing { Error::NoReply } else { said("no answer") };
+        let begin = answer.windows(4).position(|end| end == b"\r\n\r\n").ok_or_else(lost)?;
         let head = String::from_utf8_lossy(&answer[..begin]);
         match head.split_whitespace().nth(1) {
             Some("200") => {}
@@ -96,7 +98,8 @@ impl Request {
             _ => return Err(said(head.lines().next().unwrap_or_default())),
         }
         let reader = IppReader::new(io::Cursor::new(answer[begin + 4..].to_vec()));
-        let answer = IppParser::new(reader).parse().map_err(said)?;
+        let answer =
+            IppParser::new(reader).parse().map_err(|error| if printing { Error::NoReply } else { said(error) })?;
         let status = answer.header().status_code();
         match status {
             _ if status.is_success() => Ok(answer),
@@ -130,10 +133,11 @@ fn post(socket: &Path, user: &str, path: &str, body: &[u8]) -> io::Result<Vec<u8
     // One that is refused is answered before all of it was read.
     let written = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body));
     let mut answer = Vec::new();
-    match stream.read_to_end(&mut answer) {
-        Err(error) if answer.is_empty() => written.and(Err(error)),
-        _ => Ok(answer),
+    let _ = stream.read_to_end(&mut answer);
+    if answer.is_empty() {
+        written?;
     }
+    Ok(answer)
 }
 
 pub(super) fn keywords(words: &[&str]) -> Result<IppValue, IppParseError> {

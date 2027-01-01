@@ -45,6 +45,12 @@ pub enum Error {
     /// The printer or the job is no longer there.
     #[error("it is no longer there")]
     Gone,
+    /// A queue already uses the printer's address.
+    #[error("This printer is already added.")]
+    AlreadyAdded,
+    /// The job was sent but CUPS returned no readable result.
+    #[error("No reply from CUPS.")]
+    NoReply,
     /// In the words of CUPS.
     #[error("{0}")]
     Failed(String),
@@ -403,13 +409,20 @@ impl Cups {
     /// Takes a printer away, with what waits for it.
     pub async fn remove(&self, name: &str) -> Result<(), Error> {
         let request = Request::new(Operation::CupsDeletePrinter, "/admin/").printer(name);
-        self.change(request, "PrinterDelete", &name).await
+        match self.change(request, "PrinterDelete", &name).await {
+            Err(Error::Gone) => Ok(()),
+            Err(Error::Failed(reason)) if reason == "client-error-not-found" => Ok(()),
+            result => result,
+        }
     }
 
     /// Adds a printer that needs no driver, and returns the name that it gets. CUPS asks it what it can do, so it has to be
     /// on. The first one becomes the default.
     pub async fn add(&self, found: &Found) -> Result<String, Error> {
         let there = self.printers().await?;
+        if there.iter().any(|printer| found.is_at(&printer.uri)) {
+            return Err(Error::AlreadyAdded);
+        }
         let name = name_for(&found.name, |name| there.iter().any(|other| other.name.eq_ignore_ascii_case(name)));
         let of_it = DelimiterTag::PrinterAttributes;
         let request = Request::new(Operation::CupsAddModifyPrinter, "/admin/")
@@ -441,7 +454,7 @@ impl Cups {
             .document(page::test(&label, &when));
         let answer = self.ask(request).await?;
         let job = answer.attributes().first_of(DelimiterTag::JobAttributes);
-        job.and_then(|job| number(job, "job-id")).ok_or_else(|| Error::Failed("the job has no number".into()))
+        job.and_then(|job| number(job, "job-id")).ok_or(Error::NoReply)
     }
 
     /// Tells of the printers in reach that are not added yet, now and each time that they are others, until it is dropped.

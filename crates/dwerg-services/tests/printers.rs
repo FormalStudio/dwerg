@@ -125,6 +125,9 @@ impl Fake {
             move |name: &str| all.iter().find(|it| &**it.name() == name).map(|it| it.value().to_string())
         };
         let operation = header.operation_or_status;
+        if operation == 0x02 && path == "/printers/Silent" {
+            return;
+        }
         let said = self.with(|server| server.serve(path, operation, &mut value, &document));
         let mut stream = reader.into_inner();
         let Some((status, tag, groups)) = said else {
@@ -190,6 +193,9 @@ impl Server {
             }
             0x4004 => {
                 let at = name(value("printer-uri").unwrap());
+                if !self.printers.iter().any(|it| is(it, "printer-name", &at)) {
+                    return not_there;
+                }
                 note("remove", Some(at.clone()));
                 self.printers.retain(|it| !is(it, "printer-name", &at));
                 done(DelimiterTag::PrinterAttributes, vec![])
@@ -295,8 +301,11 @@ fn a_printer_is_added_made_the_default_and_removed() {
         assert_eq!(cups.add(&hall).await.as_deref(), Ok("192_168_1_4"));
         let added = "/admin/ add 192_168_1_4 ipp://192.168.1.4/ipp/print 192.168.1.4";
         assert_eq!(fake.asked(), [added, "/admin/ default 192_168_1_4"], "the first one is the default");
-        assert_eq!(cups.add(&hall).await.as_deref(), Ok("192_168_1_4-2"));
-        assert_eq!(fake.asked(), ["/admin/ add 192_168_1_4-2 ipp://192.168.1.4/ipp/print 192.168.1.4"]);
+        assert_eq!(cups.add(&hall).await, Err(Error::AlreadyAdded));
+        assert!(fake.asked().is_empty());
+        let other = Found::at("192.168.1.4/ipp/photo").unwrap();
+        assert_eq!(cups.add(&other).await.as_deref(), Ok("192_168_1_4-2"));
+        assert_eq!(fake.asked(), ["/admin/ add 192_168_1_4-2 ipp://192.168.1.4/ipp/photo 192.168.1.4"]);
         let asleep = cups.add(&Found::at("asleep").unwrap()).await;
         assert_eq!(asleep, Err(Error::Failed("The printer is not responding.".into())));
         cups.set_default("192_168_1_4-2").await.unwrap();
@@ -304,6 +313,31 @@ fn a_printer_is_added_made_the_default_and_removed() {
         assert_eq!(fake.asked(), ["/admin/ default 192_168_1_4-2", "/admin/ remove 192_168_1_4"]);
         let left = cups.printers().await.unwrap();
         assert_eq!(left.iter().map(|it| (&*it.name, it.is_default)).collect::<Vec<_>>(), [("192_168_1_4-2", true)]);
+    });
+}
+
+#[test]
+fn removing_an_absent_queue_succeeds() {
+    block_on(async {
+        let bus = Bus::start();
+        let fake = Fake::start(&bus);
+        let cups = cups(&bus, &fake).await;
+        assert_eq!(cups.remove("Gone").await, Ok(()));
+    });
+}
+
+#[test]
+fn a_lost_print_reply_is_distinct_from_a_refusal() {
+    block_on(async {
+        let bus = Bus::start();
+        let fake = Fake::start(&bus);
+        let cups = cups(&bus, &fake).await;
+        fake.with(|server| {
+            server.printers = vec![printer("Silent", "ipp://silent/"), printer("Hall", "ipp://hall/")];
+            server.refuses = true;
+        });
+        assert_eq!(cups.print_test_page("Hall").await, Err(Error::Refused));
+        assert_eq!(cups.print_test_page("Silent").await, Err(Error::NoReply));
     });
 }
 
@@ -380,7 +414,7 @@ fn what_cups_does_not_let_the_user_do_is_asked_of_the_helper() {
         there.object_server().at("/", Helper(Arc::clone(&asked))).await.unwrap();
         there.request_name("org.opensuse.CupsPkHelper.Mechanism").await.unwrap();
         cups.add(&Found::at("hall").unwrap()).await.unwrap();
-        assert_eq!(cups.remove("hall").await, Err(Error::Failed("client-error-not-found".into())));
+        cups.remove("hall").await.unwrap();
         cups.cancel(3).await.unwrap();
         let wanted = ["add hall ipp://hall/ipp/print everywhere hall", "default hall", "remove hall", "cancel 3 false"];
         assert_eq!(*asked.lock().unwrap(), wanted);
