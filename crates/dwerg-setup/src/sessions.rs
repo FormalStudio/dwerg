@@ -65,6 +65,23 @@ impl Found {
     fn is_desktop(&self) -> bool {
         self.has_desktop && self.class.starts_with("user")
     }
+
+    fn user_is_active(&self) -> bool {
+        self.session.is_seen && self.class.starts_with("user")
+    }
+}
+
+enum Resume {
+    Switch,
+    Logout,
+    FailedGreeter,
+}
+
+/// What came of going back to a desktop.
+enum Comes {
+    Back,
+    SomebodyIsThere,
+    NotLocked,
 }
 
 /// A login screen beside this session.
@@ -197,7 +214,7 @@ impl Sessions {
         let all = self.all().await?;
         let other = all.iter().find(|found| found.class == "greeter" && found.session.path != own);
         let Some(other) = other else { return Ok(false) };
-        if !all.iter().any(|found| found.session.is_seen && found.is_desktop() && found.session.path != own) {
+        if !all.iter().any(|found| found.user_is_active() && found.session.path != own) {
             self.activate(&other.session.path).await?;
         }
         Ok(true)
@@ -207,21 +224,96 @@ impl Sessions {
     /// there was one. Whoever asks for a login screen has locked before, so one that is open and not seen was in use. It
     /// comes back locked, since nobody has said who sits there now, and stays where it is while it does not say that it is.
     pub async fn give_back(&self) -> Result<bool, Error> {
-        let open = self.open().await?;
-        if open.iter().any(|session| session.is_seen) {
-            return Ok(false);
-        }
-        let Some(taken) = open.iter().find(|session| !session.is_locked) else { return Ok(false) };
-        self.lock(&taken.path).await?;
-        self.activate(&taken.path).await?;
-        Ok(true)
+        self.resume(Resume::Switch).await
     }
 
-    /// Returns once no desktop of anybody's is seen, which can be at once.
+    /// After a second user leaves, go back even when the remaining desktop was locked by Switch User.
+    pub async fn after_logout(&self) -> Result<bool, Error> {
+        self.resume(Resume::Logout).await
+    }
+
+    /// When no other login screen can replace this one, any locked desktop will do.
+    pub async fn after_greeter_failure(&self) -> Result<bool, Error> {
+        self.resume(Resume::FailedGreeter).await
+    }
+
+    async fn resume(&self, reason: Resume) -> Result<bool, Error> {
+        let all = self.all().await?;
+        let desktops = |is_locked| {
+            let some = all.iter().filter(move |found| found.is_desktop() && found.session.is_locked == is_locked);
+            some.map(|found| &found.session.path).collect::<Vec<_>>()
+        };
+        let (locked, unlocked) = (desktops(true), desktops(false));
+        let taken = match reason {
+            // One that hangs does not lock, and the screen stays empty as long as that is waited for.
+            Resume::FailedGreeter => [locked, unlocked].concat(),
+            _ if !unlocked.is_empty() => vec![unlocked[0]],
+            Resume::Logout if locked.len() == 1 => locked,
+            _ => Vec::new(),
+        };
+        let mut failed = None;
+        for path in taken {
+            match self.come_back_to(path).await {
+                Ok(Comes::Back) => return Ok(true),
+                Ok(Comes::SomebodyIsThere) => return Ok(false),
+                Ok(Comes::NotLocked) => {}
+                Err(error) => failed = Some(error),
+            }
+        }
+        failed.map_or(Ok(false), Err)
+    }
+
+    async fn come_back_to(&self, path: &OwnedObjectPath) -> Result<Comes, Error> {
+        if self.all().await?.iter().any(Found::user_is_active) {
+            return Ok(Comes::SomebodyIsThere);
+        }
+        self.lock(path).await?;
+        let all = self.all().await?;
+        if all.iter().any(Found::user_is_active) {
+            return Ok(Comes::SomebodyIsThere);
+        }
+        if !all.iter().any(|found| found.is_desktop() && found.session.path == *path && found.session.is_locked) {
+            return Ok(Comes::NotLocked);
+        }
+        self.activate(path).await?;
+        Ok(Comes::Back)
+    }
+
+    /// Whether a user has the seat, even at a text console.
+    pub async fn user_is_seen(&self) -> Result<bool, Error> {
+        let seat = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&self.0).destination(LOGIND)?.path(SEAT_PATH)?;
+        // A cached property is waited for without an end when the connection is gone.
+        let seat = seat.interface("org.freedesktop.login1.Seat")?.cache_properties(zbus::proxy::CacheProperties::No);
+        let seat = seat.build().await?;
+        let (id, session): (String, OwnedObjectPath) = seat.get_property("ActiveSession").await?;
+        if id.is_empty() {
+            return Ok(false);
+        }
+        // The seat may have changed again before we hear whose session it is.
+        match self.values(&session).await {
+            Ok(values) => {
+                let active = values.is("Active") && values.text("State") != "closing";
+                Ok(active && values.text("Class").starts_with("user"))
+            }
+            Err(error) if is_gone(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Waits for the seat to be free, including any text console.
     pub async fn wait_until_none_is_seen(&self) -> Result<(), Error> {
+        self.wait_for_user(false).await
+    }
+
+    /// A locked desktop and a text console both take the seat from a switch greeter.
+    pub async fn wait_until_user_is_seen(&self) -> Result<(), Error> {
+        self.wait_for_user(true).await
+    }
+
+    async fn wait_for_user(&self, active: bool) -> Result<(), Error> {
         let seat = PropertiesProxy::new(&self.0, LOGIND, SEAT_PATH).await?;
         let mut changes = seat.receive_properties_changed().await?;
-        while self.open().await?.iter().any(|session| session.is_seen) {
+        while self.user_is_seen().await? != active {
             if changes.next().await.is_none() {
                 return Err(Error::Missing(LOGIND));
             }
@@ -451,6 +543,90 @@ mod tests {
             assert_eq!(logind.take(), ["lock 2", "activate 3"]);
             systemd.0.lock().unwrap().clone()
         })
+    }
+
+    #[test]
+    fn a_second_logout_returns_to_the_locked_desktop_but_a_new_switch_does_not() {
+        let bus = Bus::start();
+        block_on(async {
+            let logind = Logind::default();
+            let machine = logind.on(bus.address()).await;
+            let sessions = Sessions::new(&bus.connect().await);
+            logind.opens(&machine, One::desktop("2", 1000, "first")).await;
+            logind.opens(&machine, One::greeter("3")).await;
+            logind.change("2", |one| one.is_locked = true);
+            assert!(!sessions.give_back().await.unwrap());
+            assert_eq!(logind.seen(), "3");
+            logind.change("3", |one| one.state = "closing");
+            logind.opens(&machine, One::desktop("4", 1001, "second")).await;
+            logind.change("4", |one| one.state = "closing");
+            logind.opens(&machine, One::greeter("5")).await;
+            assert!(sessions.after_logout().await.unwrap());
+            assert_eq!(logind.seen(), "2");
+            assert!(logind.is_locked("2"));
+            assert_eq!(logind.take(), ["lock 2", "activate 2"]);
+            assert!(!sessions.after_logout().await.unwrap());
+        });
+    }
+
+    #[test]
+    fn a_failed_greeter_returns_to_one_of_two_locked_desktops() {
+        let bus = Bus::start();
+        block_on(async {
+            let logind = Logind::default();
+            let machine = logind.on(bus.address()).await;
+            let sessions = Sessions::new(&bus.connect().await);
+            for (id, user) in [("2", 1000), ("3", 1001)] {
+                logind.opens(&machine, One { is_locked: true, ..One::desktop(id, user, id) }).await;
+            }
+            logind.opens(&machine, One::greeter("4")).await;
+            assert!(!sessions.after_logout().await.unwrap());
+            assert!(sessions.after_greeter_failure().await.unwrap());
+            assert_eq!(logind.take(), ["lock 2", "activate 2"]);
+            assert!(logind.is_locked(logind.seen()));
+        });
+    }
+
+    #[test]
+    fn a_failed_greeter_shows_a_desktop_that_locks_and_not_the_one_that_hangs() {
+        let bus = Bus::start();
+        block_on(async {
+            let logind = Logind::default();
+            let machine = logind.on(bus.address()).await;
+            let sessions = Sessions::new(&bus.connect().await);
+            logind.opens(&machine, One { locks: false, ..One::desktop("2", 1000, "hangs") }).await;
+            logind.opens(&machine, One { is_locked: true, ..One::desktop("3", 1001, "locked") }).await;
+            logind.opens(&machine, One::greeter("4")).await;
+            assert!(sessions.after_greeter_failure().await.unwrap());
+            assert_eq!(logind.take(), ["lock 3", "activate 3"]);
+
+            logind.change("3", |one| one.state = "closing");
+            logind.opens(&machine, One::desktop("5", 1002, "open")).await;
+            logind.opens(&machine, One::greeter("6")).await;
+            assert!(sessions.after_greeter_failure().await.unwrap());
+            assert_eq!(logind.take(), ["lock 2", "lock 5", "activate 5"]);
+            assert!(logind.is_locked("5"));
+        });
+    }
+
+    #[test]
+    fn a_logout_leaves_a_visible_text_console_alone() {
+        let bus = Bus::start();
+        block_on(async {
+            let logind = Logind::default();
+            let machine = logind.on(bus.address()).await;
+            let sessions = Sessions::new(&bus.connect().await);
+            logind.opens(&machine, One { is_locked: true, ..One::desktop("2", 1000, "first") }).await;
+            logind.opens(&machine, One::greeter("3")).await;
+            logind.opens(&machine, One::greeter("5")).await;
+            logind.opens(&machine, One { kind: "tty", ..One::desktop("4", 1001, "second") }).await;
+            assert_eq!(sessions.open().await.unwrap().len(), 1);
+            assert!(!sessions.after_logout().await.unwrap());
+            assert!(!sessions.after_greeter_failure().await.unwrap());
+            assert!(sessions.go_to_another_login_screen("5").await.unwrap());
+            assert_eq!(logind.seen(), "4");
+            assert!(logind.take().is_empty());
+        });
     }
 
     #[test]

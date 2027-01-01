@@ -165,6 +165,8 @@ pub struct Profile {
 pub type Act = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 pub struct Form {
+    dialog: Option<Rc<crate::chooser::Dialog>>,
+    chooser_error: Option<&'static str>,
     pub password: Entity<TextFieldState>,
     name: Entity<TextFieldState>,
     identity: Entity<TextFieldState>,
@@ -199,6 +201,8 @@ impl Form {
             let server = field(&profile.server);
             cx.observe(&password, |_, _, cx| cx.notify()).detach();
             Self {
+                dialog: None,
+                chooser_error: None,
                 name,
                 identity,
                 server,
@@ -251,26 +255,34 @@ impl Form {
     }
 
     fn file(
+        &mut self,
         id: &'static str,
         title: &'static str,
         path: fn(&mut Profile) -> &mut PathBuf,
         cx: &mut Context<Self>,
-        profile: &mut Profile,
     ) -> AnyElement {
-        let name =
-            path(profile).file_name().map_or_else(|| "Choose File…".into(), |name| name.to_string_lossy().into_owned());
-        let pick = button(id, name).focusable().on_click(cx.listener(move |_, _, window, cx| {
+        let name = path(&mut self.profile)
+            .file_name()
+            .map_or_else(|| "Choose File…".into(), |name| name.to_string_lossy().into_owned());
+        let pick = button(id, name).focusable().on_click(cx.listener(move |form, _, window, cx| {
             let weak = cx.weak_entity();
-            window.open_dialog(cx, OpenDialog::file().title(title).prompt("Choose"), move |files, cx| {
-                if let Some(chosen) = files.and_then(|files| files.into_iter().next()) {
-                    let _ = weak.update(cx, |form, cx| {
+            let dialog = OpenDialog::file().title(title).prompt("Choose");
+            form.chooser_error = None;
+            cx.notify();
+            let owner = form.dialog.insert(Rc::default());
+            crate::chooser::choose(window, cx, dialog, owner, move |result, cx| {
+                let _ = weak.update(cx, |form, cx| {
+                    form.dialog = None;
+                    form.chooser_error = result.is_err().then_some(id);
+                    if let Ok(Some(chosen)) = result {
                         *path(&mut form.profile) = chosen;
-                        cx.notify();
-                    });
-                }
+                    }
+                    cx.notify();
+                });
             });
         }));
-        form_field(title).w_full().control(pick).into_any_element()
+        let error = (self.chooser_error == Some(id)).then_some(crate::chooser::FAILED);
+        form_field(title).w_full().control(pick).error(error).into_any_element()
     }
 
     pub fn view(&mut self, error: Option<&'static str>, act: Act, cx: &mut Context<Self>) -> AnyElement {
@@ -333,14 +345,8 @@ impl Form {
             fields = fields.child(input(IDENTITY, "Identity", &self.identity));
             if self.profile.method == Method::Tls {
                 fields = fields
-                    .child(Self::file(
-                        "wifi-certificate",
-                        "User Certificate",
-                        |p| &mut p.certificate,
-                        cx,
-                        &mut self.profile,
-                    ))
-                    .child(Self::file("wifi-key", "Private Key", |p| &mut p.key, cx, &mut self.profile));
+                    .child(self.file("wifi-certificate", "User Certificate", |p| &mut p.certificate, cx))
+                    .child(self.file("wifi-key", "Private Key", |p| &mut p.key, cx));
                 password = "Private Key Password (Optional)";
             } else if self.editing {
                 password = "New Password (Optional)";
@@ -359,8 +365,7 @@ impl Form {
                 }));
             fields = fields.child(form_field("CA Certificate").w_full().control(ca));
             if self.profile.trust == Trust::File {
-                fields =
-                    fields.child(Self::file("wifi-ca", "CA Certificate File", |p| &mut p.ca, cx, &mut self.profile));
+                fields = fields.child(self.file("wifi-ca", "CA Certificate File", |p| &mut p.ca, cx));
             }
             if self.profile.trust != Trust::Unchecked {
                 let title =

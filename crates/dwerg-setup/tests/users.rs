@@ -825,12 +825,16 @@ fn users_are_left_alone_by_a_login_screen_that_nobody_asked_for() {
     block_on(async {
         let (screens, _served, sessions) = logged_in(&bus, "dwerg-login").await;
         let logind = &screens.logind;
+        logind.opens(&screens.machine, One { kind: "tty", ..One::desktop("5", 1001, "ana") }).await;
         let greeter = async {
-            logind.opens(&screens.machine, One { kind: "tty", ..One::desktop("5", 1001, "ana") }).await;
+            async_io::Timer::after(std::time::Duration::from_millis(100)).await;
+            logind.opens(&screens.machine, One::greeter("6")).await;
         };
-        let (waited, ()) = futures_lite::future::zip(sessions.wait_until_none_is_seen(), greeter).await;
-        waited.unwrap();
-        assert_eq!(logind.seen(), "5", "a login in text is no desktop");
+        let waits = async {
+            sessions.wait_until_none_is_seen().await.unwrap();
+            assert_eq!(logind.seen(), "6");
+        };
+        futures_lite::future::zip(waits, greeter).await;
         sessions.wait_until_none_is_seen().await.unwrap();
     });
 }

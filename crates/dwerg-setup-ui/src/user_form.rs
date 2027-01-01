@@ -3,6 +3,7 @@
 use std::{
     hash::{DefaultHasher, Hasher},
     path::PathBuf,
+    rc::Rc,
 };
 
 use dwerg_setup::{
@@ -39,7 +40,12 @@ pub enum PictureChange {
     Set(Picture),
 }
 
+/// Shared strings and the field's undo history cannot be wiped through TextFieldState.
+pub struct PasswordEntered;
+
 pub struct UserForm {
+    dialog: Option<Rc<crate::chooser::Dialog>>,
+    dialog_failed: bool,
     mode: Mode,
     taken: Vec<Account>,
     name: Entity<TextFieldState>,
@@ -166,26 +172,58 @@ impl UserForm {
         Self::new(Mode::Add, None, taken, cx)
     }
 
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.visible = None;
+        for field in [&self.old, &self.password, &self.confirm] {
+            field.update(cx, |state, cx| {
+                if !state.text().is_empty() {
+                    cx.set_global(PasswordEntered);
+                    *state = TextFieldState::default();
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    fn picture_chosen(&mut self, result: std::io::Result<Option<PathBuf>>, cx: &mut Context<Self>) {
+        self.loading = false;
+        self.dialog = None;
+        self.dialog_failed = result.is_err();
+        if let Ok(Some(path)) = result {
+            self.load(path, cx);
+        }
+        cx.notify();
+    }
+
     pub fn edit(mode: Mode, account: &Account, cx: &mut App) -> Entity<Self> {
         Self::new(mode, Some(account), &[], cx)
     }
 
     fn new(mode: Mode, account: Option<&Account>, taken: &[Account], cx: &mut App) -> Entity<Self> {
         let form = cx.new(|cx| {
-            let mut field = |value: &str| {
+            let mut field = |value: &str, secret: bool| {
                 let field = cx.new(|_| TextFieldState::default().with_text(value.to_owned()));
-                cx.observe(&field, |_, _, cx| cx.notify()).detach();
+                cx.observe(&field, move |_, field, cx| {
+                    if secret && !field.read(cx).text().is_empty() {
+                        cx.set_global(PasswordEntered);
+                    }
+                    cx.notify();
+                })
+                .detach();
                 field
             };
             Self {
+                dialog: None,
+                dialog_failed: false,
                 mode,
                 taken: taken.to_vec(),
-                name: field(account.map_or("", Account::shown_name)),
-                login: field(account.map_or("", |a| &a.login)),
+                name: field(account.map_or("", Account::shown_name), false),
+                login: field(account.map_or("", |a| &a.login), false),
                 manual: false,
-                old: field(""),
-                password: field(""),
-                confirm: field(""),
+                old: field("", true),
+                password: field("", true),
+                confirm: field("", true),
                 visible: None,
                 admin: false,
                 picture: PictureChange::Keep,
@@ -281,6 +319,7 @@ impl UserForm {
     fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.loading = true;
         self.failed = false;
+        self.dialog_failed = false;
         cx.notify();
         let weak = cx.weak_entity();
         nd::system::spawn(async move { (Picture::from_file(&path), path) }, move |(result, path), cx| {
@@ -300,23 +339,30 @@ impl UserForm {
     }
 
     fn picker(&self, disabled: bool, cx: &Context<Self>) -> AnyElement {
+        let cancel = self.dialog.as_ref().map(|_| {
+            button("cancel-picture", "Cancel Selection").focusable().on_click(cx.listener(|form, _, _, cx| {
+                form.picture_chosen(Ok(None), cx);
+            }))
+        });
         let disabled = disabled || self.loading;
         let mut person = Person::new(self.name.read(cx).text().clone());
         person.image.clone_from(&self.image);
         let pick = button("user-picture", if self.loading { "Loading…" } else { "Choose Picture…" })
             .tab_stop(!disabled)
             .disabled(disabled)
-            .on_click(cx.listener(|_, _, window, cx| {
+            .on_click(cx.listener(|form, _, window, cx| {
+                form.loading = true;
+                form.dialog_failed = false;
+                let owner = form.dialog.insert(Rc::default());
                 let weak = cx.weak_entity();
                 let dialog = OpenDialog::file()
                     .title("Choose Picture")
                     .prompt("Choose")
                     .extensions(["png", "jpeg", "jpg", "webp"]);
-                window.open_dialog(cx, dialog, move |paths, cx| {
-                    if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
-                        let _ = weak.update(cx, |form, cx| form.load(path, cx));
-                    }
+                crate::chooser::choose(window, cx, dialog, owner, move |result, cx| {
+                    let _ = weak.update(cx, |form, cx| form.picture_chosen(result, cx));
                 });
+                cx.notify();
             }));
         let reset = (self.image.is_some() || self.failed).then(|| {
             button("user-initials", "Use Initials").tab_stop(!disabled).disabled(disabled).on_click(cx.listener(
@@ -324,6 +370,7 @@ impl UserForm {
                     form.image = None;
                     form.selected = None;
                     form.failed = false;
+                    form.dialog_failed = false;
                     form.picture = PictureChange::Initials;
                     cx.notify();
                 },
@@ -375,7 +422,19 @@ impl UserForm {
             .items_center()
             .gap(px(10.))
             .child(avatar(person, 80.).id("user-avatar"))
-            .child(h_flex().flex_wrap().justify_center().gap(px(8.)).child(pick).children(more).children(reset))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(8.))
+                    .child(pick)
+                    .children(cancel)
+                    .children(more)
+                    .children(reset),
+            )
+            .children(self.dialog_failed.then(|| {
+                label("Couldn’t open the picture chooser. Try again.").tone(LabelTone::Danger).id("user-chooser-error")
+            }))
             .children(error)
             .children(choices)
             .into_any_element()
@@ -519,6 +578,19 @@ mod tests {
             is_locked: false,
             chooses_password: false,
         }
+    }
+
+    #[nd::test]
+    fn closing_the_form_clears_all_password_fields(cx: &mut TestApp) {
+        let form = UserForm::edit(Mode::ChangePassword, &account(), cx);
+        let state = form.read(cx);
+        let fields = [state.old.clone(), state.password.clone(), state.confirm.clone()];
+        for field in &fields {
+            field.update(cx, |state, _| *state = TextFieldState::default().with_text("draft"));
+        }
+        assert!(form.read(cx).valid(cx));
+        form.update(cx, UserForm::close);
+        assert!(fields.iter().all(|field| field.read(cx).text().is_empty()));
     }
 
     #[nd::test]

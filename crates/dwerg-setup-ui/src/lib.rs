@@ -1,5 +1,6 @@
 //! Setup views for an installer or Settings. The host chooses when to apply a selection.
 
+pub mod chooser;
 pub mod language;
 pub mod layout_picker;
 pub mod user_form;

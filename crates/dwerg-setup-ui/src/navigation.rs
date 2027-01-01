@@ -111,7 +111,6 @@ pub fn results(
     let choose = Rc::new(choose);
     let click = choose.clone();
     let at = keys.iter().position(|key| Some(key) == selected.as_ref());
-    let cities = id == "cities";
     let navigate = move |at: Option<usize>| {
         let keys = keys.clone();
         let choose = choose.clone();
@@ -134,6 +133,13 @@ pub fn results(
         .selected_opt(selected)
         .on_select(move |row, window, cx| click(row, true, window, cx));
     deferred(move |window, cx| {
+        // Arrows move the ring before Enter or Space changes the selected page.
+        let stop = rows
+            .iter()
+            .filter(|row| row.selectable)
+            .position(|row| has_ring(window, cx, &row_id(id, &row.id)))
+            .or(at)
+            .unwrap_or_default();
         // Match NativeDesktop's Adwaita source tree: 36 px rows, 24 px separators and 2 px gaps.
         let pad = cx.theme().spacing.sm;
         let mut top = pad;
@@ -154,7 +160,7 @@ pub fn results(
                         .left(pad)
                         .right(pad)
                         .h(height + pad * 2.)
-                        .tab_stop(!cities || at == Some(i))
+                        .tab_stop(i == stop)
                         .on_action(navigate(Some(i)))
                         .child(div().absolute().inset_0().top(pad).bottom(pad).child(ring(key))),
                 );
@@ -168,7 +174,7 @@ pub fn results(
             .role(Role::ScrollArea, id)
             .size_full()
             .overflow_y_scroll()
-            .tab_stop(!cities || at.is_none())
+            .tab_stop(false)
             .key_context("SetupResults")
             .on_action(navigate(at))
             .child(content);

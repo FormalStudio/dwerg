@@ -50,12 +50,9 @@ fn installer_sees_names_and_examples(cx: &mut TestApp) {
         let choices: Vec<_> =
             tree.root.iter().filter(|n| n.test_id.as_ref().is_some_and(|s| s.starts_with(&key))).collect();
         assert!(!choices.is_empty(), "{list}");
-        if list == "cities" {
-            assert!(choices.iter().all(|n| !order.contains(&n.id)));
-            assert!(order.contains(&cx.node_with_id(id, "cities-results").unwrap().0));
-        } else {
-            assert!(choices.iter().all(|n| order.contains(&n.id)), "{list}");
-        }
+        assert!(!order.contains(&cx.node_with_id(id, &format!("{list}-results")).unwrap().0));
+        assert!(order.contains(&choices[0].id), "{list}");
+        assert!(choices[1..].iter().all(|n| !order.contains(&n.id)), "{list}");
     }
     for (key, backwards) in [("tab", false), ("shift-tab", true)] {
         cx.blur(id);

@@ -54,7 +54,7 @@ struct Machine {
 #[derive(Clone, Default)]
 pub struct Logind(Arc<Mutex<Machine>>);
 
-fn path(id: &str) -> OwnedObjectPath {
+pub fn path(id: &str) -> OwnedObjectPath {
     ObjectPath::try_from(format!("{MANAGER}/session/{id}")).unwrap().into()
 }
 
