@@ -387,7 +387,7 @@ impl Screen {
         self.vrr.override_game(frame.fullscreen.as_ref().and_then(|window| window.variable));
         let plain = plain || frame.fullscreen.as_ref().is_some_and(|window| !window.overlays);
         if !busy && !asking {
-            self.vrr.sync(&self.info.name, &mut Display(compositor, self.connector));
+            self.vrr.sync(&self.info.name, frame.time, &mut Display(compositor, self.connector));
         }
         if self.locks {
             compositor.reset_buffer_ages();

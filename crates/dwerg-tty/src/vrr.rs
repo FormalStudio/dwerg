@@ -22,6 +22,10 @@ use crate::work::Compositor;
 const PLAYS: Duration = Duration::from_secs(1);
 const GAP: Duration = Duration::from_millis(100);
 
+/// The rate stays variable for so long after the game has left. Apple's display controller sets its mode anew for each switch,
+/// with a third of a second without a picture, and a game can leave for a moment: for a dialog of its own, or another window.
+const LINGERS: Duration = Duration::from_secs(3);
+
 /// What the switch needs of a display.
 pub trait Control {
     fn is_on(&self) -> bool;
@@ -39,6 +43,8 @@ pub struct Vrr {
     /// A game was scanned out, or played for a while, and has not left the screen since. A menu over it is no reason to switch,
     /// which can be seen.
     game: bool,
+    /// When a game last had it.
+    had: Option<Time>,
     run: Option<Run>,
     /// It is not tried again in this mode.
     refused: bool,
@@ -55,11 +61,14 @@ struct Run {
 
 impl Vrr {
     pub fn new(when: Vary) -> Self {
-        Self { when, game: false, run: None, refused: false, forced: None }
+        Self { when, game: false, had: None, run: None, refused: false, forced: None }
     }
 
     /// The settings say something else.
     pub fn set(&mut self, when: Vary) {
+        if self.when != when {
+            self.had = None;
+        }
         self.when = when;
     }
 
@@ -92,13 +101,13 @@ impl Vrr {
     }
 
     /// Has the next frame carry the right state.
-    pub fn sync(&mut self, output: &str, control: &mut impl Control) {
-        let wanted = match self.when {
-            Vary::Always => true,
-            Vary::Games => self.game,
-            Vary::Off => false,
-        };
-        let wanted = self.forced.unwrap_or(wanted) && !self.refused;
+    pub fn sync(&mut self, output: &str, now: Time, control: &mut impl Control) {
+        let has = self.forced.unwrap_or(self.when == Vary::Games && self.game);
+        if has {
+            self.had = Some(now);
+        }
+        let lingers = self.had.is_some_and(|had| now - had < LINGERS);
+        let wanted = self.forced.unwrap_or(self.when == Vary::Always || has || lingers) && !self.refused;
         if wanted == control.is_on() {
             return;
         }
@@ -200,6 +209,10 @@ mod tests {
         }
     }
 
+    fn at(millis: u64) -> Time {
+        Time::from_start(Duration::from_millis(millis))
+    }
+
     fn capable() -> Fake {
         Fake { capable: true, ..Fake::default() }
     }
@@ -207,16 +220,17 @@ mod tests {
     #[test]
     fn game_panel_overrides_a_display_only_for_the_game() {
         let (mut vrr, mut display) = (Vrr::new(Vary::Off), capable());
-        for (forced, on) in [(Some(true), true), (None, false), (Some(true), true), (Some(false), false)] {
+        let steps = [(Some(true), true), (None, false), (Some(true), true), (Some(false), false)];
+        for (n, (forced, on)) in (0..).zip(steps) {
             vrr.override_game(forced);
-            vrr.sync("DP-1", &mut display);
+            vrr.sync("DP-1", at(n * 3000), &mut display);
             assert_eq!(display.on, on);
         }
         vrr.set(Vary::Always);
-        vrr.sync("DP-1", &mut display);
+        vrr.sync("DP-1", at(0), &mut display);
         assert!(!display.on);
         vrr.override_game(None);
-        vrr.sync("DP-1", &mut display);
+        vrr.sync("DP-1", at(0), &mut display);
         assert!(display.on);
     }
 
@@ -233,9 +247,9 @@ mod tests {
             (true, false, true),
             (false, false, false),
         ];
-        for (game, scanned_out, on) in steps {
+        for (n, (game, scanned_out, on)) in (0..).zip(steps) {
             vrr.saw(game, scanned_out);
-            vrr.sync("DP-1", &mut display);
+            vrr.sync("DP-1", at(n * 3000), &mut display);
             assert_eq!(display.on, on, "game: {game}, scanned out: {scanned_out}");
         }
         assert_eq!(display.turns, [true, false]);
@@ -246,11 +260,11 @@ mod tests {
         let (id, mut commits) = (Id::new(), CommitCounter::default());
         (0..count).find(|n| {
             commits.increment();
-            let now = Time::from_start(Duration::from_millis(begins + apart * *n as u64));
+            let now = at(begins + apart * *n as u64);
             vrr.saw(true, false);
             // Something else on the display is new as well.
             (0..2).for_each(|_| vrr.drew(vec![(id.clone(), commits)], now));
-            vrr.sync("DP-1", display);
+            vrr.sync("DP-1", now, display);
             display.on
         })
     }
@@ -261,13 +275,33 @@ mod tests {
         assert_eq!(plays(&mut vrr, &mut display, 0, 20, 1000), Some(50), "after a second");
         // Its menu stands still.
         vrr.saw(true, false);
-        vrr.sync("DP-1", &mut display);
+        vrr.sync("DP-1", at(0), &mut display);
         assert!(display.on);
         vrr.saw(false, false);
-        vrr.sync("DP-1", &mut display);
+        vrr.sync("DP-1", at(3000), &mut display);
         assert!(!display.on);
-        assert_eq!(plays(&mut vrr, &mut display, 1010, 20, 50), None, "the next one begins anew");
+        assert_eq!(plays(&mut vrr, &mut display, 3010, 20, 50), None, "the next one begins anew");
         assert_eq!(display.turns, [true, false]);
+    }
+
+    #[test]
+    fn a_game_that_leaves_for_a_moment_keeps_it() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Games), capable());
+        plays(&mut vrr, &mut display, 0, 20, 100).unwrap();
+        vrr.saw(false, false);
+        vrr.sync("DP-1", at(1260), &mut display);
+        // It is drawn again, and has to play for a while to count.
+        plays(&mut vrr, &mut display, 1280, 20, 100).unwrap();
+        (0..100).for_each(|n| {
+            vrr.saw(true, false);
+            vrr.drew(vec![(Id::new(), CommitCounter::default())], at(1300 + n * 20));
+            vrr.sync("DP-1", at(1300 + n * 20), &mut display);
+        });
+        vrr.sync("DP-1", at(5000), &mut display);
+        assert_eq!(display.turns, [true]);
+        vrr.set(Vary::Off);
+        vrr.sync("DP-1", at(5010), &mut display);
+        assert!(!display.on, "the user's word counts at once");
     }
 
     #[test]
@@ -279,9 +313,9 @@ mod tests {
         }
         let still = vec![(Id::new(), CommitCounter::default())];
         for n in 0..200 {
-            vrr.drew(still.clone(), Time::from_start(Duration::from_millis(60_000 + n * 20)));
+            vrr.drew(still.clone(), at(60_000 + n * 20));
         }
-        vrr.sync("DP-1", &mut display);
+        vrr.sync("DP-1", at(0), &mut display);
         assert!(display.turns.is_empty(), "the pointer moves over one that stands still");
     }
 
@@ -296,36 +330,36 @@ mod tests {
     #[test]
     fn a_built_in_panel_has_it_without_a_game_from_its_mode_set_on() {
         let mut display = Fake { sets_mode: true, needs_mode: true, ..capable() };
-        Vrr::new(Vary::Always).sync("eDP-1", &mut display);
+        Vrr::new(Vary::Always).sync("eDP-1", at(0), &mut display);
         assert!(display.on);
     }
 
     #[test]
     fn a_display_that_cannot_is_left_alone() {
         let mut display = Fake::default();
-        Vrr::new(Vary::Always).sync("eDP-1", &mut display);
+        Vrr::new(Vary::Always).sync("eDP-1", at(0), &mut display);
         assert!(display.turns.is_empty());
     }
 
     #[test]
     fn what_was_refused_is_not_tried_again() {
         let (mut vrr, mut display) = (Vrr::new(Vary::Always), Fake { refuses: true, ..capable() });
-        (0..3).for_each(|_| vrr.sync("eDP-1", &mut display));
+        (0..3).for_each(|_| vrr.sync("eDP-1", at(0), &mut display));
         assert_eq!(display.turns, [true]);
 
         let (mut vrr, mut display) = (Vrr::new(Vary::Always), capable());
-        vrr.sync("eDP-1", &mut display);
+        vrr.sync("eDP-1", at(0), &mut display);
         // The frame went out without it.
         display.on = false;
         vrr.rejected("eDP-1", "EINVAL");
-        vrr.sync("eDP-1", &mut display);
+        vrr.sync("eDP-1", at(0), &mut display);
         assert_eq!(display.turns, [true]);
     }
 
     #[test]
     fn no_mode_is_set_only_for_it() {
         let (mut vrr, mut display) = (Vrr::new(Vary::Always), Fake { needs_mode: true, ..capable() });
-        (0..3).for_each(|_| vrr.sync("eDP-1", &mut display));
+        (0..3).for_each(|_| vrr.sync("eDP-1", at(0), &mut display));
         assert!(!display.on && !display.sets_mode);
         assert_eq!(display.turns, [true, false]);
     }

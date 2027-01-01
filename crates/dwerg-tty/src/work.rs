@@ -667,7 +667,7 @@ fn prepare(from: &mut Preparation) -> Result<Box<Ready>, Refusal> {
         match answer(&card, || compositor(device, gbm, formats, what.connector, what.crtc, *mode, panel.is_some())) {
             Ok(mut compositor) => {
                 let mut vrr = Vrr::new(what.vary);
-                vrr.sync(&what.monitor.name, &mut Display(&mut compositor, what.connector));
+                vrr.sync(&what.monitor.name, now(), &mut Display(&mut compositor, what.connector));
                 return Ok(Box::new(Ready { compositor, mode: place, vrr, panel }));
             }
             Err(Refusal::Taken) => return Err(Refusal::Taken),
