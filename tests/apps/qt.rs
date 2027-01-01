@@ -69,6 +69,36 @@ fn qt6_has_the_colours_and_the_font_of_kdeglobals() {
 }
 
 #[test]
+fn qt6ct_updates_an_open_window_for_both_style_and_accent() {
+    let desk = Desk::with(DeskOptions { outputs: vec!["1280x800".into()], clock: ClockKind::Real, shell: Vec::new() });
+    let home = tempfile::tempdir().unwrap();
+    let session = Writer::start(variable(home.path(), "Dwerg")).unwrap().unwrap();
+    let ct = Some(Themes { ct: true, plasma: false });
+    let installed = Installed { qt5: ct, qt6: ct };
+    session.tell(&look(false), installed).unwrap();
+    let mut app = of(&desk, "python3");
+    app.arg(root().join("tests/apps/qt-look.py")).args(["-platform", "wayland"]);
+    app.env("HOME", home.path()).env("QT_QPA_PLATFORMTHEME", installed.platform_theme());
+    app.env("QT_LOGGING_RULES", "qt6ct.debug=true");
+    let mut app = Running { child: app.spawn().unwrap(), home };
+    let mut green = look(true);
+    green.dark_colours = Colours::new(gnome([0x26, 0xa2, 0x69], true), true);
+    for next in [look(false), look(true), green] {
+        session.tell(&next, installed).unwrap();
+        let text = fs::read_to_string(app.home.path().join(".config/kdeglobals")).unwrap();
+        let window = value(&text, "Colors:Window", "BackgroundNormal").unwrap();
+        let accent = value(&text, "Colors:Selection", "BackgroundNormal").unwrap();
+        until("the open window uses the new colours", || {
+            assert!(app.ended().is_none());
+            let windows = desk.report().windows;
+            let (.., title) = windows.first()?;
+            let parts: Vec<_> = title.split_whitespace().collect();
+            (parts.get(1) == Some(&window) && parts.get(4) == Some(&accent)).then_some(())
+        });
+    }
+}
+
+#[test]
 fn no_setting_is_lost_that_qt6_saves_while_dwerg_writes_in_the_same_file() {
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join(".config/qt6ct/qt6ct.conf");

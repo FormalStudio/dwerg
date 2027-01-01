@@ -399,7 +399,10 @@ impl Dash {
     /// Does what a click on the item does. With `another` it opens one more window of the app.
     fn press(&self, item: &Item, another: bool, cx: &mut App) {
         match item {
-            Item::App(id) => self.apps.update(cx, |apps, cx| apps.press(id, another, self.display, cx)),
+            Item::App(id) => {
+                let from = self.surface.as_ref().map(Surface::wayland);
+                self.apps.update(cx, |apps, cx| apps.press(id, another, self.display, from, cx));
+            }
             Item::Grid => {
                 let desktop = self.desktop.read(cx);
                 desktop.show(if desktop.overview == Overview::Apps { Overview::Windows } else { Overview::Apps });
@@ -480,7 +483,8 @@ impl Dash {
         let Some(index) = index else { return };
         let row = |(label, offer): (SharedString, Offer)| {
             let (apps, id) = (self.apps.clone(), id.clone());
-            Row::new(label, move |cx| apps.update(cx, |apps, cx| apps.take(&id, &offer, cx)))
+            let from = self.surface.as_ref().map(|surface| surface.wayland().clone());
+            Row::new(label, move |cx| apps.update(cx, |apps, cx| apps.take_from(&id, &offer, from.as_ref(), cx)))
         };
         let sections = sections.into_iter().map(|section| section.into_iter().map(row).collect()).collect();
         let screen = px(self.seen.size.1 as f32);

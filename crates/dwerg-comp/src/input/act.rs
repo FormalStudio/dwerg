@@ -7,7 +7,7 @@ use dwerg_settings::{
     keys::{Corner, Cycle, Scope, Side, Works},
 };
 
-use crate::{State, output::same_place};
+use crate::{State, lock::Why, output::same_place};
 
 impl State {
     /// Does it to what is in use.
@@ -33,7 +33,9 @@ impl State {
                 _ => View::Desktop,
             }),
             Action::Surface(name) => self.toggle_surface(name, Reason::Key),
-            Action::Tell(name @ ("screenshot" | "screenshot-window" | "screenshot-screen")) => self.take_snapshot(name),
+            Action::Tell(name @ ("screenshot" | "screenshot-window" | "screenshot-screen" | "record")) => {
+                self.take_snapshot(name)
+            }
             Action::Tell(name) => self.tell_action(name),
             Action::Close => {
                 if let Some(window) = self.window_in_use() {
@@ -101,7 +103,7 @@ impl State {
             Action::PreviousSize => self.ask_layout(Ask::Turn),
             Action::ChooseLayout => self.choose_layout(),
             Action::Displays => self.choose_displays(),
-            Action::Lock => self.lock_slowly(),
+            Action::Lock => self.lock_slowly(Why::Key),
             Action::RestoreShortcuts => self.restore_shortcuts(),
             Action::StopInputCapture => self.stop_capture(),
             // The record of each says which package it waits for.

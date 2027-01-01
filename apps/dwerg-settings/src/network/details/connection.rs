@@ -7,9 +7,11 @@ use dwerg_services::{
 use nd::prelude::*;
 use zbus::Connection;
 
+const READ_ERROR: &str = "Couldn’t read this connection.";
+
 pub(super) struct Link {
     bus: Connection,
-    data: connection::Details,
+    pub(super) data: connection::Details,
     pending: bool,
     queue: std::collections::VecDeque<Change>,
     refreshing: bool,
@@ -226,7 +228,7 @@ impl Details {
                             _watch: watch,
                         }
                     });
-                    page.error = page.link.is_none().then_some("Couldn’t read this connection.");
+                    page.error = page.link.is_none().then_some(READ_ERROR);
                     cx.notify();
                 });
             },
@@ -275,7 +277,9 @@ impl Details {
         link.refreshing = true;
         link.dirty = false;
         let (weak, bus, target) = (cx.weak_entity(), link.bus.clone(), target.clone());
-        nd::system::spawn(async move { connection::read(&bus, &target).await }, move |result, cx| {
+        let pinned = link.data.profile.clone();
+        let read = async move { connection::read_profile(&bus, &target, pinned.as_ref()).await };
+        nd::system::spawn(read, move |result, cx| {
             let _ = weak.update(cx, |page, cx| {
                 let Some(link) = &mut page.link else { return };
                 link.refreshing = false;
@@ -289,11 +293,16 @@ impl Details {
                                 page.link = None;
                             } else {
                                 link.data = data;
+                                if page.error == Some(READ_ERROR) {
+                                    page.error = None;
+                                }
                             }
                         }
                         Err(_) => {
-                            page.link = None;
-                            page.error = Some("Couldn’t read this connection.");
+                            if link.draft.is_none() {
+                                page.link = None;
+                            }
+                            page.error = Some(READ_ERROR);
                         }
                     }
                     cx.notify();
@@ -456,6 +465,7 @@ impl Link {
                     {
                         link.shared = None;
                         link.draft = Some(Draft::new(if v6 { &profile.v6 } else { &profile.v4 }, v6, cx));
+                        page.focus_form = true;
                         page.error = None;
                         cx.notify();
                     }

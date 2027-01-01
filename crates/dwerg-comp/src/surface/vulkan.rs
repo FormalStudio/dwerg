@@ -178,6 +178,26 @@ impl Vulkan {
         }
     }
 
+    /// The layouts that it copies a format from. A driver can read more of them by EGL: NVIDIA's gives its windows a compressed
+    /// one that its Vulkan does not list.
+    pub(super) fn layouts(&self, code: Fourcc) -> Vec<Modifier> {
+        let Some(format) = named(code).ok().filter(|_| self.gpu.has_modifiers) else { return vec![Modifier::Linear] };
+        let (instance, physical) = (&self.gpu.instance, self.gpu.physical);
+        let mut count = vk::DrmFormatModifierPropertiesListEXT::default();
+        let mut asked = vk::FormatProperties2::default().push_next(&mut count);
+        // SAFETY: the GPU is of this instance, and the second time there is room for as many as it said the first time.
+        unsafe { instance.get_physical_device_format_properties2(physical, format, &mut asked) };
+        let mut all = vec![vk::DrmFormatModifierPropertiesEXT::default(); count.drm_format_modifier_count as usize];
+        let mut list = vk::DrmFormatModifierPropertiesListEXT::default().drm_format_modifier_properties(&mut all);
+        let mut asked = vk::FormatProperties2::default().push_next(&mut list);
+        unsafe { instance.get_physical_device_format_properties2(physical, format, &mut asked) };
+        let is_read = |it: &&vk::DrmFormatModifierPropertiesEXT| {
+            it.drm_format_modifier_plane_count == 1
+                && it.drm_format_modifier_tiling_features.contains(vk::FormatFeatureFlags::TRANSFER_SRC)
+        };
+        all.iter().filter(is_read).map(|it| it.drm_format_modifier.into()).collect()
+    }
+
     /// Begins to copy pieces of one buffer to the same place in another one, whose rows are one after the other, and gives the
     /// fence that ends with it. Without one [`wait`](Self::wait) says when it is done. Nobody may be drawing into the first.
     pub(super) fn copy(&mut self, from: &Dmabuf, pieces: &[Piece], into: &Dmabuf) -> Result<Option<OwnedFd>, Failure> {
@@ -274,17 +294,28 @@ impl Vulkan {
         }
     }
 
-    /// Until the last copy is done.
+    /// Until the last copy is done. What it had can be used again.
     pub(super) fn wait(&mut self) -> Result<(), Failure> {
         if self.is_busy {
-            // SAFETY: the fence is this device's, and is reset only when the queue has done with it.
-            unsafe {
-                self.gpu.device.wait_for_fences(&[self.fence], true, u64::MAX)?;
-                self.gpu.device.reset_fences(&[self.fence])?;
-            }
+            self.finish()?;
+            // SAFETY: the fence is this device's, and the queue has done with it.
+            unsafe { self.gpu.device.reset_fences(&[self.fence])? };
             self.is_busy = false;
         }
         Ok(())
+    }
+
+    /// The same as another GPU does it by the fence of a copy, of which this one is not told.
+    pub(super) fn finish(&self) -> Result<(), Failure> {
+        if self.is_busy {
+            // SAFETY: the fence is this device's, and was handed over with the copy.
+            unsafe { self.gpu.device.wait_for_fences(&[self.fence], true, u64::MAX)? };
+        }
+        Ok(())
+    }
+
+    pub(super) fn is_busy(&self) -> bool {
+        self.is_busy
     }
 
     /// Lets go of buffers that nobody else has any more.
@@ -397,13 +428,7 @@ impl Gpu {
     /// As a picture, in the layout that its modifier names.
     unsafe fn see_image(&self, dmabuf: &Dmabuf, seen: &mut Seen) -> Result<(), Failure> {
         let ((at, row), bytes) = (first_plane(dmabuf)?, bytes(dmabuf)?);
-        let format = match dmabuf.format().code {
-            Fourcc::Argb8888 | Fourcc::Xrgb8888 => vk::Format::B8G8R8A8_UNORM,
-            Fourcc::Abgr8888 | Fourcc::Xbgr8888 => vk::Format::R8G8B8A8_UNORM,
-            Fourcc::Argb2101010 | Fourcc::Xrgb2101010 => vk::Format::A2R10G10B10_UNORM_PACK32,
-            Fourcc::Abgr2101010 | Fourcc::Xbgr2101010 => vk::Format::A2B10G10R10_UNORM_PACK32,
-            other => return Err(format!("no copies of {other}").into()),
-        };
+        let format = named(dmabuf.format().code)?;
         let modifier = u64::from(dmabuf.format().modifier);
         let (tiling, usage) = (vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT, vk::ImageUsageFlags::TRANSFER_SRC);
 
@@ -482,6 +507,27 @@ impl Gpu {
             Ok(memory)
         }
     }
+}
+
+/// Whether nothing more can be done with the device that this came from.
+pub(super) fn is_lost(error: &Failure) -> bool {
+    error.downcast_ref() == Some(&vk::Result::ERROR_DEVICE_LOST)
+}
+
+/// What a driver says of a device that is lost.
+pub(super) fn lost() -> Failure {
+    vk::Result::ERROR_DEVICE_LOST.into()
+}
+
+/// What Vulkan calls a format.
+fn named(code: Fourcc) -> Result<vk::Format, Failure> {
+    Ok(match code {
+        Fourcc::Argb8888 | Fourcc::Xrgb8888 => vk::Format::B8G8R8A8_UNORM,
+        Fourcc::Abgr8888 | Fourcc::Xbgr8888 => vk::Format::R8G8B8A8_UNORM,
+        Fourcc::Argb2101010 | Fourcc::Xrgb2101010 => vk::Format::A2R10G10B10_UNORM_PACK32,
+        Fourcc::Abgr2101010 | Fourcc::Xbgr2101010 => vk::Format::A2B10G10R10_UNORM_PACK32,
+        other => return Err(format!("no copies of {other}").into()),
+    })
 }
 
 /// Where the rows begin, and how many bytes they are apart.

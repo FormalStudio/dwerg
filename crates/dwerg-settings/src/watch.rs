@@ -79,13 +79,23 @@ impl Watch {
         kept: Option<PathBuf>,
         mut changed: impl FnMut(Settings, Vec<Mistake>) + Send + 'static,
     ) -> (Settings, Vec<Mistake>, io::Result<Self>) {
-        Self::start_timed(file, kept, move |_, settings, mistakes| changed(settings, mistakes))
+        Self::follow(file, kept, false, move |_, settings, mistakes| changed(settings, mistakes))
     }
 
-    /// A writer needs the start of the read. Parsing and keeping a snapshot can outlast the next write.
+    /// A writer can have seen an intermediate value, even if a later read matches the last notification.
+    /// Report every read and when it started, since parsing can outlast the next write.
     pub fn start_timed(
         file: &Path,
         kept: Option<PathBuf>,
+        changed: impl FnMut(Instant, Settings, Vec<Mistake>) + Send + 'static,
+    ) -> (Settings, Vec<Mistake>, io::Result<Self>) {
+        Self::follow(file, kept, true, changed)
+    }
+
+    fn follow(
+        file: &Path,
+        kept: Option<PathBuf>,
+        every_read: bool,
         mut changed: impl FnMut(Instant, Settings, Vec<Mistake>) + Send + 'static,
     ) -> (Settings, Vec<Mistake>, io::Result<Self>) {
         let found = tidy(file).unwrap_or_else(|error| {
@@ -109,9 +119,12 @@ impl Watch {
                 keep(&told.0);
                 while let Some((started, text)) = files.next(&stop, is_written) {
                     let new = read::layered(&files.file, text, &told.0);
-                    if new != told {
+                    let different = new != told;
+                    if different {
                         told = new.clone();
                         keep(&new.0);
+                    }
+                    if different || every_read {
                         changed(started, new.0, new.1);
                     }
                 }
@@ -452,6 +465,27 @@ mod tests {
         let (settings, _, watch) =
             Watch::start(file, None, move |settings, mistakes| drop(send.send((settings, mistakes))));
         (settings, told, watch.unwrap())
+    }
+
+    #[test]
+    fn a_writer_hears_the_value_put_back_between_notifications() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        fs::write(&file, blur(0.4)).unwrap();
+        let (send, told) = channel();
+        let (before, _, watch) = Watch::start_timed(&file, None, move |_, settings, mistakes| {
+            let _ = send.send((settings, mistakes));
+        });
+        let _watch = watch.unwrap();
+        // Only the final close reaches the watch, as when two writes are coalesced.
+        let mut writer = File::create(&file).unwrap();
+        writer.write_all(blur(0.8).as_bytes()).unwrap();
+        assert_eq!(read_settings(&file, None).0.appearance.blur, 0.8);
+        use std::io::Seek;
+        writer.rewind().unwrap();
+        writer.write_all(blur(0.4).as_bytes()).unwrap();
+        drop(writer);
+        assert_eq!(next(&told), (before.appearance.blur, vec![]));
     }
 
     /// Also tells the number of the watch's thread. Tests of one process are threads as well.

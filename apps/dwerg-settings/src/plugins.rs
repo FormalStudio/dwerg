@@ -121,6 +121,12 @@ impl Plugins {
         Self { root: Some(root), ..Self::default() }
     }
 
+    pub(crate) fn clear_passwords(&self, window: &mut Window, cx: &mut App) {
+        for typing in self.typing.values() {
+            typing.clear_password(window, cx);
+        }
+    }
+
     pub(crate) fn keep_passwords_with(&mut self, keyring: Keyring) {
         self.keyring = Some(keyring);
     }
@@ -330,8 +336,8 @@ pub(crate) fn groups(
         move |_: &ClickEvent, window, cx| {
             let list = list.clone();
             let dialog = OpenDialog::directory().title("Choose a Plugin Folder").prompt("Install");
-            window.open_dialog(cx, dialog, move |paths, cx| {
-                if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
+            dwerg_setup_ui::chooser::open("install-plugin", window, cx, dialog, move |chosen, cx| {
+                if let Some(path) = chosen {
                     list.update(cx, |list, cx| list.run(Change::Install(path), cx));
                 }
             });
@@ -339,6 +345,7 @@ pub(crate) fn groups(
     );
     let install = prefs::row("install-plugin-row".into(), "Install a Plugin")
         .help(["New plugins start turned off.".into()])
+        .help(dwerg_setup_ui::chooser::error("install-plugin", cx))
         .control(choose)
         .build(cx);
     let mut groups = Vec::new();
@@ -386,20 +393,19 @@ pub(crate) fn details(plugins: &Entity<Plugins>, id: &str, layout: Option<AnyEle
     };
     let busy = state.busy;
     let (list, id, name) = (plugins.clone(), entry.id.clone(), entry.name.clone());
+    let key = format!("update-plugin-{id}");
     let update = entry.enabled.map(|_| {
-        let (list, id) = (list.clone(), id.clone());
+        let (list, id, key) = (list.clone(), id.clone(), key.clone());
         let title = format!("Update {} from Folder", entry.name);
-        button(format!("update-plugin-{id}"), "Update…").tab_stop(!busy).disabled(busy).on_click(
-            move |_: &ClickEvent, window, cx| {
-                let (list, id) = (list.clone(), id.clone());
-                let dialog = OpenDialog::directory().title(title.clone()).prompt("Replace Installed Copy");
-                window.open_dialog(cx, dialog, move |paths, cx| {
-                    if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
-                        list.update(cx, |list, cx| list.run(Change::Update(id, path), cx));
-                    }
-                });
-            },
-        )
+        button(key.clone(), "Update…").tab_stop(!busy).disabled(busy).on_click(move |_: &ClickEvent, window, cx| {
+            let (list, id) = (list.clone(), id.clone());
+            let dialog = OpenDialog::directory().title(title.clone()).prompt("Replace Installed Copy");
+            dwerg_setup_ui::chooser::open(&key, window, cx, dialog, move |chosen, cx| {
+                if let Some(path) = chosen {
+                    list.update(cx, |list, cx| list.run(Change::Update(id, path), cx));
+                }
+            });
+        })
     });
     let remove = icon_button(format!("remove-plugin-{id}"), Icon::Trash)
         .tooltip(format!("Remove {name}"))
@@ -421,6 +427,7 @@ pub(crate) fn details(plugins: &Entity<Plugins>, id: &str, layout: Option<AnyEle
         .control(h_flex().children(toggle(plugins, entry, busy)))
         .build(cx);
     let actions = prefs::row("plugin-files".into(), "Installation")
+        .help(dwerg_setup_ui::chooser::error(&key, cx))
         .control(h_flex().items_center().gap(px(8.)).children(update).child(remove))
         .build(cx);
     let error = state

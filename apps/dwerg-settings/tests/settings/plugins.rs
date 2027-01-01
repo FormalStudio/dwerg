@@ -102,6 +102,60 @@ fn the_weather_has_its_places_and_units_on_its_page(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn opening_the_calendar_does_not_focus_add_a_calendar(cx: &mut TestApp) {
+    let (mut app, _) = open(cx, "calendar");
+    let address = app.need("plugin-setting-links").id;
+    assert_eq!(app.cx.focused(app.window.id()), None);
+    assert!(!app.cx.backend().performed().contains(&(address, SemanticAction::ScrollIntoView)));
+}
+
+#[nd::test]
+fn failed_plugin_choosers_report_the_error_at_the_button(cx: &mut TestApp) {
+    let (mut app, _) = open(cx, "calendar");
+    app.cx.set_global(dwerg_setup_ui::chooser::Helper(Box::new(|| std::process::Command::new("false"))));
+    for (button, row) in [
+        ("plugin-setting-files", "plugin-setting-files-row"),
+        ("update-plugin-calendar", "plugin-files"),
+        ("install-plugin", "install-plugin-row"),
+    ] {
+        if button == "install-plugin" {
+            app.type_in(PASSWORD, "draft");
+            app.page(Page::Plugins);
+            until(&mut app, "plugins loaded", |a| a.need(button).enabled);
+        }
+        app.click(button);
+        until(&mut app, row, |a| a.need(row).subtree_text().contains("Couldn’t open the file chooser"));
+    }
+}
+
+#[nd::test]
+fn the_calendar_clears_its_password_and_uses_the_helper_for_files_and_folders(cx: &mut TestApp) {
+    let (mut app, _) = open(cx, "calendar");
+    let opened = Rc::new(std::cell::Cell::new(0));
+    let calls = opened.clone();
+    app.cx.set_global(dwerg_setup_ui::chooser::Helper(Box::new(move || {
+        calls.set(calls.get() + 1);
+        std::process::Command::new("true")
+    })));
+    assert_eq!(dumpable_behavior().unwrap(), DumpableBehavior::NotDumpable);
+    app.type_in(SERVER, "https://dav.example.org");
+    app.type_in(USER, "mira");
+    app.type_in(PASSWORD, "draft");
+    assert!(app.need("add-plugin-setting-accounts").enabled);
+    app.click("plugin-setting-files");
+    until(&mut app, "calendar file", |_| opened.get() == 1);
+    app.click("update-plugin-calendar");
+    until(&mut app, "replacement folder", |_| opened.get() == 2);
+    app.page(Page::Plugins);
+    assert_eq!(dumpable_behavior().unwrap(), DumpableBehavior::NotDumpable);
+    until(&mut app, "the plugin list has refreshed", |app| app.need("install-plugin").enabled);
+    app.click("install-plugin");
+    until(&mut app, "plugin folder", |_| opened.get() == 3);
+    app.click("plugin-settings-calendar");
+    assert!(!app.need("add-plugin-setting-accounts").enabled);
+}
+
+#[nd::test]
 fn the_calendar_takes_addresses_and_accounts_and_no_file_has_the_password(cx: &mut TestApp) {
     let (mut app, kept) = open(cx, "calendar");
     let (link, account) = ("add-plugin-setting-links", "add-plugin-setting-accounts");

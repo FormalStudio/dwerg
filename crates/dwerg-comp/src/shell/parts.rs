@@ -14,7 +14,7 @@ use dwerg_scene::{
 };
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
-use super::{motion::rests_at, place};
+use super::{RoleSurface, motion::rests_at, place};
 use crate::{State, TimerId, bar::SLIDES, desktop::Layer, frames::Cut, surface::Laid};
 
 /// Where a drag can be let go, in the picture of a surface.
@@ -355,7 +355,7 @@ impl State {
             let node = Node { input: part.kind == Kind::Picture, ..along.node(by, content) };
             let Some(node) = self.scene.insert(into.unwrap_or(tree), node) else { continue };
             let target = WindowId::new(part.target).filter(|_| part.kind == Kind::Preview);
-            let window = target.map(|window| self.lay_window(window, node, &along)).unwrap_or_default();
+            let window = target.map(|window| self.lay_window(window, node, on, &along)).unwrap_or_default();
             let cut = target.map(|window| self.cut_of(window)).unwrap_or_default();
             let bar = target.map(|window| self.bar_pieces(window)).unwrap_or_default();
             pieces.push(Piece { part: part.clone(), node, holder, window, cut, bar });
@@ -503,20 +503,64 @@ impl State {
         }
     }
 
+    /// The surfaces that show what plays: those over the bar, and the panel that opens from there. The title that comes out
+    /// from under the notch is laid out beside its surface and not in it.
+    pub(crate) fn now_playing_nodes(&self) -> impl Iterator<Item = NodeId> {
+        let plays =
+            |s: &&RoleSurface| matches!(s.role, Role::BarItem | Role::Popup) && s.name.starts_with("now-playing");
+        let nodes = self.shell.surfaces.iter().filter(plays);
+        let nodes = nodes.flat_map(|s| s.node.into_iter().chain(s.pieces.iter().filter_map(|piece| piece.holder)));
+        nodes.filter(|node| self.scene.node(*node).is_some_and(|node| node.visible))
+    }
+
+    /// The button of what plays is in the picture of the bar, which shows it lit. These are the pieces that have it, each
+    /// with where the button begins and ends in the piece, in parts of its width.
+    pub(crate) fn now_playing_button(&self, on: OutputId) -> Vec<(NodeId, [f64; 2])> {
+        let on_bar = |s: &&RoleSurface| s.on == on;
+        let item = |name: &str| {
+            let item = self.shell.surfaces.iter().filter(on_bar).find(|s| s.role == Role::BarItem && s.name == name)?;
+            Some((item, item.anchors.first()?.1))
+        };
+        // The cover and the bars stand at the ends of its room. Both stay where they were after the last song, and then the
+        // bars have no parts.
+        let (Some((_, cover)), Some((bars, end))) = (item("now-playing-cover"), item("now-playing-spectrum")) else {
+            return Vec::new();
+        };
+        if bars.parts.is_empty() {
+            return Vec::new();
+        }
+        // What the shell has around that room in its button, `BESIDE` and `MARGIN` there.
+        let around = 9. * self.settings.fonts.text_scale() * self.settings.accessibility.text() + 3.;
+        let from = cover.x.min(end.x) - around;
+        let to = (cover.x + cover.width).max(end.x + end.width) + around;
+        let panels = self.shell.surfaces.iter().filter(on_bar).filter(|s| s.role == Role::Panel);
+        let pieces = panels.flat_map(|s| &s.pieces).filter(|piece| piece.part.kind == Kind::Picture);
+        let within = |piece: &Piece| {
+            let (first, wide) = (piece.part.stops.first()?.source.0, piece.part.size.0);
+            let share = [from, to].map(|x| ((x - first) / wide).clamp(0., 1.));
+            (share[0] < share[1]).then_some((piece.node, share))
+        };
+        pieces.filter_map(within).collect()
+    }
+
     /// The pictures of a window, as large as the rectangle of a part allows, with the corners that it has on the desktop.
-    fn lay_window(&mut self, window: WindowId, into: NodeId, along: &Along<'_>) -> Vec<(Laid, NodeId)> {
+    fn lay_window(&mut self, window: WindowId, into: NodeId, on: OutputId, along: &Along<'_>) -> Vec<(Laid, NodeId)> {
         let Some(root) = self.xdg.surface(window).cloned() else { return Vec::new() };
         let Some(whole) = self.window_geometry(window) else { return Vec::new() };
         let (pictures, cut) = (self.surfaces.laid(&root).0, self.cut_of(window));
+        let pixels = self.outputs.info(on).map_or(1., |info| info.scale);
+        // What is left out at each edge. That is in whole pixels here as well, or a part of one would be seen.
+        let inset = |scale: f64| cut.beyond.map(|by| (-by * scale * pixels - 1e-6).ceil().max(0.) / pixels);
         let shape = along.rect(|stop| {
             let (corner, scale) = centred(whole.size(), stop.rect);
-            Rect::new(corner.x, corner.y, whole.width * scale, whole.height * scale)
+            let [left, top, right, bottom] = inset(scale);
+            let (width, height) = (whole.width * scale - left - right, whole.height * scale - top - bottom);
+            Rect::new(corner.x + left, corner.y + top, width.max(0.), height.max(0.))
         });
         let radius = cut.corners.map(|radius| along.value(|stop| radius * centred(whole.size(), stop.rect).1));
         let [top_left, top_right, bottom_right, bottom_left] = radius;
         let shape = Node {
             clip: cut != Cut::default(),
-            open: cut.open,
             radius: Corners { top_left, top_right, bottom_right, bottom_left },
             ..Node::new(shape, Content::None)
         };
@@ -525,7 +569,8 @@ impl State {
         let mut lay = |rect: Rect, content: Content| {
             let rect = along.rect(|stop| {
                 let scale = centred(whole.size(), stop.rect).1;
-                Rect::new(rect.x * scale, rect.y * scale, rect.width * scale, rect.height * scale)
+                let [left, top, ..] = inset(scale);
+                Rect::new(rect.x * scale - left, rect.y * scale - top, rect.width * scale, rect.height * scale)
             });
             self.scene.insert(into, Node::new(rect, content))
         };

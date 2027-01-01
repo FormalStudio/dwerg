@@ -3,6 +3,7 @@
 
 mod bar;
 mod border;
+mod pieces;
 mod read;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -16,7 +17,7 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use self::{
     bar::{Bar, Hands},
     border::REACH,
-    read::{Corner, Drawn, Key, Seen, between_pixels},
+    read::{Corner, Drawn, Key, Seen, covered, is_left_out},
 };
 use crate::{State, TimerId, surface::geometry};
 
@@ -63,10 +64,16 @@ struct Framed {
     waits: Option<TimerId>,
     /// It was made larger or smaller by hand since.
     stale: bool,
+    /// `drawn` is of the size and the scale it has now, and not of those before.
+    current: bool,
     seen: Seen,
     /// Its app has drawn over what was read since the last reading, which began at `read_at`.
     over: bool,
     read_at: Time,
+    /// When its app last drew at each edge that lies between two pixels, from the left one, clockwise.
+    touched: [Option<Time>; 4],
+    /// The reading that is under way, or the last one, does not tell that such an edge is still filled.
+    unsure: [bool; 4],
     /// When it is read again because of that.
     again: Option<TimerId>,
     tries: u8,
@@ -88,8 +95,9 @@ struct Told {
 pub(crate) struct Cut {
     /// The radius of each corner that is cut off, or 0. From the upper left one, clockwise.
     pub corners: [f64; 4],
-    /// What lies outside the window's geometry stays: the app's own shadow.
-    pub open: bool,
+    /// How far what is shown goes beyond each edge, in points. Less than 0 where the outermost pixels are left out. From the
+    /// left one, clockwise.
+    pub beyond: [f64; 4],
 }
 
 /// The frame of a window.
@@ -131,11 +139,12 @@ impl Look {
         }
         let cut = corners.map(|corner| if corner == Corner::Square { radius } else { 0. });
         if !whole {
-            // The app has a shadow. Where a corner of it is cut off, there would be none in the notch.
-            if told.tiled || cut == [0.; 4] {
+            // The app's shadow is that of the window it drew, so it goes with the first corner that is cut. In the notch of one
+            // that the app rounded is a piece of it too, so that one is cut as well, and further in if its arc is wider.
+            if told.tiled || cut == [0.; 4] || corners.contains(&Corner::Empty) {
                 return Self::default();
             }
-            let cut = Cut { corners: cut, open: true };
+            let cut = Cut { corners: drawn.round.map(|own| own.max(radius)), ..Cut::default() };
             return Self { cut, around: cut.corners, shadows: shadows(focused), hairline: None };
         }
         if !edges || corners.contains(&Corner::Empty) {
@@ -145,7 +154,7 @@ impl Look {
             return Self { shadows: vec![edge(dark)], ..Self::default() };
         }
         let hairline = (corners == [Corner::Square; 4]).then(|| Color::from_argb(0x12ff_ffff));
-        let cut = Cut { corners: cut, open: false };
+        let cut = Cut { corners: cut, ..Cut::default() };
         Self { cut, around: [radius; 4], shadows: shadows(focused), hairline }
     }
 }
@@ -176,9 +185,12 @@ impl State {
             reading: None,
             waits: None,
             stale: false,
+            current: false,
             seen: Seen::new(),
             over: false,
             read_at: Time::default(),
+            touched: [None; 4],
+            unsure: [false; 4],
             again: None,
             tries: 0,
         });
@@ -225,14 +237,21 @@ impl State {
         let focused = self.desktop.layout().focus() == Some(id);
         let dark = self.settings.appearance.style == Scheme::Dark;
         let Some(framed) = self.framing.windows.get(&id) else { return };
-        let look = framed.drawn.as_ref().zip(radius);
+        let is_current = framed.current && !framed.stale;
+        let drawn = framed.drawn.clone().map(|drawn| if is_current { drawn } else { drawn.at_another_size(scale) });
+        let look = drawn.as_ref().zip(radius);
         let look = look.map(|(drawn, radius)| Look::new(drawn, told, radius, focused, dark)).unwrap_or_default();
         let cut = look.cut;
-        // The app's own corner and what is cut off have to begin at the same pixel, or a line of it is left over the notch.
-        let between = between_pixels(own, scale);
-        let goes =
-            |side: usize| cut.open && between[side] && framed.drawn.as_ref().is_some_and(|drawn| drawn.beyond[side]);
-        let beyond: [f64; 4] = std::array::from_fn(|side| if goes(side) { 1. / scale } else { 0. });
+        // An app can leave any of the outermost pixels of an edge to its shadow when its window covers only a part of them.
+        let covered = covered(self.with_bar(id, own), scale);
+        let own_shadow = drawn.as_ref().filter(|drawn| !drawn.whole && cut != Cut::default());
+        let is_shadow = |side: usize| {
+            // The top is the bar's.
+            !(told.barred && side == 1)
+                && own_shadow.is_some_and(|drawn| is_left_out(covered[side], drawn.filled[side]))
+        };
+        let beyond: [f64; 4] = std::array::from_fn(|side| if is_shadow(side) { -1. / scale } else { 0. });
+        let cut = Cut { beyond, ..cut };
         let visible = radius.is_none() || framed.drawn.is_some();
         let all = Rect::new(0., 0., size.width, size.height);
         if let Some(node) = self.scene.node_mut(framed.node) {
@@ -241,14 +260,14 @@ impl State {
         if let Some(node) = self.scene.node_mut(framed.shadow) {
             let [left, top, right, bottom] = beyond;
             let around = Rect::new(-left, -top, size.width + left + right, size.height + top + bottom);
-            (node.rect, node.confined) = (around.into(), cut.open);
+            node.rect = around.into();
             node.radius = rounded(look.around);
-            node.reach = if look.shadows.is_empty() || cut.open { 0. } else { REACH };
+            node.reach = if look.shadows.is_empty() { 0. } else { REACH };
             node.shadows = look.shadows.into_iter().map(Into::into).collect();
         }
         if let Some(node) = self.scene.node_mut(framed.content) {
             node.rect = all.into();
-            (node.clip, node.open, node.beyond) = (cut.corners != [0.; 4], cut.open, beyond);
+            (node.clip, node.beyond) = (cut.corners != [0.; 4], beyond);
             node.radius = rounded(cut.corners);
             node.hairline = look.hairline.map(|color| (color, 1.));
         }
@@ -371,6 +390,12 @@ impl State {
         }))
     }
 
+    /// A window as it is framed, in the coordinates of its root: the title bar that Dwerg draws is above what the app says.
+    fn with_bar(&self, id: WindowId, own: Rect) -> Rect {
+        let bar = self.bar_height(id);
+        Rect { y: own.y - bar, height: own.height + bar, ..own }
+    }
+
     /// The corners that are cut off a window, for what shows its picture elsewhere.
     pub(crate) fn cut_of(&self, id: WindowId) -> Cut {
         self.framing.windows.get(&id).map(|framed| framed.cut).unwrap_or_default()
@@ -403,23 +428,35 @@ impl State {
 mod tests {
     use super::*;
 
-    const SQUARE: Drawn =
-        Drawn { corners: [Corner::Square; 4], solid: [true; 4], edges: true, whole: true, beyond: [false; 4] };
+    const SQUARE: Drawn = Drawn {
+        corners: [Corner::Square; 4],
+        solid: [true; 4],
+        edges: true,
+        whole: true,
+        filled: [false; 4],
+        round: [0.; 4],
+    };
 
     #[test]
     fn a_window_gets_what_its_app_did_not_draw() {
         use Corner::{Empty, Rounded, Square};
         let look = |drawn: &Drawn, tiled| Look::new(drawn, Told { tiled, ..Told::default() }, 15., true, true);
         let square = look(&SQUARE, false);
-        assert_eq!((square.cut.corners, square.cut.open, square.shadows.len()), ([15.; 4], false, 3));
+        assert_eq!((square.cut.corners, square.shadows.len()), ([15.; 4], 3));
         assert!(square.hairline.is_some());
 
         let own = look(&Drawn { corners: [Rounded; 4], ..SQUARE }, false);
         assert_eq!((own.cut.corners, own.around, own.shadows.len(), own.hairline), ([0.; 4], [15.; 4], 3, None));
 
         let gtk3 = look(&Drawn { corners: [Rounded, Rounded, Square, Square], whole: false, ..SQUARE }, false);
-        let cut = [0., 0., 15., 15.];
-        assert_eq!((gtk3.cut.corners, gtk3.around, gtk3.cut.open), (cut, cut, true));
+        assert_eq!((gtk3.cut.corners, gtk3.around), ([15.; 4], [15.; 4]));
+        assert_eq!((gtk3.shadows, gtk3.hairline), (shadows(true), None));
+        let round = [27., 9., 0., 0.];
+        let wide = look(&Drawn { corners: [Rounded, Rounded, Square, Square], whole: false, round, ..SQUARE }, false);
+        assert_eq!((wide.cut.corners, wide.around), ([27., 15., 15., 15.], [27., 15., 15., 15.]));
+        for corners in [[Rounded; 4], [Empty, Square, Square, Square]] {
+            assert_eq!(look(&Drawn { corners, whole: false, ..SQUARE }, false), Look::default(), "{corners:?}");
+        }
 
         assert_eq!(look(&Drawn { edges: false, ..SQUARE }, false), Look::default(), "it has a shadow of its own");
         assert_eq!(look(&Drawn { corners: [Empty, Square, Square, Square], ..SQUARE }, false), Look::default());

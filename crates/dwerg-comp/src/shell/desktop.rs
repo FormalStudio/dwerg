@@ -16,7 +16,7 @@ use smithay::{
     wayland::Dispatch2,
 };
 
-use crate::{State, protocols::Of};
+use crate::{State, lock::Why, protocols::Of};
 
 pub struct Object;
 
@@ -404,7 +404,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
             }
             Request::X11IconClicked { window } => state.x11_icon_clicked(window),
             Request::VisualAlert => state.flash(),
-            Request::Lock => state.lock_slowly(),
+            Request::Lock => state.lock_slowly(Why::Shell),
             Request::SetLayout { index } => state.set_layout(index),
             Request::SetWorkspaceLayout { workspace, layout } => {
                 if let Some(workspace) = WorkspaceId::new(workspace) {

@@ -12,11 +12,13 @@ use super::{
     switch::{SUPER, key, tap},
 };
 use crate::windows::{
+    click,
     client::{App, Window},
     window_at,
 };
 
 const SHIFT: u32 = 42;
+const A: u32 = 30;
 /// Four workspaces, of which the second and the third are on the other display, each named in another way.
 const PINS: &str = r#"
     workspaces.count = 4
@@ -162,4 +164,26 @@ fn a_rule_with_a_number_that_is_there_once_goes_by_the_number() {
     settings(&desk, &format!("workspaces.count = 4\n{rule}"));
     let _other = opens(&desk, &mut app, "chat");
     assert!(place(&desk, 2)[0] < 1280.);
+}
+
+/// The display of a window that waits shows what it did, but the user is no longer where they were.
+#[test]
+fn a_game_that_waits_on_another_display_takes_nobody_back_from_an_empty_workspace() {
+    for goes in [true, false] {
+        let desk = Desk::start(&["1280x800", "1000x600"]);
+        settings(&desk, &format!("{PINS}\n[[windows.rule]]\napp = \"steam_app_*\"\nworkspace = 2"));
+        let (mut shell, model) = model(&desk);
+        let (mut editor, mut game) = (app(&desk), app(&desk));
+        let _editor = window_at(&desk, &mut editor, "editor", (100., 100.), (300, 200), BLUE);
+        click(&desk, 150., 150.);
+        (0..3).for_each(|_| tap(&desk, A));
+        let _game = opens(&desk, &mut game, "steam_app_284160");
+        assert_eq!(rows(&mut shell, &model), [(1, vec![1, 4], 1), (2, vec![2, 3], 3)]);
+        if goes {
+            go(&desk, 4, false);
+        }
+        desk.advance(ms(3000));
+        let shown = if goes { [4, 3] } else { [1, 2] };
+        assert_eq!(rows(&mut shell, &model), [(1, vec![1, 4], shown[0]), (2, vec![2, 3], shown[1])]);
+    }
 }

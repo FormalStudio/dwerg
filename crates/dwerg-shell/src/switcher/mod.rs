@@ -13,7 +13,8 @@ use dwerg_ui::{
     gpui::{
         App, AppContext, Bounds, Context, Div, Entity, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement,
         Pixels, Point, Render, Role as Name, ScrollDelta, ScrollEvent, SharedString, Stateful,
-        StatefulInteractiveElement, Styled, Task, Window, canvas, div, linear_color_stop, linear_gradient, px, size,
+        StatefulInteractiveElement, Styled, Task, Window, canvas, div, linear_color_stop, linear_gradient,
+        prelude::FluentBuilder, px, size,
     },
     style::{Style, Type},
 };
@@ -433,7 +434,8 @@ impl Switcher {
             div().absolute().left((place.size.width - MARK) / 2.).top(place.size.height).size(MARK).child(mark)
         });
         let element = self.stand_in(("tile", i), of.at.windows[tile.windows.start], said, place, cx);
-        element.aria_selected(is_selected).child(fill).children(mark)
+        let focused = is_selected && !(mode == SwitcherMode::AppWindows && of.thumbnails);
+        element.aria_selected(is_selected).when(focused, |tile| tile.aria_focused()).child(fill).children(mark)
     }
 
     fn thumbnail(&self, i: usize, of: &Shown, shape: &Shape, style: &Style, cx: &Context<Self>) -> Stateful<Div> {
@@ -445,7 +447,7 @@ impl Switcher {
         let fill = div().size_full().px(px(6.)).pb(px(6.)).flex().flex_col().justify_end().child(name);
         let fill = fill.rounded(SELECTED).bg(ink.opacity(if is_selected { 0.2 } else { 0. })).text_color(ink);
         let element = self.stand_in(("window", i), window, title, shape.thumbnails.in_view(i), cx);
-        element.aria_selected(is_selected).child(fill)
+        element.aria_selected(is_selected).when(is_selected, |tile| tile.aria_focused()).child(fill)
     }
 }
 

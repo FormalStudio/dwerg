@@ -10,10 +10,11 @@ use dwerg_services::{
 };
 use dwerg_settings::{Click, Dock, PinChange, of_pin, write_pin};
 use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity, SharedString, Task};
+use wayland_client::protocol::wl_surface::WlSurface;
 
 use crate::{
     model::{Desktop, Overview, Window},
-    surface::activation_token,
+    surface::activation_token_from,
     words,
 };
 
@@ -269,8 +270,8 @@ impl Apps {
     }
 
     /// Does what a click on an app does on a display: goes to its window, one that is there before any other, or starts
-    /// it. With `another` it opens one more window, if the app can.
-    pub fn press(&self, id: &str, another: bool, on: DisplayId, cx: &mut App) {
+    /// it. With `another` it opens one more window, if the app can. What it starts opens on the display of `from`.
+    pub(crate) fn press(&self, id: &str, another: bool, on: DisplayId, from: Option<&WlSurface>, cx: &mut App) {
         let Some(entry) = self.entries.iter().find(|entry| entry.id == id) else { return };
         let app = self.installed.as_ref().and_then(|installed| installed.get(id));
         let another = another || self.dock.click == Click::NewWindow;
@@ -279,9 +280,11 @@ impl Apps {
         let output = |window: &u32| Some(desktop.workspaces.get(&desktop.windows.get(window)?.workspace)?.output);
         let window = entry.windows.iter().find(|window| output(window) == here).or(entry.windows.first());
         match (window, app) {
-            (Some(_), Some(app)) if another && app.opens_windows() => self.launch(app.clone(), Start::NewWindow, cx),
+            (Some(_), Some(app)) if another && app.opens_windows() => {
+                self.launch_from(app.clone(), Start::NewWindow, from, cx);
+            }
             (Some(window), _) => desktop.activate(*window),
-            (None, Some(app)) => self.launch(app.clone(), Start::Open, cx),
+            (None, Some(app)) => self.launch_from(app.clone(), Start::Open, from, cx),
             (None, None) => {}
         }
     }
@@ -304,12 +307,17 @@ impl Apps {
 
     /// Does what the menu of an app offers.
     pub fn take(&mut self, id: &str, offer: &Offer, cx: &mut Context<Self>) {
+        self.take_from(id, offer, None, cx);
+    }
+
+    /// The same for the menu of a surface, on whose display opens what it starts.
+    pub(crate) fn take_from(&mut self, id: &str, offer: &Offer, from: Option<&WlSurface>, cx: &mut Context<Self>) {
         match offer {
             Offer::Window(window) => self.desktop.read(cx).activate(*window),
             Offer::Start(what) => {
                 let app = self.installed.as_ref().and_then(|installed| installed.get(id)).cloned();
                 if let Some(app) = app {
-                    self.launch(app, what.clone(), cx);
+                    self.launch_from(app, what.clone(), from, cx);
                 }
             }
             Offer::Pin => self.pin(id, None, cx),
@@ -387,18 +395,22 @@ impl Apps {
             exec: vec!["dwerg-settings".into(), key.into()],
             ..Installed::default()
         };
-        self.launch_then_raise(app, Start::Open, old, cx);
+        self.launch_then_raise(app, Start::Open, old, None, cx);
     }
 
     fn launch(&self, app: Installed, what: Start, cx: &mut App) {
-        self.launch_then_raise(app, what, None, cx);
+        self.launch_from(app, what, None, cx);
     }
 
-    fn launch_then_raise(&self, app: Installed, what: Start, old: Option<u32>, cx: &mut App) {
+    fn launch_from(&self, app: Installed, what: Start, from: Option<&WlSurface>, cx: &mut App) {
+        self.launch_then_raise(app, what, None, from, cx);
+    }
+
+    fn launch_then_raise(&self, app: Installed, what: Start, old: Option<u32>, from: Option<&WlSurface>, cx: &mut App) {
         self.desktop.read(cx).show(Overview::Closed);
         let id = app.id.clone();
         let desktop = self.desktop.clone();
-        activation_token(&id, cx, move |token, cx| {
+        activation_token_from(&id, from, cx, move |token, cx| {
             let start = cx.background_spawn(async move {
                 let started = apps::start(&app, &what, token.as_deref()).await;
                 if let Err(error) = &started {

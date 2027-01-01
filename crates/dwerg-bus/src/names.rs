@@ -14,6 +14,7 @@ use dwerg_comp::{
     access::Program,
     bus::{News, Teller},
     idle::Asked,
+    lock::Why,
 };
 use rustix::fd::OwnedFd;
 use zbus::{
@@ -34,7 +35,7 @@ const MOST: usize = 64;
 const PROGRAMS: usize = 256;
 
 /// The compositor hears of changes this often at most, however fast a program takes and drops.
-const REST: Duration = Duration::from_millis(100);
+pub const REST: Duration = Duration::from_millis(100);
 
 /// GNOME's flags for what is not to happen.
 const SUSPEND: u32 = 4;
@@ -278,7 +279,7 @@ impl Lock {
 #[interface(name = "org.gnome.ScreenSaver")]
 impl Lock {
     fn lock(&self) {
-        self.teller.tell(News::Lock);
+        self.teller.tell(News::Lock(Why::Bus));
     }
 
     /// As GNOME's, whose own screensaver counts before it locks. Only the user ends the lock, at the lock itself.

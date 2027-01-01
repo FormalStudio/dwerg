@@ -79,7 +79,7 @@ fn comes_of(action: Action) -> (String, &'static [&'static str]) {
         Action::OverviewPrevious => ("Overview {".into(), &["Super+a"]),
         Action::Overview | Action::Apps | Action::OverviewNext => of("Overview {"),
         Action::Surface(name) => of(&format!("Wanted {{ name: \"{name}\"")),
-        Action::Tell(name @ ("screenshot" | "screenshot-window" | "screenshot-screen")) => {
+        Action::Tell(name @ ("screenshot" | "screenshot-window" | "screenshot-screen" | "record")) => {
             of(&format!("Frozen {{ name: \"{name}\", output: 1, serial: "))
         }
         Action::Tell(name @ ("brightness-up-here" | "brightness-down-here")) => {

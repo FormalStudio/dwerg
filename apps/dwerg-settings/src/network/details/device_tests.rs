@@ -104,6 +104,7 @@ fn saved_and_wired_profiles_read_back_every_control(cx: &mut TestApp) {
             wait(cx, ready);
             click(cx, id, control);
             assert_eq!(by_test_id(cx, id, "ip-address").unwrap().value.as_deref(), Some(address));
+            assert_eq!(cx.focused(id), Some(by_test_id(cx, id, "ip-address").unwrap().id));
             click(cx, id, "ip-cancel");
         }
         if matches!(target, Target::Wifi(_)) {
@@ -158,6 +159,7 @@ fn bluetooth_controls_show_the_bluez_reply(cx: &mut TestApp) {
     let state = model.clone();
     let path = device.path.clone();
     let panel = Panel::new(device, Some(bus(&fake)), cx);
+    let radio = panel.clone();
     let window = cx.open_window_with(WindowOptions::main("device"), move |_, cx| {
         cx.new(|cx| {
             cx.observe(&panel, |_, _, cx| cx.notify()).detach();
@@ -181,6 +183,16 @@ fn bluetooth_controls_show_the_bluez_reply(cx: &mut TestApp) {
     assert_eq!(by_test_id(cx, id, "bt-trusted").unwrap().checked, Some(false));
     assert_eq!(cx.focused(id), Some(by_test_id(cx, id, "bt-trusted").unwrap().id));
     click(cx, id, "bt-rename");
+    assert!(cx.focus_id(id, "bt-alias"));
+    edit(cx, id, "bt-alias", "De");
+    radio.update(cx, |panel, cx| {
+        panel.request(None, cx);
+        cx.notify();
+    });
+    cx.run_until_idle();
+    let alias = by_test_id(cx, id, "bt-alias").unwrap();
+    assert!(alias.enabled);
+    assert_eq!(cx.focused(id), Some(alias.id));
     edit(cx, id, "bt-alias", "Desk");
     click(cx, id, "bt-save");
     wait(cx, ready);
@@ -286,6 +298,10 @@ mod changes {
     fn page(cx: &mut TestApp, bus: &Connection) -> (Entity<Details>, WindowId) {
         let manager = block_on(NetworkManager::connect(bus, None)).unwrap();
         let target = Target::Wifi(Box::new(block_on(manager.snapshot()).unwrap().networks[0].clone()));
+        open(cx, bus, target)
+    }
+
+    fn open(cx: &mut TestApp, bus: &Connection, target: Target) -> (Entity<Details>, WindowId) {
         let password = cx.new(|_| TextFieldState::default());
         let details = Details::new(Edit::Hidden, password, cx);
         details.update(cx, |page, cx| {
@@ -329,6 +345,60 @@ mod changes {
         cx.emit(node, TextSubmitted { text: dns.to_owned().into() });
         cx.run_until_idle();
         wait(cx, |cx| by_test_id(cx, id, "ip-save").is_none_or(|node| node.enabled));
+    }
+
+    #[nd::test]
+    fn disconnect_keeps_the_draft_on_the_active_wired_profile(cx: &mut TestApp) {
+        let fake = Fake::start();
+        fake.wired(100);
+        fake.wired_profile();
+        fake.wired_profile();
+        fake.connected_profile(fake::WIRED);
+        let bus = bus(&fake);
+        let manager = block_on(NetworkManager::connect(&bus, None)).unwrap();
+        let device = block_on(manager.snapshot()).unwrap().devices.into_iter().find(|d| d.interface == "eth0").unwrap();
+        let (page, id) = open(cx, &bus, Target::Wired(device));
+        let profile = page.read(cx).link.as_ref().unwrap().data.profile.clone().unwrap();
+        click(cx, id, "ip4");
+        choose_method(cx, id, 1);
+        edit(cx, id, "ip-address", "192.0.2.3/24");
+        fake.wired(30);
+        wait(cx, |cx| page.read(cx).link.as_ref().is_none_or(|l| !l.data.connected));
+        assert_eq!(by_test_id(cx, id, "ip-address").unwrap().value.as_deref(), Some("192.0.2.3/24"));
+        assert!(profile.same_profile(page.read(cx).link.as_ref().unwrap().data.profile.as_ref().unwrap()));
+    }
+
+    #[nd::test]
+    fn a_missing_active_connection_keeps_the_draft(cx: &mut TestApp) {
+        let (fake, _) = connected();
+        let bus = bus(&fake);
+        let (page, id) = page(cx, &bus);
+        click(cx, id, "ip4");
+        choose_method(cx, id, 1);
+        edit(cx, id, "ip-address", "192.0.2.3/24");
+        let gone = zbus::zvariant::ObjectPath::try_from("/gone").unwrap();
+        fake.put(
+            fake::WIFI,
+            "org.freedesktop.NetworkManager.Device",
+            fake::Props::from([("ActiveConnection".into(), gone.into())]),
+        );
+        wait(cx, |cx| page.read(cx).error.is_some());
+        assert_eq!(by_test_id(cx, id, "ip-address").unwrap().value.as_deref(), Some("192.0.2.3/24"));
+        fake.wifi();
+        wait(cx, |cx| page.read(cx).error.is_none());
+        assert_eq!(by_test_id(cx, id, "ip-address").unwrap().value.as_deref(), Some("192.0.2.3/24"));
+    }
+
+    #[nd::test]
+    fn named_dns_servers_survive_an_address_edit(cx: &mut TestApp) {
+        let (fake, _) = connected();
+        let bus = bus(&fake);
+        let (_, id) = page(cx, &bus);
+        let dns = "2001:db8::2#resolver.example";
+        save(cx, id, "2001:db8::3/64", "2001:db8::1", dns);
+        assert!(by_test_id(cx, id, "ip-save").is_none());
+        click(cx, id, "ip6");
+        assert_eq!(by_test_id(cx, id, "ip-dns").unwrap().value.as_deref(), Some(dns));
     }
 
     #[nd::test]

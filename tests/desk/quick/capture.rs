@@ -2,7 +2,17 @@
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
+use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
+use dwerg_test::Role;
+use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::{
+    ExtImageCopyCaptureManagerV1, Options,
+};
+
 use super::*;
+use crate::{
+    protocols::capture::{Stream, opaque},
+    windows::client::App,
+};
 
 mod overview;
 
@@ -480,20 +490,32 @@ fn the_screenshot_banner_reopens_the_saved_image_and_cancel_leaves_it_alone() {
     assert!(first == saved(stage, home.path()));
 }
 
-#[test]
-fn record_then_print_covers_private_windows_on_screen_and_alone() {
-    for window in [false, true] {
-        let home = tempfile::tempdir().unwrap();
-        program_in(
-            home.path(),
-            "ffmpeg",
-            r#"
+/// Programs that record as the real ones do, and leave what they got.
+fn recorder(home: &Path) {
+    program_in(
+        home,
+        "ffmpeg",
+        r#"
 [ -z "${WAYLAND_SOCKET:-}" ]
 echo "$*" > "$HOME/args"
 cat > "$HOME/frames"
 printf video"#,
-        );
-        program_in(home.path(), "pactl", r#"echo "$1""#);
+    );
+    program_in(home, "pactl", r#"echo "$1""#);
+}
+
+fn is_recorded(home: &Path) -> bool {
+    fs::read_dir(home.join("Videos/Screencasts"))
+        .unwrap()
+        .flatten()
+        .any(|e| e.path().extension().is_some_and(|ext| ext == "mp4") && fs::read(e.path()).unwrap() == b"video")
+}
+
+#[test]
+fn record_then_print_covers_private_windows_on_screen_and_alone() {
+    for window in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        recorder(home.path());
         let desk = studio(home.path(), "1200x800");
         let stage = &desk.stage;
         stage.desk.control(&Command::Settings { toml: "apps.'org.example.Notes'.private = true".into() });
@@ -517,11 +539,7 @@ printf video"#,
             .desk
             .until("the encoder receives a frame", |r| !selecting(r) && frames.metadata().is_ok_and(|m| m.len() > 0));
         stage.key(99); // Print
-        stage.desk.until("the recording was published", |_| {
-            fs::read_dir(home.path().join("Videos/Screencasts")).unwrap().flatten().any(|e| {
-                e.path().extension().is_some_and(|ext| ext == "mp4") && fs::read(e.path()).unwrap() == b"video"
-            })
-        });
+        stage.desk.until("the recording was published", |_| is_recorded(home.path()));
         let args = fs::read_to_string(home.path().join("args")).unwrap();
         assert_eq!(args.contains("-an "), !window);
         assert_eq!(args.contains("get-default-sink.monitor"), window);
@@ -535,4 +553,125 @@ printf video"#,
         assert!(clipboard(&stage.desk).is_none());
         assert!(!selecting(&stage.desk.report()));
     }
+}
+
+/// The shell does not ask for the picture of the press that ends a recording, which is there for 3 s.
+#[test]
+fn the_press_after_the_one_that_ended_a_recording_opens_the_tool() {
+    let home = tempfile::tempdir().unwrap();
+    recorder(home.path());
+    let desk = studio(home.path(), "1200x800");
+    let screen = &desk.stage.desk;
+    begin(&desk);
+    desk.stage.key(19); // R
+    desk.stage.key(ENTER);
+    let frames = home.path().join("frames");
+    screen.until("the encoder receives a frame", |r| !selecting(r) && frames.metadata().is_ok_and(|m| m.len() > 0));
+    let stopped = screen.report().now;
+    desk.stage.press(99); // Print
+    // The encoder ends in its own time, so less of the desk's passes meanwhile than `until` lets pass.
+    let ended = (0..120).any(|_| {
+        screen.frame();
+        std::thread::sleep(ms(50));
+        is_recorded(home.path())
+    });
+    assert!(ended && !selecting(&screen.report()));
+    screen.frame();
+    assert!(screen.report().now - stopped < 2_500_000_000, "the picture of the press before is gone by itself");
+    desk.stage.press(99);
+    screen.until("the tool opens", selecting);
+    desk.stage.key(ENTER);
+    saved(&desk.stage, home.path());
+}
+
+#[test]
+fn the_recording_key_opens_the_tool_ready_to_record_and_ends_the_recording() {
+    let home = tempfile::tempdir().unwrap();
+    recorder(home.path());
+    let desk = studio(home.path(), "1200x800");
+    let screen = &desk.stage.desk;
+    let record = || crate::input::press(screen, &[29, 56, 42, 19]); // Ctrl+Alt+Shift+R
+    record();
+    screen.until("the tool opens", selecting);
+    desk.stage.key(ENTER);
+    let frames = home.path().join("frames");
+    screen.until("the encoder receives a frame", |r| !selecting(r) && frames.metadata().is_ok_and(|m| m.len() > 0));
+    record();
+    screen.until("the recording is written", |r| !selecting(r) && is_recorded(home.path()));
+    desk.stage.press(99); // Print
+    screen.until("the tool opens again", selecting);
+    desk.stage.key(ENTER);
+    saved(&desk.stage, home.path());
+}
+
+/// What the shell is told of a press of Print.
+fn printed(desk: &dwerg_test::Desk, shell: &mut App, model: &DwergDesktopV1) -> Option<u32> {
+    shell.forget();
+    crate::input::press(desk, &[99]);
+    shell.sync();
+    let event = shell.last(model, "Frozen")?;
+    event.split_once("serial: ")?.1.trim_end_matches([' ', '}']).parse().ok()
+}
+
+#[test]
+fn a_picture_taken_while_the_tool_fades_does_not_have_it() {
+    let desk = dwerg_test::Desk::start(&["320x240@60"]);
+    let mut shell = crate::windows::shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    // The pointer is in the middle, and not in the picture.
+    let corner = (0, 160, 100, 80);
+    desk.advance(ms(1_000));
+    let plain = desk.capture(1).part(corner);
+    let tool = shell.part(Role::Dialog, "screenshot", None, (320, 240));
+    shell.fill(&tool, (320, 240), crate::windows::RED);
+    tool.role.open();
+    tool.surface.commit();
+    shell.sync();
+    desk.advance(ms(1_000));
+    let open = desk.capture(1).part(corner);
+    tool.role.close();
+    shell.sync();
+    desk.frame();
+    let fades = || {
+        let now = desk.capture(1).part(corner);
+        now != plain && now != open
+    };
+    assert!(fades(), "the tool is gone before the press");
+    let serial = printed(&desk, &mut shell, &model).unwrap();
+    assert!(fades(), "the tool is gone at the press");
+    let source = model.capture_frozen(serial, &shell.handle, ());
+    let mut stream = Stream::new(shell, &source, Options::empty());
+    stream.ask(None);
+    assert!(stream.comes(&desk));
+    assert!(opaque(stream.image()).part(corner) == opaque(plain.clone()), "the fading tool is in the picture");
+    desk.advance(ms(1_000));
+    assert!(desk.capture(1).part(corner) == plain, "the desktop was not at rest before");
+}
+
+/// The shell has the source of the first press and did not copy from it yet.
+#[test]
+fn a_press_does_not_replace_a_picture_that_the_shell_has_asked_for() {
+    let desk = dwerg_test::Desk::start(&["320x240@60"]);
+    let mut shell = crate::windows::shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    shell.sync();
+    let first = printed(&desk, &mut shell, &model).unwrap();
+    let second = printed(&desk, &mut shell, &model).expect("nobody asked for the first");
+    assert_ne!(first, second);
+    let source = model.capture_frozen(second, &shell.handle, ());
+    shell.sync();
+    assert_eq!(printed(&desk, &mut shell, &model), None);
+    let copies: ExtImageCopyCaptureManagerV1 = shell.bind();
+    let session = copies.create_session(&source, Options::empty(), &shell.handle, ());
+    shell.sync();
+    assert_eq!(printed(&desk, &mut shell, &model), None);
+    let buffer = shell.buffer((320, 240), |_, _| 0);
+    let frame = session.create_frame(&shell.handle, ());
+    frame.attach_buffer(&buffer);
+    frame.capture();
+    desk.until("the copy is there", |_| {
+        shell.sync();
+        assert!(shell.last(&frame, "Failed").is_none());
+        shell.last(&frame, "Ready").is_some()
+    });
 }

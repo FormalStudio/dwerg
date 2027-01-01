@@ -73,11 +73,13 @@ It is opaque and without blur, because blur reads the game's picture.
 | Frames a second | how many of those in the last second | |
 | Slowest 1% | the time that 99 of 100 stay under, over 30 s | |
 | Worst | the longest | |
-| Hitch | longer than 25 ms, or more than twice the running median. The same as in our own lab (`dev/lab/feel`) | |
+| Hitch | longer than one and a half times what is usual around it, and by more than 3 ms. Usual is the third longest of the eight before it and the eight after it, or of the 16 nearest at the start and the end | a low rate, or one that changes. Nor the frames that stay one whole refresh longer at even distances, at least four of them, since the display shows more frames than the game makes: every fifth one at 50 a second on a display of 60. A frame that tears ends none of those. Nor one refresh that a tearing game waits after a picture of the panel, whose plane cannot change in a flip that tears. Each picture of the panel excuses one frame |
 | Click to picture | median time from a key or button to the first new picture of the game after it was sent | the whole delay. A game may need a second picture to answer, and that cannot be seen from outside. So it says "or more" |
 
+* A rate within about 0.1 frames a second of the display's has fewer than four long frames in 30 s, too few to tell them from hitches, and those count: 59.9 on a display of 60 has three.
+* `dev/lab/feel` counts by the same rule as `breaks`, beside its older numbers. It knows nothing of the panel's pictures.
 * The graph's height is 50 ms. A longer time is cut there, with its number beside it.
-* With tearing, a flip in the middle of a picture counts at the time it happened.
+* With tearing, a flip in the middle of a picture counts at the time it happened. Whether it tore is kept with each frame, so the 30 s before the game or the display goes on otherwise keep their hitches.
 * Gamepads are missing from "Click to picture". With no key and no click in 30 s the number is not there.
 * **No advice.** The panel shows and does not say why.
 

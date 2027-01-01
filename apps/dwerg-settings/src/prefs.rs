@@ -35,6 +35,52 @@ pub fn bind_scroll_keys(cx: &mut App) {
 
 struct Overflow(nd::core::WindowId, String, bool);
 
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = settings, no_json)]
+pub struct Measure(String);
+
+pub fn measure(Measure(id): &Measure, window: &mut Window, cx: &mut App) {
+    let (window, id) = (window.id(), id.clone());
+    // Both resize and action handlers borrow the window needed to inspect its children.
+    cx.defer(move |cx| {
+        let content = format!("{id}-contents");
+        let Some(view) = cx.bounds_of(window, &id) else { return };
+        let Some(child) = cx.bounds_of(window, &content) else { return };
+        let stop = child.size.height > view.size.height && {
+            let Some(tree) = cx.semantic_window(window) else { return };
+            let Some(inside) = tree.root.iter().find(|n| n.test_id.as_ref() == Some(&content)) else { return };
+            let order = cx.focus_order(window);
+            !inside.iter().any(|n| order.contains(&n.id))
+        };
+        let current = cx.try_global::<Overflow>().is_some_and(|o| o.0 == window && o.1 == id && o.2);
+        if stop != current {
+            cx.set_global(Overflow(window, id, stop));
+            cx.refresh_window(window);
+        }
+    });
+}
+
+pub fn focus_form(fields: &'static [&'static str], cx: &mut App) {
+    let Some(window) = cx.current_window() else { return };
+    cx.defer(move |cx| {
+        focus_first(window, fields, cx);
+    });
+}
+
+pub fn focus_first(window: nd::core::WindowId, fields: &[&str], cx: &mut App) -> bool {
+    let order = cx.focus_order(window);
+    for id in fields {
+        if let Some((node, _)) = cx.node_with_id(window, id)
+            && order.contains(&node)
+            && cx.focus(window, node)
+        {
+            cx.scroll_into_view(window, id);
+            return true;
+        }
+    }
+    false
+}
+
 /// The keys belong to the scroll area only while it has focus, never to its child controls.
 pub fn scroll(id: String, label: String, inside: Div) -> AnyElement {
     deferred(move |window, cx| {
@@ -42,16 +88,9 @@ pub fn scroll(id: String, label: String, inside: Div) -> AnyElement {
         let focused = scrolls && dwerg_setup_ui::navigation::has_ring(window, cx, &id);
         let content = format!("{id}-contents");
         let measure = {
-            let (id, content) = (id.clone(), content.clone());
+            let action = Measure(id.clone());
             move |_: &nd_ui::Resized, window: &mut Window, cx: &mut App| {
-                let window = window.id();
-                let Some(view) = cx.bounds_of(window, &id) else { return };
-                let Some(child) = cx.bounds_of(window, &content) else { return };
-                let over = child.size.height > view.size.height;
-                cx.set_global(Overflow(window, id.clone(), over));
-                if over != scrolls {
-                    cx.refresh_window(window);
-                }
+                cx.dispatch_action(window.id(), &action);
             }
         };
         let area = div()

@@ -1,6 +1,9 @@
 //! The window manager: what X11 windows ask for goes to the layout, and what the layout made of it goes to them.
 
-use std::{collections::BTreeMap, os::fd::OwnedFd};
+use std::{
+    collections::{BTreeMap, HashSet},
+    os::fd::OwnedFd,
+};
 
 use dwerg_layout::{Command, Edges, Level, OutputId, Point, Rect, WindowId, WindowState};
 use rustix::{
@@ -72,6 +75,15 @@ x11rb::atom_manager! {
     }
 }
 
+/// Who a window is of. To the compositor all of them are Xwayland.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum X11App {
+    /// The process at the other end of the connection.
+    Process(u32),
+    /// The connection, where Xwayland does not know that.
+    Client(u32),
+}
+
 /// Smithay's window manager with its windows. All handles into the module are in here.
 pub(super) struct Manager {
     pub wm: X11Wm,
@@ -80,6 +92,8 @@ pub(super) struct Manager {
     /// Its clients have been let in.
     pub is_open: bool,
     windows: BTreeMap<u32, Window>,
+    /// The apps that have had a window.
+    apps: HashSet<X11App>,
     /// The window that got the keyboard last.
     focused: Option<u32>,
     pub screen: Screen,
@@ -136,8 +150,8 @@ impl Manager {
         connection.maximum_request_bytes();
         let root = connection.setup().roots.first().map_or(x11rb::NONE, |screen| screen.root);
         let asks = Asks::new(connection, root)?;
-        let (windows, screen, bound) = Default::default();
-        let manager = Self { wm, atoms, asks, is_open: false, windows, focused: None, screen, bound };
+        let (windows, apps, screen, bound) = Default::default();
+        let manager = Self { wm, atoms, asks, is_open: false, windows, apps, focused: None, screen, bound };
         manager.support()?;
         Ok(manager)
     }
@@ -326,6 +340,16 @@ impl State {
         note(Some(window.set_mapped(true)));
     }
 
+    /// The mark of an icon can be known before the frame that it names and before the tray, since Smithay reads the properties
+    /// of a window when it hears of that one. So each of those has the icons looked at again.
+    fn x11_mark_known(&mut self, window: &X11Surface) {
+        self.x11_window_marked(window);
+        let Some(manager) = self.x11.manager() else { return };
+        let waits = |known: &&Window| !known.is_icon && known.surface != *window && frame_of(&known.surface).is_some();
+        let waiting: Vec<_> = manager.windows.values().filter(waits).map(|known| known.surface.clone()).collect();
+        waiting.iter().for_each(|other| self.x11_window_marked(other));
+    }
+
     /// The tray has taken a window in, or given it back.
     fn x11_window_marked(&mut self, window: &X11Surface) {
         let Some(manager) = self.x11.manager() else { return };
@@ -333,6 +357,10 @@ impl State {
         let Some(known) = manager.windows.get_mut(&window.window_id()) else { return };
         let was_icon = std::mem::replace(&mut known.is_icon, is_icon);
         let (wants_out, is_open) = (std::mem::take(&mut known.wants_out), known.id.is_some());
+        if is_icon && is_open {
+            self.unmap_x11_window(window);
+            return;
+        }
         if !was_icon || is_icon || is_open {
             return;
         }
@@ -486,6 +514,19 @@ impl State {
         let window = self.xdg.x11_window(window)?;
         let known = self.x11.manager()?.windows.get(&window)?;
         known.number
+    }
+
+    /// The app of a window that is one of X11.
+    pub(crate) fn x11_app(&self, window: WindowId) -> Option<X11App> {
+        let window = self.xdg.x11_window(window)?;
+        let manager = self.x11.server.as_ref()?.manager.as_ref()?;
+        let process = manager.windows.get(&window).and_then(|known| known.number);
+        Some(process.map_or_else(|| X11App::Client(manager.client(window)), X11App::Process))
+    }
+
+    /// Whether an app has had no window before the one that opens.
+    pub(crate) fn is_first_of_x11(&mut self, app: X11App) -> bool {
+        self.x11.manager().is_some_and(|manager| manager.apps.insert(app))
     }
 
     /// Asks a window whether its app lives, if that is one that answers.
@@ -692,6 +733,10 @@ impl XwmHandler for State {
                 process: None,
             };
             manager.windows.insert(window.window_id(), known);
+            // A mark set before Smithay subscribed to PropertyNotify is in the initial properties only.
+            if frame_of(&window).is_some() || is_tray(&window) {
+                self.x11_mark_known(&window);
+            }
             self.ask_for_x11_process(window.window_id());
         }
     }
@@ -836,7 +881,7 @@ impl XwmHandler for State {
             return self.x11_answers(&property);
         }
         if matches!(property, WmWindowProperty::StartupId) {
-            return self.x11_window_marked(&window);
+            return self.x11_mark_known(&window);
         }
         let Some(id) = self.x11_window(&window).and_then(|known| known.id) else { return };
         match property {
@@ -953,12 +998,16 @@ impl XwmHandler for State {
         self.x11_window_taken(&window, None);
     }
 
-    /// All X11 apps are one Wayland client, so one of them may bring a window to the front while any of them is in use.
+    /// An app brings a window of its own to the front while it is the one in use.
     fn active_window_request(&mut self, _: XwmId, window: X11Surface, _: u32, _: Option<X11Surface>) {
         let Some(id) = self.laid_x11_window(&window) else { return };
-        let used = self.desktop.layout().focus();
+        let (used, own) = (self.desktop.layout().focus(), self.app_of_window(id));
         // A click on its icon in the bar says that the user wants it.
-        if self.is_what_icon_opens(&window) || used.is_none_or(|used| self.xdg.x11_window(used).is_some()) {
+        let is_icons = self.is_what_icon_opens(&window);
+        if !is_icons && self.is_waiting(id) {
+            return;
+        }
+        if is_icons || used.is_none_or(|used| self.app_of_window(used) == own) {
             self.apply_for_an_app(Command::ActivateWindow(id));
         } else {
             self.ask_for_attention(id);

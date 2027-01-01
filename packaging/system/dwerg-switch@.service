@@ -5,6 +5,7 @@ After=systemd-user-sessions.service systemd-logind.service dwerg-curtain.service
 StartLimitIntervalSec=0
 
 [Service]
+ExecStartPre=-/usr/bin/install -d -m0700 -o dwerg-greeter /run/dwerg-switch
 ExecStart=/usr/bin/greetd --config /etc/dwerg/switch.toml
 # greetd ends with a failure when its login screen has let nobody in, which is so each time somebody goes back to a session
 # that is open.

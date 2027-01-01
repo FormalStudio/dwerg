@@ -41,6 +41,27 @@ const REFUSES: Duration = Duration::from_secs(1);
 /// What is behind the lock's surfaces, and there without them.
 pub(crate) const PLAIN: Color = Color { r: 0., g: 0., b: 0., a: 1. };
 
+/// What locks the session, for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// Nobody was there, and the displays went dark.
+    Idle,
+    /// The keys for it.
+    Key,
+    /// The user asked the shell for it.
+    Shell,
+    /// The same for logind, as `loginctl lock-session` does.
+    Logind,
+    /// A program on the session's bus, which knows GNOME's lock.
+    Bus,
+    /// The machine is about to sleep.
+    Sleep,
+    /// The lid was closed.
+    Lid,
+    /// The screensaver began.
+    Screensaver,
+}
+
 /// Whether the session is locked, and what it takes to unlock it.
 #[derive(Default)]
 pub struct Lock {
@@ -112,17 +133,26 @@ impl State {
 
     /// Locks the session, for a key, the time without one, or a sleep. Without a program that could unlock it again nothing
     /// is locked, since nobody would come back in.
-    pub fn lock(&mut self) {
+    pub fn lock(&mut self, why: Why) {
+        if self.lock_at_once() {
+            tracing::info!(reason = ?why, "the session is locked");
+        }
+    }
+
+    /// False when it is so already, or cannot be.
+    fn lock_at_once(&mut self) -> bool {
         if let Some(end) = &mut self.lock.ending {
             end.locked = true;
         }
         if !self.has_lock() {
-            return;
+            return false;
         }
         self.cut_passage();
-        if self.begin_lock() {
+        let begins = self.begin_lock();
+        if begins {
             self.start_lock_after_black();
         }
+        begins
     }
 
     /// Begins as the login screen, which is a lock that nothing is behind.
@@ -131,7 +161,7 @@ impl State {
             return Err(Error::Greeter);
         }
         self.lock.greets = true;
-        self.lock();
+        self.lock_at_once();
         Ok(())
     }
 
@@ -148,7 +178,7 @@ impl State {
     }
 
     /// The same for a user who asked for it, with the motion. The hands are taken from the session at once.
-    pub(crate) fn lock_slowly(&mut self) {
+    pub(crate) fn lock_slowly(&mut self, why: Why) {
         if let Some(end) = &mut self.lock.ending {
             end.locked = true;
             return;
@@ -157,8 +187,9 @@ impl State {
             return;
         }
         if !self.can_pass() {
-            return self.lock();
+            return self.lock(why);
         }
+        tracing::info!(reason = ?why, "the session is locked");
         self.begin_leaving();
         self.start_lock();
     }
@@ -318,7 +349,8 @@ impl State {
     /// Has an eye on the displays that may still have the session on them.
     fn watch_covers(&mut self) {
         let Some(covers) = &self.lock.covers else { return };
-        let owes = |output: &OutputId| self.owes_lock(*output) && !self.is_off(*output);
+        let here = !self.backend.is_away();
+        let owes = |output: &OutputId| here && self.owes_lock(*output) && !self.is_off(*output);
         // One that its driver does not switch off has been asked once, and that is all there is to do.
         let owing = self.outputs.lit().into_iter().filter(|output| owes(output) && !covers.put_out.contains(output));
         let mut late: BTreeMap<_, _> = owing.map(|output| (output, covers.late.get(&output).copied())).collect();
@@ -337,7 +369,7 @@ impl State {
 
     fn shows_no_lock(&mut self, output: OutputId) {
         // While another session has the displays nothing can be shown, and nothing of this one is.
-        let seen = self.backend.shows(output);
+        let seen = !self.backend.is_away() && self.backend.shows(output);
         let Some(covers) = &mut self.lock.covers else { return };
         covers.late.remove(&output);
         if seen {

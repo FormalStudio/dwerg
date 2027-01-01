@@ -205,7 +205,7 @@ pub struct Details {
     made: Option<(String, OwnedObjectPath)>,
     form: Option<Entity<Form>>,
     proxy: Option<Entity<proxy::Draft>>,
-    focus_proxy: bool,
+    focus_form: bool,
     step: Option<Step>,
     error: Option<&'static str>,
     cancel: Option<async_channel::Sender<()>>,
@@ -223,7 +223,7 @@ impl Details {
             made: None,
             form: None,
             proxy: None,
-            focus_proxy: false,
+            focus_form: false,
             step: None,
             error: None,
             cancel: None,
@@ -253,7 +253,7 @@ impl Details {
                                     })
                                     .detach();
                                     this.proxy = Some(draft);
-                                    this.focus_proxy = true;
+                                    this.focus_form = true;
                                 }
                                 Err(_) => this.error = Some("Couldn’t read the proxy settings."),
                             }
@@ -293,6 +293,7 @@ impl Details {
         let form = Form::new(network, self.saved.as_ref().map(|s| profile(&s.value)), self.password.clone(), cx);
         cx.observe(&form, |_, _, cx| cx.notify()).detach();
         self.form = Some(form);
+        self.focus_form = true;
     }
 
     pub fn done(&self) -> bool {
@@ -348,11 +349,20 @@ impl Details {
     }
 
     pub fn page(&mut self, narrow: bool, reduced: bool, back: Back, cx: &mut Context<Self>) -> AnyElement {
+        let focus = std::mem::take(&mut self.focus_form);
+        if focus {
+            let fields: &[_] = match self.target {
+                Edit::Hidden => &["wifi-name"],
+                Edit::Enterprise(_) => &[join::IDENTITY],
+                Edit::Connection(_) => &["ip-address", "ip-dns"],
+                Edit::Proxy => &["proxy-url", "proxy-http-host"],
+            };
+            prefs::focus_form(fields, cx);
+        }
         if let (Edit::Connection(target), Some(link)) = (&self.target, &self.link) {
             return link.page(target, narrow, self.error, self.model.as_ref(), cx);
         }
         if let Some(proxy) = &self.proxy {
-            let focus = std::mem::take(&mut self.focus_proxy);
             let proxy = proxy.clone();
             return deferred(move |window, cx| {
                 if focus {
@@ -655,6 +665,7 @@ mod tests {
         };
         read(cx, &bus);
         assert!(cx.node_with_id(id, "network-reload").is_none());
+        assert_eq!(cx.focused(id), Some(cx.node_with_id(id, join::IDENTITY).unwrap().0));
         for (field, value) in
             [(join::IDENTITY, "mira"), ("wifi-server", "campus.example.org"), (join::PASSWORD, "office secret")]
         {
@@ -685,6 +696,40 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             self.0.update(cx, |state, cx| state.row(cx))
         }
+    }
+
+    #[nd::test]
+    fn hotspot_details_focus_the_name_past_an_open_wifi_password(cx: &mut TestApp) {
+        struct Networks(Entity<Sharing>);
+        impl Render for Networks {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                v_flex()
+                    .child(secure_field(join::PASSWORD).label("Wi-Fi Password"))
+                    .child(self.0.update(cx, |state, cx| state.row(cx)))
+            }
+        }
+        let machine = Fake::start();
+        machine.wifi();
+        let connection = bus(&machine);
+        let window = cx.open_window_with(WindowOptions::main("network"), move |_, cx| {
+            cx.new(|cx| {
+                let state = cx.new(|_| Sharing { bus: Some(connection), checked: true, ..Sharing::default() });
+                cx.observe(&state, |_, _, cx| cx.notify()).detach();
+                Networks(state)
+            })
+        });
+        cx.run_until_idle();
+        let id = window.id();
+        assert!(cx.focus_id(id, join::PASSWORD));
+        click(cx, id, "hotspot-details");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while cx.node_with_id(id, "hotspot-name").is_none() {
+            assert!(Instant::now() < deadline, "hotspot details did not open");
+            nd::system::run_pending(cx);
+            cx.run_until_idle();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(cx.focused(id), Some(cx.node_with_id(id, "hotspot-name").unwrap().0));
     }
 
     #[nd::test]

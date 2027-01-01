@@ -55,6 +55,13 @@ Version 9 adds `recording_source(output, window)`. Zero selects the output, othe
 The shell requests each video frame through this source with cursor painting. The compositor applies the same privacy
 covers as a remote share. If the compositor predates version 9, the shell refuses to record.
 
+With `privacy.hide-now-playing`, which is on by default, video has the bar without what plays. That is every frame of a recording, of a
+portal cast and of any other program that copies the display. The compositor leaves out each `bar_item` and `popup` whose name begins with
+`now-playing`, with their parts under the notch, and the picture of the panel where the button is: from `now-playing-cover` to `now-playing-spectrum`, with the space that
+the shell has around them. The panel's `solid` parts stay, so the background of the bar shows there. The bars say with their parts that
+something plays. A still has it all: the screenshot of the shell and the one of the portal. `wlr-screencopy` does not tell a still from
+video, so its pictures have none of it. Mirrored displays keep it.
+
 Version 6 adds `frozen(name, output, serial)` for a screenshot shortcut. The compositor draws the display at the key press, including a gesture in progress. The shell asks for that frame with `capture_frozen(serial)` and copies it through the same image-copy protocol. One display image can wait for up to three seconds. Another press on the same display replaces an image that the shell has not asked for, and the new one answers to both serials. Locking or removing the output discards it. A local image cannot be collected during sharing. Quick Settings still closes before its own capture.
 
 ## Optional Dwindle provider
@@ -203,6 +210,11 @@ preview through every motion. The surface lies over the dash, the search and the
 The shell asks `xdg_activation_v1` for a token before it starts an app, and gives it to the app. It names the app and no press. A token that
 the shell's own client asked for is good without a serial, since the shell starts nothing unless the user asked for it, with a key as well
 as with the pointer. Without the global the app starts without a token.
+
+The token of an app that the dash starts also names the dash's surface (`set_surface`), with a click, a key or its menu. The first window
+that comes with a token opens on the display of the surface that it names, wherever the pointer is by then. That holds for the token of any
+app. Without a token or a surface, or when the surface or its display is gone, it opens on the display with the pointer. What the window asks
+for itself, a rule and a place that is restored come before the token.
 
 ## Opening from an icon
 

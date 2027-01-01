@@ -5,6 +5,7 @@
 use std::{
     collections::BTreeMap,
     sync::{Mutex, PoisonError},
+    time::Instant,
 };
 
 use dwerg_render::DeviceId;
@@ -22,7 +23,7 @@ use smithay::{
     },
     utils::Rectangle,
     wayland::{
-        compositor::{Cacheable, SurfaceAttributes, SurfaceData, with_states},
+        compositor::{Cacheable, SurfaceAttributes, SurfaceData, is_sync_subsurface, with_states},
         dmabuf::get_dmabuf,
     },
 };
@@ -30,14 +31,18 @@ use smithay::{
 use super::{
     mapped::can_reach,
     root_of,
-    upload::{Cell, Order, Piece, Textures, Worker, damage, finish},
+    upload::{Cell, Order, Piece, Textures, UnderWay, Worker, damage, finish},
     ways::{Failure, Faults, Take, Ways as Tries, readable},
 };
 use crate::State;
 
 /// The pictures of a commit that the thread takes to other GPUs.
 #[derive(Clone, Default)]
-struct Copied(Vec<(DeviceId, Cell)>);
+struct Copied {
+    /// Of that commit. None when the thread has nothing of it.
+    number: Option<u64>,
+    cells: Vec<(DeviceId, Cell)>,
+}
 
 impl Cacheable for Copied {
     fn commit(&mut self, _: &DisplayHandle) -> Self {
@@ -67,6 +72,8 @@ pub(super) struct Copying {
     dmabuf: Dmabuf,
     to: Vec<Copy>,
     faults: Faults,
+    /// When the thread was told of it.
+    told: Instant,
 }
 
 struct Copy {
@@ -86,7 +93,7 @@ pub(crate) fn forget(surface: &WlSurface) {
     with_states(surface, |states| {
         with_ways(states, |ways| ways.iter_mut().for_each(|way| way.textures = Textures::default()));
         if states.cached_state.has::<Copied>() {
-            states.cached_state.get::<Copied>().pending().0.clear();
+            *states.cached_state.get::<Copied>().pending() = Copied::default();
         }
     });
 }
@@ -103,14 +110,25 @@ pub(super) fn trim(states: &SurfaceData) -> bool {
     with_ways(states, |ways| ways.iter_mut().fold(false, |any, way| way.textures.trim() | any)).unwrap_or_default()
 }
 
+/// The commits of which the thread has a picture: the one that counts, and the last one that there is.
+pub(super) fn commits(surface: &WlSurface) -> (Option<u64>, Option<u64>) {
+    with_states(surface, |states| {
+        if !states.cached_state.has::<Copied>() {
+            return (None, None);
+        }
+        let mut copied = states.cached_state.get::<Copied>();
+        (copied.current().number, copied.pending().number)
+    })
+}
+
 /// Lets go of the pictures of a surface on a GPU that shows it no more.
 pub(super) fn leave(surface: &WlSurface, device: DeviceId) {
     with_states(surface, |states| {
         with_ways(states, |ways| ways.retain(|way| way.to != device));
         if states.cached_state.has::<Copied>() {
             let mut copied = states.cached_state.get::<Copied>();
-            copied.pending().0.retain(|(to, _)| *to != device);
-            copied.current().0.retain(|(to, _)| *to != device);
+            copied.pending().cells.retain(|(to, _)| *to != device);
+            copied.current().cells.retain(|(to, _)| *to != device);
         }
     });
 }
@@ -137,7 +155,9 @@ impl State {
             forget(surface);
             return false;
         };
-        self.surfaces.uploads.later.insert(number, copying);
+        let Some(client) = surface.client() else { return false };
+        let commit = UnderWay::new(number, surface, client, is_sync_subsurface(surface));
+        self.surfaces.uploads.later.insert(number, (commit, copying));
         true
     }
 
@@ -178,19 +198,20 @@ impl State {
                 to
             })?;
             let cells = to.iter().map(|copy| (copy.to, copy.cell.clone())).collect();
-            states.cached_state.get::<Copied>().pending().0 = cells;
+            *states.cached_state.get::<Copied>().pending() = Copied { number: Some(number), cells };
             Some(to)
         })?;
-        Some(Copying { number, from, dmabuf, to, faults: self.surfaces.faults })
+        let faults = self.surfaces.faults;
+        Some(Copying { number, from, dmabuf, to, faults, told: Instant::now() })
     }
 
     /// The buffer of a commit that is held back can be read, and the commit counts once it is where it is to be seen.
-    pub(crate) fn buffer_readable(&mut self, number: u64, surface: &WlSurface) {
-        let copying = self.surfaces.uploads.later.remove(&number);
-        let sent = copying.zip(surface.client()).is_some_and(|(copying, client)| {
+    pub(crate) fn buffer_readable(&mut self, number: u64) {
+        let later = self.surfaces.uploads.later.remove(&number);
+        let sent = later.is_some_and(|(commit, copying)| {
             let Some(thread) = &self.surfaces.uploads.thread else { return false };
-            thread.push(Order::Copy(copying));
-            self.goes_with_thread(number, surface, client);
+            thread.push(Order::Copy(Copying { told: Instant::now(), ..copying }));
+            self.goes_with_thread(commit);
             true
         });
         if !sent {
@@ -210,7 +231,7 @@ impl State {
                 return None;
             }
             let mut copied = states.cached_state.get::<Copied>();
-            let cell = copied.current().0.iter().find(|(to, _)| *to == device).map(|(_, cell)| cell.clone())?;
+            let cell = copied.current().cells.iter().find(|(to, _)| *to == device).map(|(_, cell)| cell.clone())?;
             cell.get().cloned()
         })
     }
@@ -223,10 +244,14 @@ impl Copying {
 
     /// On the thread. What fails stays empty, and the main thread does it again.
     pub(super) fn run(self, renderers: &mut BTreeMap<DeviceId, GlesRenderer>, worker: &Worker, ways: &mut Tries) {
-        let Self { from, dmabuf, faults, to: copies, .. } = self;
+        let Self { number, from, dmabuf, faults, told, to: copies, .. } = self;
         for Copy { to, texture, pieces, cell } in copies {
             let take = Take { from, to, dmabuf: &dmabuf, texture, pieces: &pieces, faults };
-            match ways.take(renderers, worker, &take) {
+            let began = Instant::now();
+            let taken = ways.take(renderers, worker, &take);
+            let (waited, took) = (began - told, began.elapsed());
+            tracing::trace!(number, ?from, ?to, ?waited, ?took, "a picture was taken over");
+            match taken {
                 Ok(Some(texture)) => drop(cell.set(texture)),
                 Ok(None) => {}
                 Err(error) => {

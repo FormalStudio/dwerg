@@ -329,7 +329,6 @@ struct Card {
     fd: DrmDeviceFd,
     /// The one it is drawn with, for as long as the card is open. What clients have shared with it is known to no other.
     drawn: DrmDeviceFd,
-    id: Dev,
     /// Away while the `display` thread makes a display ready, or takes the card back from another session.
     device: Option<Box<DrmDevice>>,
     /// Its place in the event loop.
@@ -397,7 +396,7 @@ fn describe(device: DeviceId, monitor: &Monitor, id: OutputId, mode: &Mode) -> O
 
 impl Card {
     fn new(device: DeviceId, opened: Opened, handle: &LoopHandle<'static, State>) -> Result<Self, calloop::Error> {
-        let Opened { shows: Shows { fd, id, device: mut drm, flips, gbm }, formats, node, readable, renderer } = opened;
+        let Opened { shows: Shows { fd, device: mut drm, flips, gbm, .. }, formats, node, readable, renderer } = opened;
         let flips = Self::listen(device, flips, handle);
         #[cfg(feature = "test-control")]
         let flips = flips.and_then(|flips| match work::trouble::gpu() {
@@ -413,7 +412,6 @@ impl Card {
             driver: driver(&fd),
             drawn: fd.clone(),
             fd,
-            id,
             device: Some(drm),
             flips,
             gbm,
@@ -459,10 +457,10 @@ impl Card {
         shows: Shows,
         handle: &LoopHandle<'static, State>,
     ) -> Result<(), calloop::Error> {
-        let Shows { fd, id, device: mut drm, flips, gbm } = shows;
+        let Shows { fd, device: mut drm, flips, gbm, .. } = shows;
         let flips = Self::listen(device, flips, handle).inspect_err(|_| drm.pause())?;
         handle.remove(std::mem::replace(&mut self.flips, flips));
-        (self.fd, self.id, self.gbm, self.device) = (fd, id, gbm, Some(drm));
+        (self.fd, self.gbm, self.device) = (fd, gbm, Some(drm));
         (self.refusals, self.is_unfit) = (0, false);
         Ok(())
     }
@@ -1329,7 +1327,7 @@ impl Backend for Tty {
 
     fn plane(&self, output: OutputId) -> Option<Plane> {
         let screen = self.displays.screens().find(|screen| screen.info.id == output)?;
-        Some(Plane { node: self.cards.get(&screen.info.device)?.id, formats: screen.scanout.clone() })
+        Some(Plane { formats: screen.scanout.clone() })
     }
 
     fn plan(&mut self, wanted: &[Wanted], now: Time) -> Vec<Schedule> {
@@ -1588,10 +1586,10 @@ impl Backend for Tty {
         Ok(renderer.read(&mut copy)?)
     }
 
-    fn game_display(&self, output: OutputId) -> (String, String, bool) {
+    fn game_display(&self, output: OutputId, drawn_on: Option<DeviceId>) -> (String, String, bool) {
         let screen = self.displays.screens().find(|screen| screen.info.id == output);
-        let card = screen.and_then(|s| self.cards.get(&s.info.device));
-        let place = screen.and_then(|s| self.places.iter().find(|p| p.now == Now::Open(s.info.device)));
+        let card = drawn_on.and_then(|device| self.cards.get(&device));
+        let place = drawn_on.and_then(|device| self.places.iter().find(|p| p.now == Now::Open(device)));
         let name = place.and_then(|p| p.path.file_name()?.to_str()).unwrap_or_default();
         (card.map(|c| c.driver.clone()).unwrap_or_default(), name.into(), screen.is_some_and(|s| s.tore))
     }

@@ -360,7 +360,7 @@ fn main() {
             _ => devices.push(device(devices.len() + 40, name, value)),
         }
     }
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_platform::application().with_quit_mode(dwerg_ui::gpui::QuitMode::Explicit).run(move |cx: &mut App| {
         let (settings, changes) = dwerg_shell::settings::read(&file, None);
         let desktop = cx.new(|_| Desktop::default());
         let sound = if has_sound { Sound::start(cx) } else { sound(devices, app, cx) };
@@ -452,27 +452,32 @@ fn main() {
             })
             .detach();
         }
-        if let Some(helper) = std::env::var_os("STAGE_POLKIT_HELPER") {
-            let places = Places { bus: std::env::var("STAGE_SYSTEM_BUS").ok(), helper: helper.into() };
-            let desktop = desktop.clone();
-            shell.update(cx, |shell, cx| {
-                shell.after_panels(cx, move |cx| {
-                    dialogs::auth::start(desktop, places, cx).expect("a dialog");
-                })
-            });
+        let case = variable("STAGE_DIALOG");
+        let agents = std::env::var_os("STAGE_AGENTS").is_some();
+        let helper = std::env::var_os("STAGE_POLKIT_HELPER");
+        if agents && helper.is_some() {
+            cx.observe(&desktop, |desktop, cx| {
+                let desktop = desktop.read(cx);
+                if desktop.outputs.is_empty() && desktop.is_proving() {
+                    tracing::info!("polkit is waiting for a display");
+                }
+            })
+            .detach();
         }
-        if let Some(case) = variable("STAGE_DIALOG") {
-            let desktop = desktop.clone();
-            shell.update(cx, |shell, cx| {
-                let apps = shell.apps();
-                shell.after_panels(cx, move |cx| questions::show(case, desktop, machine, apps, cx));
-            });
-        } else if std::env::var_os("STAGE_AGENTS").is_some() {
+        if case.is_some() || agents || helper.is_some() {
             let desktop = desktop.clone();
             shell.update(cx, |shell, cx| {
                 let apps = shell.apps();
                 shell.after_panels(cx, move |cx| {
-                    drop(dialogs::ask::start(desktop, machine, apps, cx).expect("a dialog"))
+                    if let Some(case) = case {
+                        questions::show(case, desktop.clone(), machine, apps, cx);
+                    } else if agents {
+                        dialogs::ask::start(desktop.clone(), machine, apps, cx);
+                    }
+                    if let Some(helper) = helper {
+                        let places = Places { bus: std::env::var("STAGE_SYSTEM_BUS").ok(), helper: helper.into() };
+                        dialogs::auth::start(desktop, places, cx);
+                    }
                 });
             });
         }

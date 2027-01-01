@@ -27,6 +27,9 @@ use crate::{
 
 const RED: u32 = 0xffe0_1b24;
 const OLED: &str = "[[display]]\nconnector = \"HEADLESS-1\"\noled = true\n[power]\nscreensaver-style = 'blank'\n";
+/// The text of the default one moves with every frame, and a clock that stands still for each of them makes minutes of it.
+/// `saver.rs` has the tests of the pictures.
+const NO_PICTURE: &str = "power.screensaver-style = 'blank'";
 
 fn settings(desk: &Desk, toml: &str) {
     desk.control(&Command::Settings { toml: toml.into() });
@@ -161,7 +164,7 @@ fn the_settings_say_after_how_long_and_whether_it_locks() {
 
 #[test]
 fn a_display_that_comes_while_all_are_off_stays_off_until_somebody_is_there() {
-    let desk = start(&["640x480"], "");
+    let desk = start(&["640x480"], NO_PICTURE);
     wait(&desk, 301);
     desk.control(&Command::Connect { output: "800x600".into() });
     wait(&desk, 1);
@@ -276,7 +279,7 @@ fn a_paused_game_holds_a_display_that_is_no_oled() {
 
 #[test]
 fn nothing_holds_the_displays_of_a_locked_session() {
-    let desk = start(&["640x480"], "");
+    let desk = start(&["640x480"], NO_PICTURE);
     let mut app = app(&desk);
     film(&desk, &mut app, "org.example.Player");
     desk.control(&Command::Lock(true));
@@ -285,8 +288,25 @@ fn nothing_holds_the_displays_of_a_locked_session() {
 }
 
 #[test]
+fn an_inhibitor_of_loginds_holds_the_displays_until_it_goes_or_the_session_is_locked() {
+    let desk = start(&["640x480"], NO_PICTURE);
+    desk.control(&Command::HoldIdle(true));
+    wait(&desk, 400);
+    assert_eq!(on(&desk), [true]);
+    desk.control(&Command::HoldIdle(false));
+    wait(&desk, 301);
+    assert_eq!(on(&desk), [false]);
+
+    let desk = start(&["640x480"], NO_PICTURE);
+    desk.control(&Command::HoldIdle(true));
+    desk.control(&Command::Lock(true));
+    wait(&desk, 301);
+    assert_eq!(on(&desk), [false]);
+}
+
+#[test]
 fn the_user_keeps_the_machine_awake_for_a_time_or_for_good() {
-    let desk = start(&["640x480"], "");
+    let desk = start(&["640x480"], NO_PICTURE);
     let mut shell = shell(&desk);
     let desktop: DwergDesktopV1 = shell.shell.clone().unwrap().get_desktop(&shell.handle, ());
     shell.sync();
@@ -361,7 +381,7 @@ fn a_program_hears_that_nobody_was_there_and_that_somebody_is() {
 
 #[test]
 fn a_program_that_asks_for_a_million_is_ended_or_not_heard() {
-    let desk = start(&["640x480"], "");
+    let desk = start(&["640x480"], NO_PICTURE);
     let mut greedy = app(&desk);
     let notifier = greedy.bind::<ExtIdleNotifierV1>();
     for _ in 0..300 {

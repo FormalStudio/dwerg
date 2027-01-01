@@ -1121,20 +1121,37 @@ fn every_output_has_room_for_the_dash() {
 }
 
 #[test]
-fn the_next_workspace_of_a_column_is_never_beside_the_dash_of_another_output() {
+fn the_workspaces_beside_one_in_a_column_are_whole_and_clear_of_the_dash_on_every_output() {
     let tiling = Tiling { vertical: vec!["free"], ..Tiling::default() };
-    let mut desktop = desktop(2, Rules { tiling, ..rules(Count::Fixed(3), Displays::Together) });
-    for (width, height) in [(960., 640.), (1920., 1080.), (1080., 1920.), (640., 360.)] {
-        let rect = |raw: u32| Rect::new(f64::from(raw - 1) * width, 0., width, height);
-        desktop.apply(Command::SetOutputs([1, 2].map(|raw| Output { rect: rect(raw), ..output(raw) }).to_vec()));
-        for active in row(&desktop, 2) {
-            desktop.apply(Command::ActivateWorkspace(active));
-            for view in [View::Windows, View::Apps] {
-                let placement = desktop.placement(o(2), view);
-                assert_eq!(placement.workspaces.len(), 3);
-                for (id, card) in placement.workspaces {
-                    let above = card.y + card.height < placement.dash.y;
-                    assert!(above || id != active && card.y >= height, "{width} x {height}: {card:?}");
+    for count in [2, 3] {
+        let rules = Rules { tiling: tiling.clone(), ..rules(Count::Fixed(count), Displays::Together) };
+        let mut desktop = desktop(2, rules);
+        for (width, height) in [(960., 640.), (1920., 1080.), (1080., 1920.), (3440., 1440.), (640., 360.)] {
+            let rect = |raw: u32| Rect::new(f64::from(raw - 1) * width, 0., width, height);
+            let bar = Insets { top: 32., ..Insets::default() };
+            let all = [1, 2].map(|raw| Output { rect: rect(raw), reserved: bar, bar, ..output(raw) });
+            desktop.apply(Command::SetOutputs(all.to_vec()));
+            for (raw, at) in [1, 2].into_iter().flat_map(|raw| (0..count as usize).map(move |at| (raw, at))) {
+                desktop.apply(Command::ActivateWorkspace(row(&desktop, raw)[at]));
+                let placement = desktop.placement(o(raw), View::Windows);
+                let what = format!("{at} of {count} on {raw}, {width} x {height}: {placement:?}");
+                let above = placement.strip.as_ref().map_or(placement.search, |strip| strip.rect);
+                let top = bar.top.max(above.y + above.height);
+                let cards: Vec<_> = placement.workspaces.iter().map(|(_, card)| *card).collect();
+                assert!(cards[at].height > height * 0.17, "{what}");
+                for (i, card) in cards.iter().enumerate() {
+                    match i.abs_diff(at) {
+                        0 => assert!(card.y >= top && card.y + card.height < placement.dash.y, "{what}"),
+                        1 => {
+                            assert!(card.y >= top && card.y + card.height < placement.dash.y, "{what}");
+                            assert!(card.height >= height * 0.025 && card.width >= width * 0.025, "{what}");
+                            assert!((card.center().x - cards[at].center().x).abs() < 0.01, "{what}");
+                            let apart = (card.center().y - cards[at].center().y).abs();
+                            assert!(apart - (card.height + cards[at].height) / 2. >= 20., "{what}");
+                        }
+                        // The one after that is not half behind the dash.
+                        _ => assert!(card.y >= height || card.y + card.height < top, "{what}"),
+                    }
                 }
             }
         }

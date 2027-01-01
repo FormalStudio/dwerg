@@ -370,6 +370,7 @@ fn only_the_last_connection_of_the_lock_ends_it() {
 #[test]
 fn after_three_wrong_tries_each_waits_longer_and_nobody_for_more_than_a_minute() {
     let desk = Desk::start(&["640x480"]);
+    desk.control(&Command::Settings { toml: "power.screensaver-style = 'blank'".into() });
     let lock_of = |desk: &Desk| {
         let app = App::new(desk.connect_as(Client::Lock).connection.clone());
         let object = app.shell.as_ref().unwrap().get_lock(&app.handle, ());
@@ -486,6 +487,27 @@ fn a_frame_that_is_held_back_does_not_count() {
     }
     point(&desk, 50., 5.);
     desk.advance(ms(40));
+    assert_eq!(desk.report().locked, (true, true));
+}
+
+#[test]
+fn a_display_owes_the_lock_only_while_the_session_has_the_seat() {
+    let desk = Desk::start(&["640x480+fails=2x20"]);
+    let mut app = app(&desk);
+    secret(&desk, &mut app);
+    desk.advance(ms(1000));
+    lock(&desk);
+    desk.advance(ms(800));
+    desk.control(&Command::Away(true));
+    desk.advance(ms(2300));
+    let error = "a display does not show the lock";
+    assert!(!desk.log().contains(error));
+    assert_eq!(desk.report().locked, (true, false));
+    desk.control(&Command::Away(false));
+    desk.advance(ms(950));
+    assert!(!desk.log().contains(error));
+    desk.advance(ms(150));
+    assert!(desk.log().contains(error));
     assert_eq!(desk.report().locked, (true, true));
 }
 
@@ -857,4 +879,65 @@ fn a_switch_failure_leaves_the_notes_above_the_short_keyboard() {
         let path = format!("artifacts/golden/shell/{}/lock-switch-short.png", std::env::consts::ARCH);
         dwerg_test::golden::write(&dwerg_test::root().join(path), &frame).unwrap();
     });
+}
+
+#[test]
+fn a_lock_asked_for_off_the_seat_takes_input_and_covers_the_first_frames_back() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut app = app(&desk);
+    secret(&desk, &mut app);
+    overlay(&mut app, 1);
+    desk.advance(ms(1000));
+    for output in [1, 2] {
+        assert!(!is_black(&desk.capture(output)));
+    }
+    desk.control(&Command::Away(true));
+    lock(&desk);
+    app.sync();
+    app.forget();
+    for away in [true, false] {
+        if !away {
+            desk.control(&Command::Away(false));
+        }
+        point(&desk, 80., 80.);
+        button(&desk, true);
+        button(&desk, false);
+        tap(&desk, A);
+        app.sync();
+        assert_eq!(app.order(&[app.pointer.id(), app.keyboard.id()]), [""; 0]);
+    }
+    desk.frame();
+    for output in [1, 2] {
+        assert!(is_black(&desk.capture(output)));
+    }
+}
+
+#[test]
+fn the_window_does_not_inherit_enter_from_the_lock() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    secret(&desk, &mut app);
+    lock(&desk);
+    let mut screen = App::new(desk.connect_as(Client::Lock).connection.clone());
+    let lock = screen.shell.as_ref().unwrap().get_lock(&screen.handle, ());
+    let part = screen.part(Role::Lock, "", Some(0), (0, 0));
+    screen.fill(&part, SIZE, GREEN);
+    desk.frame();
+    app.sync();
+    app.forget();
+    key(&desk, ENTER, true);
+    screen.sync();
+    assert!(screen.last(&screen.keyboard, "Key {").is_some());
+    lock.unlock();
+    screen.sync();
+    desk.advance(ms(1000));
+    app.sync();
+    let entered = app.last(&app.keyboard, "Enter");
+    assert!(entered.is_some_and(|enter| enter.contains("keys: []")), "{entered:?}");
+    key(&desk, ENTER, false);
+    app.sync();
+    assert!(app.last(&app.keyboard, "Key {").is_none());
+    tap(&desk, ENTER);
+    app.sync();
+    assert_eq!(app.told(&app.keyboard).iter().filter(|e| e.starts_with("Key {")).count(), 2);
 }

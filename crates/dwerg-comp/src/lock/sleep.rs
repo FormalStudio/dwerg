@@ -7,6 +7,7 @@ use dwerg_anim::Time;
 use dwerg_protocol::server::dwerg_lock_v1::DwergLockV1;
 use dwerg_settings::{Action, Lid, PowerButton};
 
+use super::Why;
 use crate::{State, TimerId, backend::OutputInfo, bus::Sleep, idle::battery};
 
 /// How long nothing is heard of a hand before the machine sleeps, and how often logind is asked after that whether it still
@@ -69,7 +70,7 @@ impl State {
             return self.next_in_sleep(FALLS_ASLEEP, Self::ask_about_sleep);
         }
         self.woke();
-        self.lock();
+        self.lock(Why::Sleep);
         // The kernel lets go of what is held when it goes to sleep, which looks like a hand.
         self.close_devices();
         let next = self.after(FALLS_ASLEEP, Self::ask_about_sleep);
@@ -184,10 +185,10 @@ impl State {
         match what {
             // logind does it when the lid is alone.
             Lid::Suspend if self.has_monitor() || self.usual_sleep() != Sleep::Suspend => {
-                self.fall_asleep(self.usual_sleep());
+                self.fall_asleep(self.usual_sleep(), Why::Lid);
             }
-            Lid::Hibernate => self.fall_asleep(Sleep::Hibernate),
-            Lid::Suspend | Lid::Lock => self.lock(),
+            Lid::Hibernate => self.fall_asleep(Sleep::Hibernate, Why::Lid),
+            Lid::Suspend | Lid::Lock => self.lock(Why::Lid),
             Lid::Nothing => {}
         }
     }
@@ -219,7 +220,7 @@ impl State {
             return;
         }
         if is_loginds && self.lid.closed {
-            self.lock();
+            self.lock(Why::Lid);
         }
         self.tell_bus(|bus| bus.lid_is_yours(is_loginds));
     }
@@ -294,8 +295,8 @@ impl State {
             return;
         }
         match self.settings.power.button {
-            PowerButton::Suspend => self.fall_asleep(self.usual_sleep()),
-            PowerButton::Hibernate => self.fall_asleep(Sleep::Hibernate),
+            PowerButton::Suspend => self.fall_asleep(self.usual_sleep(), Why::Sleep),
+            PowerButton::Hibernate => self.fall_asleep(Sleep::Hibernate, Why::Sleep),
             // The dialog asks nothing of who has not come in yet. It has no keys, and so is not in the table that says over
             // what an action works. Logging out asks the same.
             PowerButton::Ask if self.may_act(Action::Surface("log-out")) => self.act(Action::Surface("power-off")),

@@ -440,31 +440,36 @@ fn unavailable_settings_services() {
 fn sidebar_at_760() {
     let page = Settings::open_at("1040x760", "about", "light", "motion.reduced = true");
     golden!("settings/about", "sidebar", page.picture().part((0, 0, 244, 760)));
-    // A real Tab walk must move the scroll view back to the first row and then reveal About
-    // again. Look for the long blue edge of the focused row, clear of the pane's own outline.
-    let mut at_top = false;
-    let mut frames = Vec::new();
-    for _ in 0..32 {
-        key(&page, crate::stage::TAB);
-        let image = page.picture().part((0, 0, 244, 760));
-        let edge = |y| {
+    // Tab reaches the list at the page that is open, and the arrows move the scroll view to the first row and back. Look for
+    // the long blue edge of the focused row, clear of the pane's own outline.
+    let lit = |image: &Image, mut rows: std::ops::Range<u32>| {
+        rows.any(|y| {
             (60..180).step_by(10).all(|x| {
                 let [r, _, b, _] = image.at(x, y);
                 b.saturating_sub(r) > 35
             })
-        };
-        if !at_top && (56..98).any(edge) {
+        })
+    };
+    let mut frames = vec![page.picture().part((0, 0, 244, 760))];
+    for (at, rows) in [(crate::stage::TAB, 712..754), (crate::stage::UP, 56..98), (crate::stage::DOWN, 712..754)] {
+        // At the last row an arrow changes nothing more.
+        let is_there = (0..32).any(|_| {
+            key(&page, at);
+            let image = page.picture().part((0, 0, 244, 760));
+            let ends = at == crate::stage::TAB || frames.last().is_some_and(|before| before.pixels == image.pixels);
+            let is_there = ends && lit(&image, rows.clone());
+            frames.push(image);
+            is_there
+        });
+        if !is_there {
+            let file = dwerg_test::root().join("artifacts/golden/sidebar-tabs.png");
+            golden::write(&file, &Image::row(&frames)).unwrap();
+            panic!("the focus outline never came to the rows at {rows:?}");
+        }
+        if at == crate::stage::UP {
             golden!("settings/about", "sidebar-focus", page.without_its_scroll_bar().part((0, 0, 244, 760)));
-            at_top = true;
         }
-        if at_top && image.at(211, 738)[0] < 225 && (712..754).any(edge) {
-            return;
-        }
-        frames.push(image);
     }
-    let file = dwerg_test::root().join("artifacts/golden/sidebar-tabs.png");
-    golden::write(&file, &Image::row(&frames)).unwrap();
-    panic!("Tab never revealed the focus outline on both ends of the sidebar (first row seen: {at_top})");
 }
 
 #[test]

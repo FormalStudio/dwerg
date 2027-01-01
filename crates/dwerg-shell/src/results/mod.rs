@@ -276,11 +276,10 @@ impl Results {
             let origin = point(left, top);
             let area = Bounds::new(origin, size(tile, height));
             let app = &self.items[self.found[i]];
-            row = row.child(
-                button(app, area, icon, i == self.selected, style, window, (cx.weak_entity(), cx))
-                    .absolute()
-                    .left(left),
-            );
+            let selected = i == self.selected;
+            let state = (selected, selected && self.navigating);
+            row =
+                row.child(button(app, area, icon, state, style, window, (cx.weak_entity(), cx)).absolute().left(left));
         }
         // The surface can be taller than this page. Start the next section just after
         // the tiles and any controls, without moving the first row as results change.
@@ -346,7 +345,7 @@ pub(crate) fn button(
     app: &Item,
     area: Bounds<Pixels>,
     side: Pixels,
-    selected: bool,
+    (selected, focused): (bool, bool),
     style: &Style,
     window: &Window,
     (search, cx): (WeakEntity<Search>, &App),
@@ -368,6 +367,8 @@ pub(crate) fn button(
         .id(id.clone())
         .role(Role::Button)
         .aria_label(name.clone())
+        .aria_selected(selected)
+        .when(focused, |tile| tile.aria_focused())
         .flex()
         .flex_col()
         .items_center()

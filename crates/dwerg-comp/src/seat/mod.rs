@@ -38,7 +38,7 @@ use crate::{
     State,
     access::Access,
     desktop::Hand,
-    input::hotkeys::Down,
+    input::hotkeys::{Down, is_shells},
     lock,
     surface::{root_of, takes_input},
     wm::shape,
@@ -98,6 +98,8 @@ pub struct Seats {
     pinch: Option<fingers::Pinch>,
     /// Keys whose press the focused surface did not hear of.
     taken_keys: BTreeSet<u32>,
+    /// Non-modifiers pressed on the shell or lock, until release or a change of focus.
+    shell_keys: BTreeSet<u32>,
     game_super: Option<(u32, Serial, InputTime)>,
     /// The client that got the last press, until the keyboard goes to somebody else.
     used: Option<ClientId>,
@@ -146,6 +148,7 @@ impl Seats {
             fingers: BTreeMap::new(),
             pinch: None,
             taken_keys: BTreeSet::new(),
+            shell_keys: BTreeSet::new(),
             game_super: None,
             used: None,
             pressed: None,
@@ -476,7 +479,7 @@ impl State {
         }
         // Touching an already focused entry does not re-enable GPUI's text input.
         if matches!(hand, Hand::Finger(_))
-            && matches!(&found, Some(Below::Surface(on, _)) if crate::input::hotkeys::is_shells(on) && Some(on) == self.keyboard_focus().as_ref())
+            && matches!(&found, Some(Below::Surface(on, _)) if is_shells(on) && Some(on) == self.keyboard_focus().as_ref())
             && self.text_field().is_some()
         {
             self.tell_field(true);
@@ -693,6 +696,7 @@ impl State {
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
         if !pressed {
+            self.seats.shell_keys.remove(&key);
             self.key_was_let_go(key);
             self.ends_hotkey(Down::Key(key), serial);
         } else if self.is_locked() {
@@ -736,6 +740,12 @@ impl State {
             let Some((typed, changed)) = typed else { return false };
             if hears != Hears::App {
                 self.seats.typed.holds |= changed;
+            }
+            if pressed
+                && !typed.0.is_modifier_key()
+                && (self.is_locked() || keyboard.current_focus().as_ref().is_some_and(is_shells))
+            {
+                self.seats.shell_keys.insert(key);
             }
             match hears {
                 Hears::Method => {
@@ -789,17 +799,22 @@ impl State {
         self.seats.game_super = None;
         let Some(keyboard) = self.seats.keyboard_handle() else { return };
         for code in keyboard.pressed_keys() {
-            let key = code.raw().saturating_sub(XKB_KEYS);
-            if self.seats.taken_keys.insert(key) {
-                keyboard.input_forward_bypassing_grab(
-                    self,
-                    code,
-                    KeyState::Released,
-                    SERIAL_COUNTER.next_serial(),
-                    self.input_time(),
-                    false,
-                );
-            }
+            self.release_key(&keyboard, code.raw().saturating_sub(XKB_KEYS));
+        }
+    }
+
+    // Smithay includes forwarded presses in wl_keyboard.enter until it forwards their releases.
+    fn release_key(&mut self, keyboard: &KeyboardHandle<Self>, key: u32) {
+        if self.seats.taken_keys.insert(key) {
+            self.seats.typed.to_app.remove(&key);
+            keyboard.input_forward_bypassing_grab(
+                self,
+                (key + XKB_KEYS).into(),
+                KeyState::Released,
+                SERIAL_COUNTER.next_serial(),
+                self.input_time(),
+                false,
+            );
         }
     }
 
@@ -828,11 +843,26 @@ impl State {
             self.dismiss_menus(false);
         }
         let menu = self.menu().filter(|_| !locked).cloned();
-        let focus = menu.or(below).filter(|focus| focus.is_alive() && !self.is_switching());
+        // The switcher needs the seat focus for AT-SPI, even though the compositor handles its keys.
+        let focus = if self.is_switching() {
+            self.held_open()
+                .and_then(|name| self.switcher_surface(name))
+                .filter(|surface| self.switcher_node().is_some_and(|node| self.shell_node(surface) == Some(node)))
+                .cloned()
+        } else {
+            menu.or(below)
+        };
+        let focus = focus.filter(Resource::is_alive);
         if let Some(keyboard) = self.seats.keyboard_handle()
             && keyboard.current_focus() != focus
         {
             self.seats.game_super = None;
+            for key in std::mem::take(&mut self.seats.shell_keys) {
+                // An input method keeps its own keys unless they were replayed after it stopped answering.
+                if self.seats.typed.to_app.contains(&key) {
+                    self.release_key(&keyboard, key);
+                }
+            }
             self.leaves_typed();
             keyboard.set_focus(self, focus.clone(), SERIAL_COUNTER.next_serial());
             self.field_changed();

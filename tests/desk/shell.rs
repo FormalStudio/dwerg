@@ -209,3 +209,72 @@ fn the_shell_stays_without_a_display_and_has_a_panel_on_the_next() {
     desk.control(&Command::Connect { output: "640x480".into() });
     desk.until("the display has a panel", |report| panel(report) == begun);
 }
+
+#[test]
+fn shell_at_logout() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static ENDS: AtomicBool = AtomicBool::new(false);
+    extern "C" fn end(_: libc::c_int) {
+        ENDS.store(true, Ordering::Relaxed);
+    }
+
+    let Ok(mode) = std::env::var("DWERG_TEST_SHELL_EXIT") else { return };
+    // SAFETY: this process runs only this test, and the handler only stores into a static atomic.
+    unsafe { libc::signal(libc::SIGTERM, end as *const () as libc::sighandler_t) };
+    let mut shell = ScriptedClient::new(wayland_client::Connection::connect_to_env().unwrap());
+    let panel = shell.surface(Role::Panel, "", Some(0), (0, 32));
+    shell.fill(&panel, 0xff00_0000);
+    shell.sync();
+    let begin = Instant::now();
+    while !ENDS.load(Ordering::Relaxed) {
+        assert!(begin.elapsed() < STARTS);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    shell.sync();
+    eprintln!("Wayland answered after SIGTERM");
+    if mode == "hang" {
+        std::thread::sleep(HANGS);
+    }
+}
+
+#[test]
+fn logout_serves_the_shell_until_it_exits_or_ignores_the_request() {
+    for mode in ["leave", "hang"] {
+        let shell = vec![
+            "env".into(),
+            format!("DWERG_TEST_SHELL_EXIT={mode}").into(),
+            std::env::current_exe().unwrap().into_os_string(),
+            "--exact".into(),
+            "shell::shell_at_logout".into(),
+            "--nocapture".into(),
+        ];
+        let mut desk = Desk::with(DeskOptions { outputs: vec!["640x480".into()], clock: ClockKind::Real, shell });
+        desk.until("the shell is ready", |r| r.surfaces.iter().any(|s| s.picture.is_some()));
+        desk.control(&Command::Lock(true));
+        let begin = Instant::now();
+        desk.control(&Command::Terminate);
+        assert!(desk.ends());
+        assert!(begin.elapsed() < Duration::from_secs(3));
+        let log = desk.log();
+        assert_eq!(log.matches("Wayland answered after SIGTERM").count(), 1, "{log}");
+        assert_eq!(log.contains("the shell did not leave"), mode == "hang", "{log}");
+        assert!(!log.contains("the shell ended"), "{log}");
+    }
+}
+
+#[test]
+fn a_shell_that_exits_during_logout_is_not_a_crash() {
+    let mut desk = start(ClockKind::Virtual);
+    let shell = desk.until("the panels are ready", drawn).shell.unwrap();
+    desk.control(&Command::Terminate);
+    std::process::Command::new("kill").arg(shell.to_string()).status().unwrap();
+    let begin = Instant::now();
+    while desk.report().shell.is_some() {
+        assert!(begin.elapsed() < STARTS);
+        std::thread::yield_now();
+    }
+    assert!(desk.ends_within(Duration::from_secs(3)));
+    let log = desk.log();
+    assert!(!log.contains("the shell ended"), "{log}");
+}

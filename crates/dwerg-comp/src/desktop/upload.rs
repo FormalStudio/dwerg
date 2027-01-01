@@ -100,6 +100,7 @@ impl Sent {
 struct Count {
     pictures: usize,
     made: usize,
+    largest_strip: usize,
     /// The size of each that GL had at the last look, by its name there.
     held: std::collections::BTreeMap<(DeviceId, u32), (i32, i32)>,
 }
@@ -112,6 +113,8 @@ pub struct Uploads {
     pub pictures: usize,
     /// How many textures were made for them.
     pub made: usize,
+    /// Bytes in the largest single write of rows.
+    pub largest_strip: usize,
     /// How many of those GL still has, whether anything shows them or not, and their bytes.
     pub held: (usize, u64),
 }
@@ -246,7 +249,7 @@ impl State {
     #[cfg(feature = "test-control")]
     pub(crate) fn uploads(&mut self) -> Uploads {
         use smithay::backend::renderer::gles::ffi;
-        let Count { pictures, made, held } = &mut self.desktop.sent.count;
+        let Count { pictures, made, largest_strip, held } = &mut self.desktop.sent.count;
         held.retain(|(device, name), size| {
             let there = self.backend.renderer(*device).map(|renderer| {
                 // SAFETY: the context is current, any number may be asked for, and only a texture that is there is bound.
@@ -265,7 +268,7 @@ impl State {
             matches!(there, Some(Ok(true)))
         });
         let bytes = held.values().map(|(width, height)| 4 * *width as u64 * *height as u64).sum();
-        Uploads { pictures: *pictures, made: *made, held: (held.len(), bytes) }
+        Uploads { pictures: *pictures, made: *made, largest_strip: *largest_strip, held: (held.len(), bytes) }
     }
 
     fn upload_strip(&mut self, mut upload: Upload, done: impl FnOnce(&mut Self, ContentId) + 'static) {
@@ -278,7 +281,13 @@ impl State {
             if let Err(error) = sent {
                 tracing::warn!(%error, device = ?upload.device, "a picture could not be sent");
             }
-            self.note_sent(width as usize * rows as usize * 4);
+            let bytes = width as usize * rows as usize * 4;
+            #[cfg(feature = "test-control")]
+            {
+                let largest = &mut self.desktop.sent.count.largest_strip;
+                *largest = (*largest).max(bytes);
+            }
+            self.note_sent(bytes);
         }
         upload.row += rows;
         if upload.row < height {

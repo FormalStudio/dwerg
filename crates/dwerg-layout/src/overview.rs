@@ -66,6 +66,8 @@ const DESKTOP_GAP: f64 = 100.;
 const GAP: f64 = 24.;
 /// A workspace beside the active one.
 const INACTIVE: f64 = 0.94;
+/// One above or below it. All of it is between the active one and the dash, so it can be pressed and dropped on.
+const INACTIVE_IN_COLUMN: f64 = 0.15;
 /// What a workspace has at most on an output without the search entry.
 const SECONDARY: f64 = 0.8;
 /// The workspace over the app grid, of the work area's height.
@@ -134,7 +136,8 @@ impl Desktop {
             placement.strip = Some(strip(screen, area, view, &ids, index));
         }
         let grid = view == View::Apps && primary;
-        let room = match room(on, area, view, dash, primary.then_some(placement.strip.is_some())) {
+        let column = vertical && !grid;
+        let room = match room(on, area, view, dash, primary.then_some(placement.strip.is_some()), column) {
             room if grid => {
                 let gaps = (row.len() - 1) as f64 * GAP;
                 let scale = ((area.width - 4. * GAP - gaps) / row.len() as f64 / room.width.max(1.)).clamp(0., 1.);
@@ -143,9 +146,15 @@ impl Desktop {
             room => room,
         };
 
-        // Of a column on an output without the search entry, the next one begins below the dash and all of the output.
-        let next = room.height + GAP;
-        let down = if primary { next } else { next.max(screen.height - room.y) };
+        let inactive = if column { INACTIVE_IN_COLUMN } else { INACTIVE };
+        let down = room.height * (1. + inactive) / 2. + GAP;
+        // One further away is out of the picture on a low output too, and not behind the dash.
+        let middle = room.y + room.height / 2.;
+        let out = middle.max(screen.height - middle) + room.height * inactive / 2.;
+        let along = |beside: f64| {
+            let least = if beside.abs() > 1. { out } else { 0. };
+            beside.signum() * (beside.abs() * down).max(least)
+        };
 
         for (i, workspace) in row.iter().enumerate() {
             let beside = i as f64 - index as f64;
@@ -168,12 +177,12 @@ impl Desktop {
             }
             // Over the app grid all workspaces are in the picture, whichever is active.
             let from_middle = if grid { i as f64 - (row.len() - 1) as f64 / 2. } else { beside };
-            let slot = if vertical && !grid {
-                Rect { y: room.y + beside * down, ..room }
+            let slot = if column {
+                Rect { y: room.y + along(beside), ..room }
             } else {
                 Rect { x: room.x + from_middle * (room.width + GAP), ..room }
             };
-            let scale = if i == index { 1. } else { INACTIVE };
+            let scale = if i == index { 1. } else { inactive };
             let small = slot.centered(Size::new(slot.width * scale, slot.height * scale));
             let windows = windows.filter(|(id, _)| self.windows[id].standing.is_listed());
             if grid {
@@ -251,18 +260,19 @@ fn controls(screen: Rect, area: Rect, view: View, dash: f64) -> Placement {
 }
 
 /// The room of the active workspace, which has the shape of the work area. The primary output says whether it has the
-/// strip.
-fn room(output: &Output, area: Rect, view: View, dash: f64, strip: Option<bool>) -> Rect {
+/// strip. In a column there is room for another one above and below.
+fn room(output: &Output, area: Rect, view: View, dash: f64, strip: Option<bool>, column: bool) -> Rect {
     let screen = Rect { x: 0., y: 0., ..output.rect };
     let shape = area.width / area.height.max(1.);
     let within = |room: Rect| {
-        let height = room.height.min(room.width / shape.max(f64::EPSILON));
+        let most = if column { (room.height - 2. * GAP) / (1. + 2. * INACTIVE_IN_COLUMN) } else { room.height };
+        let height = most.max(0.).min(room.width / shape.max(f64::EPSILON));
         room.centered(Size::new(height * shape, height))
     };
     let Some(strip) = strip else {
         let free = (area.height - dash - 2. * spacing(screen)).max(0.);
         let above = Rect::new(area.x, area.y + spacing(screen), area.width, free);
-        return within(above.centered(Size::new(area.width * SECONDARY, free.min(area.height * SECONDARY))));
+        return within(above.centered(Size::new(area.width * SECONDARY, free)));
     };
     let wide = |y: f64, height: f64| Rect::new(area.x + 2. * GAP, y, (area.width - 4. * GAP).max(0.), height.max(0.));
     let top = below_search(screen, area);

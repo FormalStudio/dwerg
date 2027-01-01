@@ -3,10 +3,24 @@
 //!
 //! From ShojiWM's `backend/tty/vrr.rs`, copyright (c) 2026 bea4dev, under the MIT licence.
 
+use std::time::Duration;
+
+use dwerg_render::Time;
 use dwerg_settings::Vary;
-use smithay::{backend::drm::VrrSupport, reexports::drm::control::connector};
+use smithay::{
+    backend::{
+        drm::VrrSupport,
+        renderer::{element::Id, utils::CommitCounter},
+    },
+    reexports::drm::control::connector,
+};
 
 use crate::work::Compositor;
+
+/// A game that is drawn with the desktop plays once its pictures have come for so long, none of them later than this after the
+/// last. A picture that stands still while it loads, or a few of them, are no reason to switch.
+const PLAYS: Duration = Duration::from_secs(1);
+const GAP: Duration = Duration::from_millis(100);
 
 /// What the switch needs of a display.
 pub trait Control {
@@ -22,15 +36,26 @@ pub trait Control {
 pub struct Vrr {
     when: Vary,
     forced: Option<bool>,
-    /// A game was scanned out and has not left the screen since. A menu over it is no reason to switch, which can be seen.
+    /// A game was scanned out, or played for a while, and has not left the screen since. A menu over it is no reason to switch,
+    /// which can be seen.
     game: bool,
+    run: Option<Run>,
     /// It is not tried again in this mode.
     refused: bool,
 }
 
+/// Pictures of a game that is not scanned out, one soon after the other.
+#[derive(Debug)]
+struct Run {
+    /// The last one, by all the parts it has.
+    pictures: Vec<(Id, CommitCounter)>,
+    since: Time,
+    last: Time,
+}
+
 impl Vrr {
     pub fn new(when: Vary) -> Self {
-        Self { when, game: false, refused: false, forced: None }
+        Self { when, game: false, run: None, refused: false, forced: None }
     }
 
     /// The settings say something else.
@@ -50,6 +75,20 @@ impl Vrr {
     /// Notes whether a fullscreen game is on the display, and whether the last frame was its own buffer.
     pub fn saw(&mut self, game: bool, scanned_out: bool) {
         self.game = game && (self.game || scanned_out);
+        if !game {
+            self.run = None;
+        }
+    }
+
+    /// Notes what a frame showed of a fullscreen game that no plane took.
+    pub fn drew(&mut self, pictures: Vec<(Id, CommitCounter)>, now: Time) {
+        let since = match &self.run {
+            Some(run) if run.pictures == pictures => return,
+            Some(run) if now - run.last <= GAP => run.since,
+            _ => now,
+        };
+        self.game |= now - since >= PLAYS;
+        self.run = Some(Run { pictures, since, last: now });
     }
 
     /// Has the next frame carry the right state.
@@ -199,6 +238,58 @@ mod tests {
             vrr.sync("DP-1", &mut display);
             assert_eq!(display.on, on, "game: {game}, scanned out: {scanned_out}");
         }
+        assert_eq!(display.turns, [true, false]);
+    }
+
+    /// Shows pictures of a game that is not scanned out, each so long after the last, and says how many until its rate varies.
+    fn plays(vrr: &mut Vrr, display: &mut Fake, begins: u64, apart: u64, count: usize) -> Option<usize> {
+        let (id, mut commits) = (Id::new(), CommitCounter::default());
+        (0..count).find(|n| {
+            commits.increment();
+            let now = Time::from_start(Duration::from_millis(begins + apart * *n as u64));
+            vrr.saw(true, false);
+            // Something else on the display is new as well.
+            (0..2).for_each(|_| vrr.drew(vec![(id.clone(), commits)], now));
+            vrr.sync("DP-1", display);
+            display.on
+        })
+    }
+
+    #[test]
+    fn a_game_that_is_drawn_has_it_once_it_plays_and_until_it_leaves() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Games), capable());
+        assert_eq!(plays(&mut vrr, &mut display, 0, 20, 1000), Some(50), "after a second");
+        // Its menu stands still.
+        vrr.saw(true, false);
+        vrr.sync("DP-1", &mut display);
+        assert!(display.on);
+        vrr.saw(false, false);
+        vrr.sync("DP-1", &mut display);
+        assert!(!display.on);
+        assert_eq!(plays(&mut vrr, &mut display, 1010, 20, 50), None, "the next one begins anew");
+        assert_eq!(display.turns, [true, false]);
+    }
+
+    #[test]
+    fn a_game_that_loads_has_no_reason_to_switch() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Games), capable());
+        assert_eq!(plays(&mut vrr, &mut display, 0, 200, 100), None, "a picture now and then");
+        for round in 0..10 {
+            assert_eq!(plays(&mut vrr, &mut display, 30_000 + round * 1000, 20, 40), None, "and rests between");
+        }
+        let still = vec![(Id::new(), CommitCounter::default())];
+        for n in 0..200 {
+            vrr.drew(still.clone(), Time::from_start(Duration::from_millis(60_000 + n * 20)));
+        }
+        vrr.sync("DP-1", &mut display);
+        assert!(display.turns.is_empty(), "the pointer moves over one that stands still");
+    }
+
+    #[test]
+    fn a_game_that_is_drawn_sets_no_mode_for_it() {
+        let (mut vrr, mut display) = (Vrr::new(Vary::Games), Fake { needs_mode: true, ..capable() });
+        assert_eq!(plays(&mut vrr, &mut display, 0, 20, 200), None);
+        assert!(!display.sets_mode);
         assert_eq!(display.turns, [true, false]);
     }
 

@@ -463,6 +463,7 @@ fn an_app_that_says_the_name_of_a_sandboxed_one_does_not_have_its_answer() {
 #[test]
 fn an_app_that_connects_again_and_again_is_asked_about_three_times_in_a_while() {
     let desk = Desk::start(&["640x480"]);
+    desk.control(&Command::Settings { toml: "power.screensaver-style = 'blank'".into() });
     let mut shell = follower(&desk);
     let mut asks = |times: u32| {
         for _ in 0..times {

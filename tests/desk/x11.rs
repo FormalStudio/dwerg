@@ -9,7 +9,9 @@ pub mod stall;
 mod toast;
 mod typing;
 
-use client::{Place, X11App, x11_app};
+use std::process::{Child, Command as Program};
+
+use client::{Launcher, Place, X11App, x11_app, x11_app_of};
 use dwerg_comp::control::Command;
 use dwerg_test::Desk;
 use x11rb::protocol::{
@@ -20,6 +22,9 @@ use x11rb::protocol::{
 use crate::windows::{BLUE, GREEN, LEFT, RED, app, ms, rgba, window_at};
 
 const KEY_A: u32 = 30;
+const SUPER: u32 = 125;
+/// `KEY_2`.
+const TWO: u32 = 3;
 /// The words of `WM_STATE`.
 const ICONIC: u32 = 3;
 
@@ -161,6 +166,149 @@ fn a_window_that_nobody_asked_for_opens_without_the_keyboard() {
         open(&desk, &app, window, title);
         assert_eq!(active(), [if time == 0 { used } else { window }], "{title}");
     }
+}
+
+/// An app with a process of its own, as all but the windows of one app are. This test is the parent of each.
+struct Alone {
+    app: X11App,
+    process: Child,
+}
+
+impl Alone {
+    fn start(desk: &Desk) -> Self {
+        let (app, process) = x11_app_of(desk, Program::new("sleep").arg("600"));
+        Self { app, process }
+    }
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        self.process.kill().ok();
+        self.process.wait().ok();
+    }
+}
+
+/// The window that X11 says is in use.
+fn active(app: &X11App) -> Vec<u32> {
+    app.property(app.root, "_NET_ACTIVE_WINDOW")
+}
+
+/// Shows a window that perhaps nobody sees, and waits until the compositor has it.
+fn shows(desk: &Desk, app: &X11App, title: &str) -> u32 {
+    let window = app.window(title, (0, 0, 100, 100), GREEN);
+    app.show(window);
+    desk.until("it is there", |report| report.windows.iter().any(|(.., of)| of == title));
+    window
+}
+
+/// An X11 app in which the user has clicked, and its window.
+fn used(desk: &Desk) -> (Alone, u32) {
+    let used = Alone::start(desk);
+    let window = uses(desk, &used.app);
+    (used, window)
+}
+
+/// Opens a window of an app and clicks in it. What is called `other` or is a game opens on a workspace that nobody sees from
+/// then on.
+fn uses(desk: &Desk, app: &X11App) -> u32 {
+    // An app that starts here gives the desk settings of its own.
+    let rule = |of: &str| format!("\n[[windows.rule]]\n{of}\nworkspace = 3");
+    let (other, game) = (rule("app = 'other'"), rule("app = 'steam_app_*'"));
+    let toml = format!("workspaces.count = 3\n[windows]\nround-corners = false{other}{game}");
+    desk.control(&Command::Settings { toml });
+    let window = app.window("used", (0, 0, 100, 100), BLUE);
+    let (x, y, width, height) = open(desk, app, window, "used");
+    click(desk, f64::from(x) + f64::from(width) / 2., f64::from(y) + f64::from(height) / 2.);
+    assert_eq!(active(app), [window]);
+    window
+}
+
+/// All X11 apps are one client, and a click in one of them says nothing of the others.
+#[test]
+fn a_click_in_an_x11_app_takes_nobody_to_the_workspace_of_another() {
+    let desk = Desk::start(&["800x600"]);
+    let other = Alone::start(&desk);
+    let (used, window) = used(&desk);
+    shows(&desk, &other.app, "other");
+    desk.advance(ms(1000));
+    assert_eq!(active(&used.app), [window]);
+    assert!(seen(&desk, BLUE).is_some() && seen(&desk, GREEN).is_none());
+}
+
+#[test]
+fn an_x11_game_waits_for_who_types_in_another_x11_app_and_then_comes_into_view() {
+    let desk = Desk::start(&["800x600"]);
+    let game = Alone::start(&desk);
+    let (used, window) = used(&desk);
+    (0..3).for_each(|_| key(&desk, KEY_A));
+    let steam = shows(&desk, &game.app, "steam_app_284160");
+    game.app.ask(steam, "_NET_ACTIVE_WINDOW", [1, 0, 0, 0, 0]);
+    game.app.events();
+    assert_eq!(typed(&desk, &used.app), [(window, KEY_A as u8 + 8)], "the next letter is for it as well");
+    assert!(!game.app.events().iter().any(|event| matches!(event, Event::KeyPress(_))));
+    assert!(seen(&desk, GREEN).is_none(), "its workspace is not in view");
+    desk.advance(ms(3000));
+    assert_eq!(active(&game.app), [steam]);
+    assert!(seen(&desk, GREEN).is_some());
+}
+
+#[test]
+fn an_x11_game_that_waits_and_asks_for_the_focus_itself_takes_nobody_back_from_an_empty_workspace() {
+    for goes in [true, false] {
+        let desk = Desk::start(&["800x600"]);
+        let game = Alone::start(&desk);
+        let (_used, _) = used(&desk);
+        (0..3).for_each(|_| key(&desk, KEY_A));
+        let steam = shows(&desk, &game.app, "steam_app_284160");
+        if goes {
+            desk.control(&Command::Key { code: SUPER, pressed: true });
+            key(&desk, TWO);
+            desk.control(&Command::Key { code: SUPER, pressed: false });
+        }
+        game.app.ask(steam, "_NET_ACTIVE_WINDOW", [1, 0, 0, 0, 0]);
+        game.app.events();
+        assert_ne!(active(&game.app), [steam]);
+        desk.advance(ms(3000));
+        assert_eq!(active(&game.app) == [steam], !goes);
+        assert_eq!(seen(&desk, GREEN).is_some(), !goes);
+    }
+}
+
+/// A launcher that shows its menu with one process and starts the game with another.
+#[test]
+fn an_x11_game_opens_over_the_fullscreen_menu_of_its_own_launcher_and_not_over_that_of_another() {
+    // No rule is for the first, so it opens in sight.
+    for title in ["game", "steam_app_284160"] {
+        for is_own in [true, false] {
+            let desk = Desk::start(&["800x600"]);
+            let (mut launcher, mut other) = (Launcher::start(&desk), Launcher::start(&desk));
+            let menu = launcher.begins();
+            let window = uses(&desk, &menu);
+            menu.ask_state(window, true, ["_NET_WM_STATE_FULLSCREEN", ""]);
+            desk.advance(ms(1000));
+            let game = if is_own { &mut launcher } else { &mut other }.begins();
+            let own = shows(&desk, &game, title);
+            desk.advance(ms(1000));
+            assert_eq!(active(&menu), [if is_own { own } else { window }], "{title}, its own: {is_own}");
+            assert_eq!(seen(&desk, GREEN).is_some(), is_own, "{title}");
+        }
+    }
+}
+
+#[test]
+fn an_x11_window_does_not_open_over_the_fullscreen_one_of_another_x11_app() {
+    let desk = Desk::start(&["800x600"]);
+    let (used, window) = used(&desk);
+    used.app.ask_state(window, true, ["_NET_WM_STATE_FULLSCREEN", ""]);
+    desk.advance(ms(1000));
+    // What began before the click would not be in front in any case.
+    let other = Alone::start(&desk);
+    shows(&desk, &other.app, "unasked");
+    desk.advance(ms(1000));
+    assert_eq!(active(&used.app), [window]);
+    let own = shows(&desk, &used.app, "its own");
+    desk.advance(ms(1000));
+    assert_eq!(active(&used.app), [own]);
 }
 
 /// A commit of Xwayland is held back like that of any app: a large picture is read by a thread, and one that a GPU draws is

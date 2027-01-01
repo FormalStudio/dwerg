@@ -1,7 +1,8 @@
-//! What an app drew at the corners and the edges of its window, by twenty pixels at most. Those that a format or a region
-//! tells of are not read. The others are read in memory at once, or with the GPU, which nothing waits for.
+//! What an app drew at the corners and the edges of its window, by sixteen pixels at most, and by whole [`pieces`] of one
+//! with a shadow of its own. Pixels that a format or a region tells of are not read. The others are read in memory at once,
+//! or with the GPU, which nothing waits for.
 
-use std::{sync::Arc, time::Duration};
+use std::{ops::Range, sync::Arc, time::Duration};
 
 use dwerg_layout::{OutputId, Point, Rect, WindowId};
 use dwerg_render::{ContentId, DeviceId, Offscreen, Reading};
@@ -16,11 +17,14 @@ use smithay::{
         backend::ObjectId,
         protocol::{wl_shm::Format, wl_surface::WlSurface},
     },
-    utils::{Buffer, Logical, Rectangle},
+    utils::{Buffer, Logical, Rectangle, Size, Transform},
     wayland::shm::with_buffer_contents,
 };
 
-use super::{PATIENCE, TRIES, Told};
+use super::{
+    PATIENCE, TRIES, Told,
+    pieces::{self, Area, OPAQUE, Of, Piece, Sheet},
+};
 use crate::{
     State,
     output::STEPS,
@@ -28,12 +32,12 @@ use crate::{
     surface::{picture_size, points as points_of, surface_size, tree_bounds},
 };
 
-/// Three in each corner, one in the middle of each edge, and one outside of it.
-const POINTS: usize = 20;
+/// Three in each corner, and one in the middle of each edge.
+const POINTS: usize = 16;
 /// The same corners, one point inside a client's translucent border.
 const INSET: usize = 12;
-/// The first of those outside.
-const OUTSIDE: usize = 16;
+/// How many pixels tell the colour of a title bar.
+const SAMPLES: usize = 20;
 /// How far the inner pixel of a corner is from its two sides. That is in the picture of a corner up to a radius of 34.
 pub(super) const INNER: f64 = 10.;
 /// In the outermost pixel, at every scale up to 4.
@@ -42,7 +46,7 @@ const OUTER: f64 = 0.25;
 const OUTER_BETWEEN: f64 = 1.25;
 /// From this much on a pixel is the window's. In the outermost one of a shadow there is next to nothing.
 const SEEN: f32 = 0.25;
-/// From this much on the pixel outside an edge is the window's, and not its shadow's.
+/// An edge under this is a translucent border.
 const FILLED: f32 = 0.5;
 /// How much larger than on a display of scale 1 the pixels are drawn, so that the outermost one is not at the edge of the
 /// picture, which is smooth.
@@ -52,6 +56,8 @@ const ZOOM: f64 = 4.;
 const AGAIN: Duration = Duration::from_secs(1);
 /// An edge nearer than this to a whole pixel is on it.
 const ON_PIXEL: f64 = 1e-3;
+/// Inside a border of one point at every scale, and in the second pixel of a 1× picture.
+const BORDER: f64 = 1.5;
 /// The pixels are drawn as an output of their own, whose number no other has.
 const STAGE: u32 = u32::MAX;
 
@@ -75,8 +81,63 @@ pub(super) struct Drawn {
     pub edges: bool,
     /// The window is all there is of its surfaces, so it says of no shadow.
     pub whole: bool,
-    /// The pixel outside the middle of an edge is the window's too. From the left one, clockwise.
-    pub beyond: [bool; 4],
+    /// The app filled the outermost pixels of an edge from one end to the other, where its window covers only a part of
+    /// them. From the left one, clockwise.
+    pub filled: [bool; 4],
+    /// The least radius that cuts off all of the app's shadow in a corner that it rounded beside a square one, or 0.
+    pub round: [f64; 4],
+}
+
+impl Drawn {
+    /// What is sure of a window that has another size than the one that was read. An edge between two pixels can be on the
+    /// other one now, and the arc beside it a pixel further in.
+    pub fn at_another_size(mut self, scale: f64) -> Self {
+        self.filled = [false; 4];
+        if scale.fract() != 0. {
+            self.round.iter_mut().filter(|round| **round > 0.).for_each(|round| *round += pieces::PIXEL_IN / scale);
+        }
+        self
+    }
+
+    /// Adds what was read of the pieces.
+    fn measure(&mut self, read: &[(Piece, Vec<f32>)], wanted: &Wanted) {
+        let Wanted { ref alpha, covered, mixed, scale, .. } = *wanted;
+        self.filled = std::array::from_fn(|side| {
+            let mut of_side = read.iter().filter(|(piece, _)| piece.of == Of::Edge(side)).peekable();
+            of_side.peek().is_some() && of_side.all(|(_, alpha)| alpha.iter().all(|alpha| *alpha >= OPAQUE))
+        });
+        if !self.corners.contains(&Corner::Square) {
+            return;
+        }
+        for (piece, read) in read {
+            let Of::Corner(i) = piece.of else { continue };
+            let (across, down) = pieces::sides_of(i);
+            let out = [across, down].map(|side| usize::from(is_left_out(covered[side], self.filled[side])));
+            let border = if has_border(alpha, i) { (BORDER * scale).ceil() as usize } else { 0 };
+            let fit = |solid| pieces::rounding(piece, read, solid, out, border, [mixed[across], mixed[down]]);
+            // An inner point that is fainter than the window further in is in the app's shadow, or is a part of the window that
+            // is seen through. It says nothing of the corner then.
+            let (inner, depth) = (alpha[i * 2 + 1], piece.depth(read));
+            let deeper = (inner < depth * (1. - pieces::LEFT as f32)).then(|| fit(depth)).flatten();
+            if deeper.is_some() {
+                self.corners[i] = corner(alpha, i, depth, self.whole);
+            }
+            if self.corners[i] != Corner::Rounded {
+                continue;
+            }
+            let radius = deeper.or_else(|| fit(inner));
+            (self.corners[i], self.round[i]) = match radius.filter(|radius| radius.is_finite()) {
+                Some(radius) => (Corner::Rounded, radius / scale),
+                // What it drew there is no round corner, or a shape of its own.
+                None => (Corner::Empty, 0.),
+            };
+        }
+    }
+}
+
+/// Whether the outermost pixels of an edge are not shown, as they can hold the app's shadow.
+pub(super) fn is_left_out(covered: f64, filled: bool) -> bool {
+    covered < 1. - ON_PIXEL && !(filled && covered > ON_PIXEL)
 }
 
 /// What a reading is good for.
@@ -97,17 +158,54 @@ pub(super) struct Key {
     points: [Option<usize>; POINTS],
 }
 
-/// The last commit of each surface that was looked at. Smithay keeps the damage of only a few and calls the whole surface
-/// drawn after that, so each has to be looked at when it comes.
-pub(super) type Seen = Vec<(ObjectId, CommitCounter)>;
+/// What is read of a window, and what is known of it without that.
+struct Wanted {
+    /// Of each point. Those in `unread` are filled in.
+    alpha: [f32; POINTS],
+    unread: Vec<usize>,
+    pieces: Vec<Piece>,
+    /// How much of its outermost pixels the window covers at each edge, and how many pixels there have something from beyond
+    /// it mixed in.
+    covered: [f64; 4],
+    mixed: [usize; 4],
+    scale: f64,
+    whole: bool,
+}
 
-/// On which sides an app that rounds the edges of its window to pixels can have one more than the window has here, from the
-/// left one, clockwise. `window` is in the coordinates of its root.
-pub(super) fn between_pixels(window: Rect, scale: f64) -> [bool; 4] {
+impl Wanted {
+    /// `read` is the alpha of each piece.
+    fn judge(&self, read: Vec<Vec<f32>>) -> Drawn {
+        let mut drawn = judge(self.alpha, self.whole);
+        let read: Vec<_> = self.pieces.iter().copied().zip(read).collect();
+        drawn.measure(&read, self);
+        drawn
+    }
+}
+
+/// Each surface of a window as it was when that was looked at. Smithay keeps the damage of only a few commits and calls the
+/// whole surface drawn after that, so each has to be looked at when it comes.
+pub(super) type Seen = Vec<Sight>;
+
+pub(super) struct Sight {
+    surface: ObjectId,
+    commit: CommitCounter,
+    source: Rect,
+    rect: Rect,
+}
+
+/// The first pixel of a window on one axis and the one after its last, from the corner of its root: the upper left corner and
+/// the size are rounded, as the scene does it.
+pub(super) fn ends(start: f64, length: f64, scale: f64) -> (f64, f64) {
+    let first = (start * scale).round();
+    (first, first + (length * scale).round())
+}
+
+/// How much of its outermost pixels a window covers, from the left one, clockwise. Less than 1 where an edge lies between
+/// two, and 0 where rounding gave it one more. `window` is in the coordinates of its root.
+pub(super) fn covered(window: Rect, scale: f64) -> [f64; 4] {
     let axis = |start: f64, length: f64| {
-        let (first, last) = (start * scale, (start + length) * scale);
-        let at = first.round();
-        [(first + ON_PIXEL).floor() < at, (last - ON_PIXEL).ceil() > at + (length * scale).round()]
+        let (first, end) = ends(start, length, scale);
+        [first + 1. - start * scale, (start + length) * scale - end + 1.].map(|part| part.clamp(0., 1.))
     };
     let ([left, right], [top, bottom]) = (axis(window.x, window.width), axis(window.y, window.height));
     [left, top, right, bottom]
@@ -119,14 +217,14 @@ fn apart(window: Rect, scale: f64) -> [i64; 2] {
 }
 
 /// A surface of a window.
-struct Layer<'a> {
+pub(super) struct Layer<'a> {
     surface: &'a WlSurface,
-    node: NodeId,
-    content: ContentId,
+    pub node: NodeId,
+    pub content: ContentId,
     /// The piece of the picture that it shows.
-    source: Rect,
+    pub source: Rect,
     /// From the corner of the root.
-    rect: Rect,
+    pub rect: Rect,
     /// Where it is opaque, and where blur is behind it.
     solid: Vec<Rect>,
 }
@@ -142,11 +240,6 @@ fn points(Rect { x, y, width, height }: Rect, scale: f64) -> [Point; POINTS] {
     let (across, down) = (x + width / 2., y + height / 2.);
     let far = INNER + OUTER;
     let near = if scale.fract() == 0. { OUTER } else { OUTER_BETWEEN };
-    // The second pixel of a 1× picture, and inside a border of one point at every scale.
-    let inset = 1.5;
-    // The middle of the pixel that an edge goes through.
-    let before = |at: f64| ((at * scale + ON_PIXEL).floor() + 0.5) / scale;
-    let after = |at: f64| ((at * scale - ON_PIXEL).ceil() - 0.5) / scale;
     [
         (x + near, y + near),
         (x + far, y + far),
@@ -160,16 +253,27 @@ fn points(Rect { x, y, width, height }: Rect, scale: f64) -> [Point; POINTS] {
         (right - near, down),
         (across, bottom - near),
         (x + near, down),
-        (x + inset, y + inset),
-        (right - inset, y + inset),
-        (right - inset, bottom - inset),
-        (x + inset, bottom - inset),
-        (before(x), down),
-        (across, before(y)),
-        (after(right), down),
-        (across, after(bottom)),
+        (x + BORDER, y + BORDER),
+        (right - BORDER, y + BORDER),
+        (right - BORDER, bottom - BORDER),
+        (x + BORDER, bottom - BORDER),
     ]
     .map(|(x, y)| Point::new(x, y))
+}
+
+/// Whether an edge beside a corner is faint, as a browser has it that draws a border inside its geometry.
+fn has_border(alpha: &[f32; POINTS], corner: usize) -> bool {
+    [corner, (corner + 3) % 4].iter().any(|edge| alpha[INSET - 4 + edge] < FILLED)
+}
+
+/// Whether the outermost point of a corner is about as opaque as the window, which is `solid`.
+fn corner(alpha: &[f32; POINTS], i: usize, solid: f32, whole: bool) -> Corner {
+    // A browser can include a translucent border in its geometry, inside its own shadow.
+    // Look past it only if an adjoining edge is faint too. A small radius on an otherwise
+    // solid frame is the client's own rounding.
+    let (outer, border) = (alpha[i * 2], !whole && has_border(alpha, i));
+    let sample = if border { outer.max(alpha[INSET + i]) } else { outer };
+    if sample >= solid * 0.75 { Corner::Square } else { Corner::Rounded }
 }
 
 /// By how much of each point is covered. A limit for all windows would be wrong: a terminal at 80% has square corners
@@ -177,32 +281,25 @@ fn points(Rect { x, y, width, height }: Rect, scale: f64) -> [Point; POINTS] {
 fn judge(alpha: [f32; POINTS], whole: bool) -> Drawn {
     let edges = &alpha[8..INSET];
     let corners = std::array::from_fn(|i| {
-        let (outer, inner) = (alpha[i * 2], alpha[i * 2 + 1]);
-        if inner < SEEN {
-            return Corner::Empty;
-        }
-        // A browser can include a translucent border in its geometry, inside its own shadow.
-        // Look past it only if an adjoining edge is faint too. A small radius on an otherwise
-        // solid frame is the client's own rounding.
-        let border = !whole && (edges[i] < FILLED || edges[(i + 3) % 4] < FILLED);
-        let sample = if border { outer.max(alpha[INSET + i]) } else { outer };
-        if sample >= inner * 0.75 { Corner::Square } else { Corner::Rounded }
+        let inner = alpha[i * 2 + 1];
+        if inner < SEEN { Corner::Empty } else { corner(&alpha, i, inner, whole) }
     });
     Drawn {
         corners,
         solid: std::array::from_fn(|i| alpha[i * 2 + 1] >= 1.),
         edges: edges.iter().all(|alpha| *alpha >= SEEN),
         whole,
-        beyond: std::array::from_fn(|side| alpha[OUTSIDE + side] >= FILLED),
+        filled: [false; 4],
+        round: [0.; 4],
     }
 }
 
-/// For a window that nothing could be read of: square, and nothing outside it.
+/// For a window that nothing could be read of: square, and its outermost pixels not known to be its own.
 fn unread(whole: bool) -> Drawn {
-    judge(std::array::from_fn(|i| if i < OUTSIDE { 1. } else { 0. }), whole)
+    judge([1.; POINTS], whole)
 }
 
-fn over(below: f32, alpha: f32) -> f32 {
+pub(super) fn over(below: f32, alpha: f32) -> f32 {
     alpha + below * (1. - alpha)
 }
 
@@ -214,38 +311,75 @@ fn texel(at: f64, (start, length): (f64, f64), scale: f64) -> f64 {
     if (start..start + length).contains(&middle) { middle } else { at }
 }
 
-/// A place in a surface's picture, in the pixels of its buffer.
-fn in_buffer(state: &RendererSurfaceState, at: Point) -> Option<smithay::utils::Point<f64, Buffer>> {
-    let at = smithay::utils::Point::<f64, Logical>::from((at.x, at.y));
+/// Where a part of a surface's picture is in its buffer, in pixels.
+fn in_buffer(state: &RendererSurfaceState, part: Rect) -> Option<Rectangle<f64, Buffer>> {
     let size = state.buffer_size()?.to_f64();
-    Some(at.to_buffer(f64::from(state.buffer_scale()), state.buffer_transform(), &size))
+    Some(turned(part, size, f64::from(state.buffer_scale()), state.buffer_transform()))
 }
 
-fn commits(layers: &[Layer<'_>]) -> Seen {
-    let commit = |layer: &Layer<'_>| {
+/// The same for a picture of this size. A transform says how the buffer was turned, so the way into it is the inverse, as
+/// where the GPU draws it. Smithay has the flipped quarter turns of a point the other way round than those of a rectangle.
+fn turned(part: Rect, size: Size<f64, Logical>, dense: f64, by: Transform) -> Rectangle<f64, Buffer> {
+    let part = Rectangle::<f64, Logical>::new((part.x, part.y).into(), (part.width, part.height).into());
+    part.to_buffer(dense, by.invert(), &size)
+}
+
+fn sights(layers: &[Layer<'_>]) -> Seen {
+    let sight = |layer: &Layer<'_>| {
         let commit = with_renderer_surface_state(layer.surface, |state| state.current_commit())?;
-        Some((layer.surface.id(), commit))
+        Some(Sight { surface: layer.surface.id(), commit, source: layer.source, rect: layer.rect })
     };
-    layers.iter().filter_map(commit).collect()
+    layers.iter().filter_map(sight).collect()
 }
 
-/// Whether an app has drawn over one of the points that were read, in the commits after `seen`.
-fn is_drawn_over(layers: &[Layer<'_>], points: &[Point; POINTS], read: &[Option<usize>; POINTS], seen: &Seen) -> bool {
-    layers.iter().any(|layer| {
-        let here = (0..POINTS).filter(|i| read[*i].is_some_and(|count| count > 0) && layer.covers(points[*i]));
-        let places: Vec<_> = here.map(|i| layer.place(points[i])).collect();
-        if places.is_empty() {
-            return false;
+/// What is different in the surfaces of a window since they were looked at.
+struct News<'a> {
+    /// Where one came, went, or is shown in another way than before.
+    moved: Vec<Rect>,
+    /// What its app has drawn in each of the others.
+    drawn: Vec<(&'a Layer<'a>, Vec<Rectangle<i32, Buffer>>)>,
+    scale: f64,
+}
+
+impl<'a> News<'a> {
+    fn since(seen: &Seen, layers: &'a [Layer<'a>], scale: f64) -> Self {
+        let mut news = Self { moved: Vec::new(), drawn: Vec::new(), scale };
+        for layer in layers {
+            let id = layer.surface.id();
+            let before = seen.iter().find(|sight| sight.surface == id);
+            let same = before.filter(|sight| (sight.source, sight.rect) == (layer.source, layer.rect));
+            if let Some(Sight { commit, .. }) = same {
+                let damage = with_renderer_surface_state(layer.surface, |state| {
+                    state.damage_since(Some(*commit)).iter().copied().collect::<Vec<_>>()
+                });
+                news.drawn.extend(damage.filter(|damage| !damage.is_empty()).map(|damage| (layer, damage)));
+            } else {
+                news.moved.push(layer.rect);
+                news.moved.extend(before.map(|sight| sight.rect));
+            }
         }
-        let id = layer.surface.id();
-        let Some((_, commit)) = seen.iter().find(|(surface, _)| *surface == id) else { return true };
-        let drawn = with_renderer_surface_state(layer.surface, |state| {
-            let damage = state.damage_since(Some(*commit));
-            let mut pixels = places.iter().filter_map(|at| in_buffer(state, *at)).map(|at| at.to_i32_floor::<i32>());
-            pixels.any(|pixel| damage.iter().any(|part| part.contains(pixel)))
-        });
-        drawn == Some(true)
-    })
+        let is_gone = |sight: &&Sight| layers.iter().all(|layer| layer.surface.id() != sight.surface);
+        news.moved.extend(seen.iter().filter(is_gone).map(|sight| sight.rect));
+        news
+    }
+
+    /// Whether the pixel that is read for a point can be another one.
+    fn is_at(&self, point: Point) -> bool {
+        let is_in = |(layer, damage): &(&Layer<'_>, Vec<Rectangle<i32, Buffer>>)| {
+            let pixel = layer.covers(point).then(|| layer.pixel(point)).flatten();
+            pixel.is_some_and(|pixel| damage.iter().any(|part| part.contains(pixel)))
+        };
+        self.moved.iter().any(|rect| rect.contains(point)) || self.drawn.iter().any(is_in)
+    }
+
+    /// The same for the pixels of an area.
+    fn is_in(&self, area: Area) -> bool {
+        let is_in = |(layer, damage): &(&Layer<'_>, Vec<Rectangle<i32, Buffer>>)| {
+            let read = layer.footprint(area, self.scale);
+            read.is_some_and(|read| damage.iter().any(|part| part.overlaps(read)))
+        };
+        self.moved.iter().any(|rect| area.within(*rect, self.scale).is_some()) || self.drawn.iter().any(is_in)
+    }
 }
 
 impl Layer<'_> {
@@ -264,21 +398,56 @@ impl Layer<'_> {
         )
     }
 
+    /// The pixel of its buffer that is read for a point.
+    fn pixel(&self, point: Point) -> Option<smithay::utils::Point<i32, Buffer>> {
+        let Point { x, y } = self.place(point);
+        let at = with_renderer_surface_state(self.surface, |state| in_buffer(state, Rect::new(x, y, 0., 0.))).flatten();
+        at.map(|at| at.loc.to_i32_floor())
+    }
+
+    /// The pixels of its buffer that the ones of an area are read from.
+    fn footprint(&self, area: Area, scale: f64) -> Option<Rectangle<i32, Buffer>> {
+        with_renderer_surface_state(self.surface, |state| {
+            let dense = f64::from(state.buffer_scale());
+            let (columns, rows) = pieces::footprint((self.rect, self.source), area, scale, dense)?;
+            let axis = |of: Range<i32>| (f64::from(of.start) / dense, f64::from(of.end - of.start) / dense);
+            let ((x, width), (y, height)) = (axis(columns), axis(rows));
+            Some(in_buffer(state, Rect::new(x, y, width, height))?.to_i32_round())
+        })
+        .flatten()
+    }
+
+    /// How many pixels of the display from each edge of the window inwards have something of it mixed in that is beyond that
+    /// edge, from the left one, clockwise. `outer` is the window with its title bar.
+    fn mixed(&self, window: Rect, outer: Rect, scale: f64) -> [usize; 4] {
+        let dense = with_renderer_surface_state(self.surface, |state| f64::from(state.buffer_scale())).unwrap_or(1.);
+        pieces::mixed((self.rect, self.source), window, outer, scale, dense)
+    }
+
     /// How opaque a point of it is, when its buffer is in memory and has its alpha in a byte.
     fn alpha(&self, point: Point) -> Option<f32> {
         let at = self.place(point);
+        self.in_memory(|read, _| read(at))
+    }
+
+    /// Hands out how to read the alpha at a place in the picture, and how many pixels its buffer has for one of the
+    /// picture's.
+    pub(super) fn in_memory<T>(&self, with: impl FnOnce(&dyn Fn(Point) -> Option<f32>, f64) -> Option<T>) -> Option<T> {
         with_renderer_surface_state(self.surface, |state| {
-            let at = in_buffer(state, at)?;
             let read = with_buffer_contents(state.buffer()?, |memory, length, data| {
                 if !matches!(data.format, Format::Argb8888 | Format::Abgr8888) {
                     return None;
                 }
                 let inside = |at: f64, side: i32| usize::try_from((at as i32).clamp(0, side - 1)).ok();
-                let (x, y) = (inside(at.x, data.width)?, inside(at.y, data.height)?);
                 let (offset, stride) = (usize::try_from(data.offset).ok()?, usize::try_from(data.stride).ok()?);
-                let byte = Some(offset + y * stride + x * 4 + 3).filter(|byte| *byte < length)?;
-                // SAFETY: the byte is in the pool, whose length Smithay says, and is read without a reference to it.
-                Some(f32::from(unsafe { memory.add(byte).read_volatile() }) / 255.)
+                let alpha = |at: Point| {
+                    let at = in_buffer(state, Rect::new(at.x, at.y, 0., 0.))?.loc;
+                    let (x, y) = (inside(at.x, data.width)?, inside(at.y, data.height)?);
+                    let byte = Some(offset + y * stride + x * 4 + 3).filter(|byte| *byte < length)?;
+                    // SAFETY: the byte is in the pool, whose length Smithay says, and is read without a reference to it.
+                    Some(f32::from(unsafe { memory.add(byte).read_volatile() }) / 255.)
+                };
+                with(&alpha, f64::from(state.buffer_scale()))
             });
             read.ok().flatten()
         })
@@ -376,7 +545,7 @@ fn background(pixels: &[u8]) -> Option<[u8; 3]> {
         .filter(|p| p[3] >= 128)
         .map(|p| [0, 1, 2].map(|i| (u16::from(p[i]) * 255 / u16::from(p[3])).min(255) as u8))
         .collect::<Vec<_>>();
-    if colors.len() < POINTS / 2 {
+    if colors.len() < SAMPLES / 2 {
         return None;
     }
     let middle = colors.len() / 2;
@@ -422,14 +591,15 @@ impl State {
         let Some(window) = super::geometry(root) else { return };
         let scale = self.window_output(id).and_then(|output| self.outputs.info(output)).map_or(1., |info| info.scale);
         let layers = Self::frame_layers(&self.surfaces, root, window, scale);
-        let points = std::array::from_fn(|i| {
+        let points: [Point; SAMPLES] = std::array::from_fn(|i| {
             Point::new(
-                window.x + window.width * (i as f64 + 0.5) / POINTS as f64,
+                window.x + window.width * (i as f64 + 0.5) / SAMPLES as f64,
                 window.y + (if i % 2 == 0 { 3_f64 } else { 7_f64 }).min(window.height / 2.),
             )
         });
-        let quads = quads(&layers, &points, &std::array::from_fn::<_, POINTS, _>(|i| i));
-        let Some((device, reading, _picture)) = self.begin_corners(self.window_gpu(id), quads) else { return };
+        let quads = quads(&layers, &points, &std::array::from_fn::<_, SAMPLES, _>(|i| i));
+        let begun = self.begin_corners(self.window_gpu(id), quads, (SAMPLES as i32, 1));
+        let Some((device, reading, _picture)) = begun else { return };
         when_reached(&self.handle.clone(), self, &reading.ready.clone(), move |state| {
             let Some(tint) = state.framing.windows.get_mut(&id).and_then(|f| f.tint.as_mut()) else { return };
             if tint.reading != serial {
@@ -474,7 +644,8 @@ impl State {
             return;
         }
         let layers = Self::frame_layers(&self.surfaces, root, window, scale);
-        let (points, between) = (points(window, scale), between_pixels(window, scale));
+        let outer = self.with_bar(id, window);
+        let (points, covered) = (points(window, scale), covered(outer, scale));
         let all = tree_bounds(root);
         let margins = [
             window.x - all.x,
@@ -485,13 +656,9 @@ impl State {
         let whole = margins == [0.; 4];
         let unknown = |i: usize| {
             let point = points[i];
-            if (INSET..OUTSIDE).contains(&i) && (whole || scale.fract() != 0.) {
+            if i >= INSET && (whole || scale.fract() != 0.) {
                 // Only clients with their own shadow need this. Fractional scales already sample here.
                 return Some(0);
-            }
-            if let Some(side) = i.checked_sub(OUTSIDE) {
-                // An opaque region is in whole points, and says nothing of a part of one.
-                return Some(if between[side] { layers.iter().filter(|layer| layer.covers(point)).count() } else { 0 });
             }
             let known = layers.iter().any(|layer| layer.solid.iter().any(|part| part.contains(point)));
             (!known).then(|| layers.iter().filter(|layer| layer.covers(point)).count())
@@ -502,77 +669,115 @@ impl State {
         let drawn_for = (scale, (wide * 100.).round() as i64);
         let shadowed_picture =
             layers.iter().find(|layer| !whole && layer.surface == root).map(|layer| (layer.source, layer.rect));
-        let key = Key {
-            told,
-            drawn_for,
-            shadowed_picture,
-            apart: apart(window, scale),
-            margins,
-            points: std::array::from_fn(unknown),
+        let unknown: [_; POINTS] = std::array::from_fn(unknown);
+        // For a window with a shadow of its own whose corners can be cut, as none of that shadow is to be left then. Of the
+        // pixels that an edge goes through an opaque region says nothing: it is in whole points.
+        let pieces = if whole || told.tiled {
+            Vec::new()
+        } else {
+            let partly = |side: usize| covered[side] > ON_PIXEL && covered[side] < 1. - ON_PIXEL;
+            let edges = std::array::from_fn(|side| partly(side) && !(told.barred && side == 1));
+            let corners = std::array::from_fn(|i| unknown[i * 2].is_some() && !(told.barred && i < 2));
+            pieces::of(window, outer, scale, edges, corners)
         };
+        let key = Key { told, drawn_for, shadowed_picture, apart: apart(window, scale), margins, points: unknown };
+        let mut restless = [false; 4];
         let Some(framed) = self.framing.windows.get_mut(&id) else { return };
         if framed.key.as_ref() == Some(&key) && !framed.stale && (framed.tries == 0 || framed.reading.is_some()) {
-            framed.over |= is_drawn_over(&layers, &points, &key.points, &framed.seen);
-            framed.seen = commits(&layers);
+            let news = News::since(&framed.seen, &layers, scale);
+            let is_over = |of: Of| pieces.iter().any(|piece| piece.of == of && news.is_in(piece.area));
+            // A square corner with an opaque point, and the corners of a window that rounded all of them, are told by the
+            // points.
+            let matters = |i: &usize| {
+                framed.drawn.as_ref().is_none_or(|drawn| {
+                    drawn.corners.contains(&Corner::Square) && !(drawn.corners[*i] == Corner::Square && drawn.solid[*i])
+                })
+            };
+            let edges: [bool; 4] = std::array::from_fn(|side| is_over(Of::Edge(side)));
+            let corners = (0..4).filter(matters).any(|i| is_over(Of::Corner(i)));
+            let is_read = |i: &usize| key.points[*i].is_some_and(|count| count > 0);
+            framed.over |=
+                edges.contains(&true) || corners || (0..POINTS).filter(is_read).any(|i| news.is_at(points[i]));
+            restless = framed.touched.map(|at| at.is_some_and(|at| now - at < AGAIN / 2));
+            // What an edge was filled with can be gone, and a shadow there is seen until the next reading.
+            for side in (0..4).filter(|side| edges[*side]) {
+                (framed.touched[side], framed.unsure[side]) = (Some(now), true);
+                framed.drawn.iter_mut().for_each(|drawn| drawn.filled[side] = false);
+            }
+            framed.seen = sights(&layers);
             if framed.again.is_some() || !framed.over {
                 return;
             }
             let wait = AGAIN.saturating_sub(now - framed.read_at);
             if !wait.is_zero() {
-                let timer = self.after(wait, move |state| state.read_again(id));
-                if let Some(framed) = self.framing.windows.get_mut(&id) {
-                    framed.again = Some(timer);
-                }
-                return;
+                return self.read_later(id, wait);
             }
         }
+        framed.current &= framed.key.as_ref() == Some(&key);
         (framed.stale, framed.over) = (false, false);
-        framed.read_at = now;
-        framed.seen = commits(&layers);
+        (framed.read_at, framed.unsure) = (now, restless);
+        framed.seen = sights(&layers);
         let mut alpha = [1.; POINTS];
         let unread: Vec<_> = (0..POINTS).filter(|i| key.points[*i].is_some_and(|count| count > 0)).collect();
         (0..POINTS).filter(|i| key.points[*i] == Some(0)).for_each(|i| alpha[i] = 0.);
         framed.key = Some(key);
-        if unread.is_empty() {
-            return self.corners_known(id, judge(alpha, whole));
+        let mixed = layers.iter().map(|layer| layer.mixed(window, outer, scale));
+        let mixed = mixed.fold([0; 4], |most, of| std::array::from_fn(|side| of[side].max(most[side])));
+        let mut wanted = Wanted { alpha, unread, pieces, covered, mixed, scale, whole };
+        if wanted.unread.is_empty() && wanted.pieces.is_empty() {
+            return self.corners_known(id, wanted.judge(Vec::new()));
         }
 
-        let in_memory = unread.iter().all(|i| {
+        let in_memory = wanted.unread.iter().all(|i| {
             let mut covering = layers.iter().filter(|layer| layer.covers(points[*i]));
             let read = covering.try_fold(0., |below, layer| Some(over(below, layer.alpha(points[*i])?)));
-            read.inspect(|read| alpha[*i] = *read).is_some()
+            read.inspect(|read| wanted.alpha[*i] = *read).is_some()
         });
         #[cfg(feature = "test-control")]
         let in_memory = in_memory && self.framing.by_gpu.is_none();
-        let quads = (!in_memory).then(|| quads(&layers, &points, &unread));
+        let drawn = || wanted.pieces.iter().map(|piece| pieces::in_memory(&layers, piece.area, scale)).collect();
+        let read: Option<Vec<_>> = in_memory.then(drawn).flatten();
         self.framing.reads += 1;
         let number = self.framing.reads;
-        let Some(quads) = quads else {
-            return self.corners_known(id, judge(alpha, whole));
-        };
-        self.read_with_gpu(id, number, quads, alpha, unread, whole);
+        if let Some(read) = read {
+            return self.corners_known(id, wanted.judge(read));
+        }
+        let sheet = Sheet::new(POINTS, &wanted.pieces);
+        let mut quads = quads(&layers, &points, &wanted.unread);
+        quads.extend(sheet.quads(&layers, &wanted.pieces, scale));
+        self.read_with_gpu(id, number, quads, sheet, wanted);
+    }
+
+    fn read_later(&mut self, id: WindowId, wait: Duration) {
+        let timer = self.after(wait, move |state| state.read_again(id));
+        if let Some(framed) = self.framing.windows.get_mut(&id) {
+            framed.again = Some(timer);
+        }
     }
 
     /// It is long enough since the last reading for what was drawn over it.
     fn read_again(&mut self, id: WindowId) {
         let Some(framed) = self.framing.windows.get_mut(&id) else { return };
         framed.again = None;
-        let before = framed.drawn.clone();
-        self.frame_window(id);
-        if self.framing.windows.get(&id).is_some_and(|framed| framed.drawn != before) {
+        self.show_news(id, |state| state.frame_window(id));
+    }
+
+    /// Shows a window again when something else is known of it after this, or the same of the size that it has now.
+    fn show_news(&mut self, id: WindowId, learn: impl FnOnce(&mut Self)) {
+        let known = |state: &Self| {
+            let framed = state.framing.windows.get(&id);
+            framed.map(|framed| (framed.drawn.clone(), framed.current && !framed.stale))
+        };
+        let before = known(self);
+        learn(self);
+        if known(self) != before {
+            self.frame_window(id);
             self.redraw_all();
         }
     }
 
-    fn read_with_gpu(
-        &mut self,
-        id: WindowId,
-        number: u64,
-        quads: Vec<Quad>,
-        mut alpha: [f32; POINTS],
-        unread: Vec<usize>,
-        whole: bool,
-    ) {
+    fn read_with_gpu(&mut self, id: WindowId, number: u64, quads: Vec<Quad>, sheet: Sheet, mut wanted: Wanted) {
+        let whole = wanted.whole;
         let waits =
             self.framing.windows.get(&id).is_some_and(|framed| framed.drawn.is_none() && framed.waits.is_none());
         let waits = waits.then(|| self.after(PATIENCE, move |state| state.shown_unread(id, whole)));
@@ -581,7 +786,7 @@ impl State {
             framed.waits = waits.or(framed.waits);
         }
         let gpu = self.window_gpu(id);
-        let begun = self.begin_corners(gpu, quads);
+        let begun = self.begin_corners(gpu, quads, sheet.size);
         let Some((device, reading, _picture)) = begun else {
             return self.corners_known(id, self::unread(whole));
         };
@@ -590,7 +795,7 @@ impl State {
             return;
         }
         let ready = reading.ready.clone();
-        when_reached(&self.handle.clone(), self, &ready, move |state| {
+        let answer = move |state: &mut Self| {
             if state.framing.windows.get(&id).is_none_or(|framed| framed.reading != Some(number)) {
                 return;
             }
@@ -601,24 +806,30 @@ impl State {
             let drawn = pixels.map_or_else(
                 || self::unread(whole),
                 |pixels| {
-                    for i in unread {
-                        alpha[i] = pixels.get(i * 4 + 3).map_or(1., |alpha| f32::from(*alpha) / 255.);
+                    for &i in &wanted.unread {
+                        wanted.alpha[i] = pixels.get(i * 4 + 3).map_or(1., |alpha| f32::from(*alpha) / 255.);
                     }
-                    judge(alpha, whole)
+                    wanted.judge(sheet.cut_up(&wanted.pieces, pixels))
                 },
             );
-            let is_news = state.framing.windows.get(&id).is_some_and(|framed| framed.drawn.as_ref() != Some(&drawn));
-            state.corners_known(id, drawn);
-            if is_news {
-                state.frame_window(id);
-                state.redraw_all();
-            }
-        });
+            state.show_news(id, |state| state.corners_known(id, drawn));
+        };
+        // A renderer without fences answers at once, which hides what is shown until a GPU has.
+        #[cfg(feature = "test-control")]
+        if self.framing.by_gpu.is_some() {
+            self.handle.insert_idle(move |state| when_reached(&state.handle.clone(), state, &ready, answer));
+            return;
+        }
+        when_reached(&self.handle.clone(), self, &ready, answer);
     }
 
-    fn begin_corners(&mut self, device: DeviceId, quads: Vec<Quad>) -> Option<(DeviceId, Reading, Offscreen)> {
+    fn begin_corners(
+        &mut self,
+        device: DeviceId,
+        quads: Vec<Quad>,
+        size: (i32, i32),
+    ) -> Option<(DeviceId, Reading, Offscreen)> {
         let (stage, time) = (OutputId::new(STAGE)?, self.now());
-        let size = (POINTS as i32, 1);
         let frame = Frame {
             output: stage,
             time,
@@ -654,21 +865,30 @@ impl State {
         }
     }
 
-    fn corners_known(&mut self, id: WindowId, drawn: Drawn) {
+    fn corners_known(&mut self, id: WindowId, mut drawn: Drawn) {
+        let now = self.now();
         let Some(framed) = self.framing.windows.get_mut(&id) else { return };
+        // An edge that its app goes on drawing at stays left out, and is looked at again once it is quiet.
+        let sure = std::array::from_fn(|side| drawn.filled[side] && !framed.unsure[side]);
+        let is_hidden = std::mem::replace(&mut drawn.filled, sure) != sure;
+        framed.over |= is_hidden;
+        let wait = (is_hidden && framed.again.is_none()).then(|| AGAIN.saturating_sub(now - framed.read_at));
         // Some apps show an empty picture first.
         let empty = !drawn.edges && drawn.corners == [Corner::Empty; 4];
         framed.tries = if empty { framed.tries.saturating_add(1) % (TRIES + 1) } else { 0 };
         framed.drawn = Some(drawn);
-        framed.reading = None;
+        (framed.reading, framed.current) = (None, true);
         if let Some(timer) = framed.waits.take() {
             self.cancel(timer);
+        }
+        if let Some(wait) = wait {
+            self.read_later(id, wait);
         }
     }
 }
 
 /// Each point as a pixel of its own, side by side, with what the surfaces have there.
-fn quads(layers: &[Layer<'_>], points: &[Point; POINTS], unread: &[usize]) -> Vec<Quad> {
+fn quads(layers: &[Layer<'_>], points: &[Point], unread: &[usize]) -> Vec<Quad> {
     let quad = |i: usize, layer: &Layer<'_>| {
         let (at, source) = (layer.place(points[i]), layer.source);
         let (width, height) = (layer.rect.width * ZOOM, layer.rect.height * ZOOM);
@@ -683,7 +903,7 @@ fn quads(layers: &[Layer<'_>], points: &[Point; POINTS], unread: &[usize]) -> Ve
             fade: (0., 0.),
             opacity: 1.,
             shade: 0.,
-            clips: vec![Clip { rect: Rect::new(i as f64, 0., 1., 1.), radius: 0.0.into(), open: false }],
+            clips: vec![Clip { rect: Rect::new(i as f64, 0., 1., 1.), radius: 0.0.into() }],
             region: None,
             paint: Paint::Picture { id: layer.content, source },
         }
@@ -701,7 +921,7 @@ mod tests {
 
     #[test]
     fn text_does_not_change_the_bar_and_transparent_content_uses_the_theme() {
-        let mut pixels = [[12, 25, 36, 255]; POINTS];
+        let mut pixels = [[12, 25, 36, 255]; SAMPLES];
         pixels[..6].fill([255; 4]);
         assert_eq!(background(pixels.as_flattened()), Some([12, 25, 36]));
         pixels[6..].fill([0; 4]);
@@ -747,6 +967,42 @@ mod tests {
     }
 
     #[test]
+    fn a_part_of_a_picture_is_found_in_a_buffer_that_was_turned_in_any_way() {
+        type Place = fn(i32, i32) -> (i32, i32);
+        // Where a pixel of a picture of 7 by 4 is then. A quarter turn is counter clockwise, and what is flipped is so first.
+        const PLACES: [(Transform, Place); 8] = [
+            (Transform::Normal, |x, y| (x, y)),
+            (Transform::_90, |x, y| (y, 6 - x)),
+            (Transform::_180, |x, y| (6 - x, 3 - y)),
+            (Transform::_270, |x, y| (3 - y, x)),
+            (Transform::Flipped, |x, y| (6 - x, y)),
+            (Transform::Flipped90, |x, y| (y, x)),
+            (Transform::Flipped180, |x, y| (x, 3 - y)),
+            (Transform::Flipped270, |x, y| (3 - y, 6 - x)),
+        ];
+        for (by, place) in PLACES {
+            for dense in [1, 2] {
+                let points = |pixels: i32| f64::from(pixels) / f64::from(dense);
+                let size = (points(7), points(4)).into();
+                let part = |x, y, width, height| {
+                    let part = Rect::new(points(x), points(y), points(width), points(height));
+                    turned(part, size, f64::from(dense), by).to_i32_round::<i32>()
+                };
+                for (x, y) in (0..4).flat_map(|y| (0..7).map(move |x| (x, y))) {
+                    let pixel = Rectangle::<i32, Buffer>::new(place(x, y).into(), (1, 1).into());
+                    assert_eq!(part(x, y, 1, 1), pixel, "{x}, {y} by {by:?}");
+                    let middle = Rect::new(points(x) + 0.5 * points(1), points(y) + 0.5 * points(1), 0., 0.);
+                    let middle = turned(middle, size, f64::from(dense), by).loc.to_i32_floor::<i32>();
+                    assert_eq!(middle, pixel.loc, "the middle of {x}, {y} by {by:?}");
+                }
+                let whole = Rectangle::<i32, Buffer>::bounding_box([place(2, 1), place(5, 2)].map(Into::into));
+                let whole = Rectangle::new(whole.loc, (whole.size.w + 1, whole.size.h + 1).into());
+                assert_eq!(part(2, 1, 4, 2), whole, "some of them by {by:?}");
+            }
+        }
+    }
+
+    #[test]
     fn two_sizes_are_equally_far_from_whole_pixels_only_when_they_are() {
         let of = |width: f64, scale| apart(Rect::new(0., 0., width, 100.), scale)[0];
         assert_ne!(of(225., 143. / 120.), of(272., 143. / 120.), "268.125 and 324.133");
@@ -755,17 +1011,19 @@ mod tests {
     }
 
     #[test]
-    fn an_app_can_have_a_pixel_more_only_where_an_edge_lies_between_two() {
+    fn a_window_covers_a_part_of_an_outermost_pixel_only_where_an_edge_lies_between_two() {
         let window = |x, y, width, height| Rect::new(x, y, width, height);
-        for (window, scale, between) in [
-            (window(16., 10., 1018., 744.), 1., [false; 4]),
-            (window(16., 10., 1018., 744.), 2., [false; 4]),
-            // Its upper edge is at 12.5, and the right one at 1292.5, which the window here goes over.
-            (window(16., 10., 1018., 744.), 1.25, [false, true, false, false]),
-            (window(16., 16., 1017., 745.), 1.25, [false, false, true, true]),
-            (window(0., 0., 1018., 744.), 1.25, [false; 4]),
+        for (window, scale, parts) in [
+            (window(16., 10., 1018., 744.), 1., [1.; 4]),
+            (window(16., 10., 1018., 744.), 2., [1.; 4]),
+            // Its upper edge is at 12.5, which is rounded to 13. The right one is at 1292.5 and the lower one at 942.5.
+            (window(16., 10., 1018., 744.), 1.25, [1., 1., 0.5, 0.5]),
+            // The lower edge is at 945, and 13 and the 933 of its height make 946.
+            (window(16., 10., 1018., 746.), 1.25, [1., 1., 0.5, 0.]),
+            (window(17., 16., 1017., 745.), 1.25, [0.75, 1., 1., 1.]),
+            (window(0., 0., 1018., 744.), 1.25, [1., 1., 0.5, 1.]),
         ] {
-            assert_eq!(between_pixels(window, scale), between, "{window:?} at {scale}");
+            assert_eq!(covered(window, scale), parts, "{window:?} at {scale}");
         }
     }
 }

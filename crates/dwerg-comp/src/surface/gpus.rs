@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use dwerg_anim::Time;
@@ -172,6 +172,7 @@ impl State {
         let now = self.now();
         let is_over = |_: &_, guest: &mut Guest| guest.on.is_empty() && now >= guest.since + KEEP;
         let over: Vec<_> = self.surfaces.guests.all.extract_if(.., is_over).map(|(key, _)| key).collect();
+        let is_any = !over.is_empty();
         for (device, content) in over {
             if let Some(renderer) = self.backend.renderer(device) {
                 renderer.remove_picture(content);
@@ -180,7 +181,7 @@ impl State {
                 across::leave(&surface, device);
             }
         }
-        if let Some(thread) = &self.surfaces.uploads.thread {
+        if is_any && let Some(thread) = &self.surfaces.uploads.thread {
             thread.push(Order::Clean);
         }
     }
@@ -207,6 +208,12 @@ impl State {
         for shown in self.surfaces.trees.iter().flat_map(|tree| &tree.surfaces) {
             across::leave(&shown.surface, device);
         }
+    }
+
+    /// The GPU that what a surface shows was drawn on. None when that is not known, as of ordinary memory.
+    pub(crate) fn drawn_on(&self, surface: &WlSurface) -> Option<DeviceId> {
+        let buffer = with_renderer_surface_state(surface, |state| state.buffer().map(|it| WlBuffer::clone(it)));
+        self.maker(&buffer.flatten()?)
     }
 
     /// The GPU that a client's buffer was drawn on, if it is open: the one that the client was told to draw on, or the first.
@@ -263,7 +270,7 @@ impl State {
 
     /// Takes a picture from one GPU to another through ordinary memory. The first one is waited for.
     fn copy_across(&mut self, from: DeviceId, to: DeviceId, picture: Picture) -> Option<Picture> {
-        let size = picture.texture.size();
+        let (began, size) = (Instant::now(), picture.texture.size());
         let faults = self.surfaces.faults;
         let gles = self.backend.renderer(from)?.gles();
         let dmabuf = picture.buffer.as_ref().and_then(|buffer| get_dmabuf(buffer).ok().cloned());
@@ -283,6 +290,7 @@ impl State {
             Ok(Picture { texture, context: gles.context_id(), buffer: None, ..picture })
         });
         let format = dmabuf.map(|dmabuf| dmabuf.format());
+        tracing::trace!(?from, ?to, ?size, took = ?began.elapsed(), "a picture was taken over on the main thread");
         there.inspect_err(|error| tracing::warn!(%error, ?from, ?to, ?format, "a picture could not be taken over")).ok()
     }
 }

@@ -243,6 +243,8 @@ fn a_new_window_opens_where_the_menu_has_its_app() {
         choose(&stage, 7);
         go(&stage, NEXT);
         let _second = opens("output = \"HEADLESS-1\"\nworkspace = 2", ["dark", "light"]);
+        assert!(is_seen(&stage, 1), "{count}: what the app in use opens brings its workspace into view");
+        go(&stage, PREVIOUS);
         assert!(!is_seen(&stage, 1), "{count}");
         go(&stage, NEXT);
         assert!(is_seen(&stage, 1), "{count}");

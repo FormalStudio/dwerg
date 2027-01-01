@@ -11,6 +11,12 @@ use std::{
         unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream},
     },
     path::{Component, Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
 };
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -26,11 +32,21 @@ const MOST_LINKS: usize = 40;
 /// The programs that Wine and Proton run Windows ones in.
 const WINES: [&str; 4] = ["wine", "wine64", "wine-preloader", "wine64-preloader"];
 
+/// The programs that run one for another kind of processor. The file of that process is theirs. QEMU has one for each kind.
+const EMULATORS: [&str; 4] = ["FEX", "FEXInterpreter", "box64", "box86"];
+
+/// How much of what a program was started with is read, and how long that is waited for.
+const STARTED_WITH: u64 = 1 << 13;
+const PATIENCE: Duration = Duration::from_millis(100);
+
+/// Somebody is still being asked what they were started with.
+static ASKING: AtomicBool = AtomicBool::new(false);
+
 /// What is known of the program that made a connection. Nothing when it is gone, or not all of it can be read. Its file is
 /// looked at only when the path is `known`: it can be on a file system that a program of the user answers for, or does not.
 pub(super) fn recognise(stream: &UnixStream, home: Option<&Path>, known: impl Fn(&Path) -> bool) -> Program {
     let Some(peer) = Peer::of(stream) else { return Program::default() };
-    let program = Program { executable: peer.executable(home, known), unit: unit(&peer.dir), game: peer.is_game() };
+    let program = Program { executable: peer.executable(home, known), unit: unit(&peer.dir), game: is_game(&peer.dir) };
     // It ran until now, so its number was not anybody else's meanwhile.
     if peer.runs() { program } else { Program::default() }
 }
@@ -78,13 +94,6 @@ impl Peer {
         let same = (its.dev(), its.ino()) == (ours.dev(), ours.ino());
         (same && (only_roots(&path) || home.is_some_and(|home| path.starts_with(home)))).then_some(path)
     }
-
-    /// Whether its file is one of a game, wherever that file is. A program can lie about it, and gains nothing that is not
-    /// offered to all. Its environment is not asked: every program that a game or a shell starts has the same, and reading
-    /// it can take as long as the program wants.
-    fn is_game(&self) -> bool {
-        fs::read_link(self.dir.join("exe")).is_ok_and(|path| is_games_file(&path))
-    }
 }
 
 impl Program {
@@ -92,14 +101,63 @@ impl Program {
     /// allowed for it.
     pub fn of_process(pid: u32) -> Self {
         let dir: PathBuf = format!("/proc/{pid}").into();
-        let game = fs::read_link(dir.join("exe")).is_ok_and(|path| is_games_file(&path));
-        Self { executable: None, unit: unit(&dir), game }
+        Self { executable: None, unit: unit(&dir), game: is_game(&dir) }
     }
+}
+
+/// Whether the file of a process is one of a game, wherever that file is, or the one that an emulator runs in it. A program can
+/// lie about it, and gains nothing that is not offered to all. Its environment is not asked: every program that a game or a
+/// shell starts has the same.
+fn is_game(process: &Path) -> bool {
+    fs::read_link(process.join("exe")).is_ok_and(|file| {
+        is_games_file(&file) || is_emulator(&file) && emulated(process).is_some_and(|it| is_games_file(&it))
+    })
+}
+
+fn is_emulator(path: &Path) -> bool {
+    let name = path.file_name().and_then(OsStr::to_str);
+    name.is_some_and(|name| EMULATORS.contains(&name) || name.starts_with("qemu-"))
+}
+
+/// The program that an emulator runs.
+fn emulated(process: &Path) -> Option<PathBuf> {
+    let words = process.join("cmdline");
+    let words = in_time(&ASKING, move || read(&words, STARTED_WITH))??;
+    let program = program_of(&words)?;
+    // A name alone was looked for in `PATH`.
+    let is_from_here = program.is_relative() && program.components().nth(1).is_some();
+    Some(if is_from_here { fs::read_link(process.join("cwd")).ok()?.join(program) } else { program })
+}
+
+/// What was started, of all the words it was started with. Some emulators keep their own name in front of it.
+fn program_of(words: &[u8]) -> Option<PathBuf> {
+    let mut words = words.split(|byte| *byte == 0).map(|word| Path::new(OsStr::from_bytes(word)));
+    words.find(|word| !is_emulator(word)).filter(|word| !word.as_os_str().is_empty()).map(Into::into)
+}
+
+/// What is read from the memory of a process, unless that takes too long: it can have that wait for as long as it wants. One
+/// read that hangs keeps a thread, so there is no other until it is done.
+fn in_time<T: Send + 'static>(asking: &'static AtomicBool, read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    if asking.swap(true, Ordering::Acquire) {
+        return None;
+    }
+    let (tells, told) = mpsc::channel();
+    let reads = move || {
+        let read = read();
+        asking.store(false, Ordering::Release);
+        tells.send(read).ok();
+    };
+    if let Err(error) = thread::Builder::new().name("program".into()).spawn(reads) {
+        tracing::warn!(%error, "what an emulator runs is not known");
+        asking.store(false, Ordering::Release);
+        return None;
+    }
+    told.recv_timeout(PATIENCE).ok()
 }
 
 /// The systemd unit that the cgroup of a process belongs to.
 fn unit(process: &Path) -> Option<String> {
-    let groups = String::from_utf8(read(&process.join("cgroup"))?).ok()?;
+    let groups = String::from_utf8(read(&process.join("cgroup"), MOST)?).ok()?;
     let path = groups.lines().find_map(|line| line.strip_prefix("0::"))?;
     let is_unit = |name: &&str| name.ends_with(".service") || name.ends_with(".scope");
     path.rsplit('/').find(is_unit).map(Into::into)
@@ -111,9 +169,9 @@ fn is_games_file(path: &Path) -> bool {
         || path.components().any(|part| part.as_os_str().eq_ignore_ascii_case("steamapps"))
 }
 
-fn read(path: &Path) -> Option<Vec<u8>> {
+fn read(path: &Path, most: u64) -> Option<Vec<u8>> {
     let mut content = Vec::new();
-    fs::File::open(path).ok()?.take(MOST).read_to_end(&mut content).ok()?;
+    fs::File::open(path).ok()?.take(most).read_to_end(&mut content).ok()?;
     Some(content)
 }
 
@@ -191,6 +249,8 @@ pub(super) fn home() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::CommandExt as _;
+
     use super::*;
 
     #[test]
@@ -208,5 +268,61 @@ mod tests {
             "/usr/bin/winetricks",
         ];
         assert!(!others.map(Path::new).into_iter().any(is_games_file));
+    }
+
+    #[test]
+    fn what_an_emulator_runs_is_the_first_word_that_is_not_its_own_name() {
+        for (words, program) in [
+            (&b"/games/steamapps/common/A/a\0-windowed\0"[..], Some("/games/steamapps/common/A/a")),
+            (b"/usr/bin/FEX\0/games/a\0/games/a\0", Some("/games/a")),
+            (b"/usr/bin/qemu-x86_64\0./a\0", Some("./a")),
+            (b"box64\0", None),
+            (b"", None),
+        ] {
+            assert_eq!(program_of(words).as_deref(), program.map(Path::new), "{words:?}");
+        }
+        let emulators = ["/usr/bin/FEX", "/opt/FEXInterpreter", "/usr/bin/box64", "/usr/bin/box86", "/bin/qemu-i386"];
+        assert!(emulators.map(Path::new).into_iter().all(is_emulator));
+        assert!(
+            !["/usr/bin/fex", "/usr/bin/box64-wrapper", "/usr/bin/qemu"].map(Path::new).into_iter().any(is_emulator)
+        );
+    }
+
+    /// Whether a process is a game whose file has this name, and that says it was started as that.
+    fn runs_game(file: &str, started_as: &str) -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(file);
+        fs::copy("/bin/sleep", &file).unwrap();
+        let library = dir.path().join("steamapps");
+        fs::create_dir(&library).unwrap();
+        let mut command = std::process::Command::new(&file);
+        command.arg0(started_as).arg("60").current_dir(&library);
+        let mut process = crate::process::start(&mut command).unwrap();
+        let game = Program::of_process(process.id()).game;
+        process.kill().unwrap();
+        process.wait().unwrap();
+        game
+    }
+
+    #[test]
+    fn a_game_under_an_emulator_is_known_by_what_that_runs() {
+        assert!(runs_game("FEX", "/games/steamapps/common/BeamNG.drive/BinLinux/BeamNG.drive.x64"));
+        assert!(runs_game("qemu-x86_64", "./a"), "from the folder it is in");
+        assert!(!runs_game("FEX", "/usr/bin/glxgears"));
+        assert!(!runs_game("plain", "/games/steamapps/common/a"), "anybody can say so");
+    }
+
+    #[test]
+    fn a_program_that_lets_itself_be_read_for_ever_holds_up_nobody() {
+        static ASKING: AtomicBool = AtomicBool::new(false);
+        assert_eq!(in_time(&ASKING, || 1), Some(1));
+        let (ends, end) = mpsc::channel::<()>();
+        assert_eq!(in_time(&ASKING, move || end.recv().is_ok()), None);
+        assert_eq!(in_time(&ASKING, || 2), None, "one thread hangs and not one for each");
+        drop(ends);
+        while ASKING.load(Ordering::Acquire) {
+            thread::yield_now();
+        }
+        assert_eq!(in_time(&ASKING, || 3), Some(3));
     }
 }

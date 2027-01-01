@@ -47,7 +47,7 @@ impl Panel {
         panel
     }
 
-    fn request(&mut self, change: Option<Change>, cx: &mut Context<Self>) {
+    pub(crate) fn request(&mut self, change: Option<Change>, cx: &mut Context<Self>) {
         if let Some(change) = change {
             if !self.pending {
                 self.failed = false;
@@ -138,24 +138,24 @@ impl Panel {
         let row =
             prefs::row("bt-name-row".into(), name.clone()).icon(Icon::symbolic(symbol(&device.icon), Icon::Circle));
         if let Some(field) = &self.rename {
+            let saving = self.queue.iter().any(|change| matches!(change, Change::Alias(_)));
             let empty = field.read(cx).text().trim().is_empty();
             let field = text_field("bt-alias")
                 .bind(field)
                 .label("Device Name")
-                .disabled(self.pending)
+                .disabled(saving)
                 .w_full()
                 .on_submit(cx.listener(|this, _: &TextSubmitted, _, cx| this.save(cx)));
-            let cancel = button("bt-cancel", "Cancel").focusable().disabled(self.pending).on_click(cx.listener(
-                |this, _, _, cx| {
+            let cancel =
+                button("bt-cancel", "Cancel").focusable().disabled(saving).on_click(cx.listener(|this, _, _, cx| {
                     this.rename = None;
                     this.failed = false;
                     cx.notify();
-                },
-            ));
+                }));
             let save = button("bt-save", "Save")
                 .variant(ButtonVariant::Accent)
-                .tab_stop(!self.pending && !empty)
-                .disabled(self.pending || empty)
+                .tab_stop(!saving && !empty)
+                .disabled(saving || empty)
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx)));
             let form = v_flex()
                 .w_full()

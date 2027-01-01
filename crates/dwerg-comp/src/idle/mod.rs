@@ -28,7 +28,12 @@ use smithay::{
 };
 
 pub use self::holds::Asked;
-use crate::{State, TimerId, bus::Sleep, desktop::Layer, lock};
+use crate::{
+    State, TimerId,
+    bus::Sleep,
+    desktop::Layer,
+    lock::{self, Why},
+};
 pub use saver::effect_process;
 
 /// How often gamepads are looked at.
@@ -325,7 +330,7 @@ impl State {
                 && (!self.is_locked() || self.is_ending())
                 && (lock.delay == 0 || due.is(Some(since), lock.delay))
             {
-                self.lock();
+                self.lock(Why::Idle);
             }
             self.power_new(false);
         }
@@ -349,7 +354,7 @@ impl State {
         }
         // Taking the lock can change inhibitors, and then the new idle plan replaces this one.
         if lock_now && (!self.is_locked() || self.is_ending()) {
-            self.lock();
+            self.lock(Why::Screensaver);
         }
     }
 
@@ -373,9 +378,9 @@ impl State {
     }
 
     /// Has the machine sleep. The lock comes now, and not when logind says that it is time.
-    pub(crate) fn fall_asleep(&mut self, how: Sleep) {
+    pub(crate) fn fall_asleep(&mut self, how: Sleep, why: Why) {
         self.idle.sent = self.now();
-        self.lock();
+        self.lock(why);
         self.tell_bus(|bus| bus.suspend(how));
     }
 
@@ -415,7 +420,7 @@ impl State {
         if due.is(Some(since), seconds) {
             tracing::info!("nobody was there for {seconds} s, so the machine sleeps");
             self.idle.battery = None;
-            self.fall_asleep(self.usual_sleep());
+            self.fall_asleep(self.usual_sleep(), Why::Sleep);
             due.is(Some(due.now), seconds);
         }
     }
@@ -448,7 +453,7 @@ impl State {
             }
         }
         if self.settings.lock.on_screensaver && !self.is_locked() {
-            self.lock();
+            self.lock(Why::Screensaver);
         }
     }
 

@@ -101,11 +101,9 @@ impl State {
             own.extend(self.below(cursor));
         }
         let rect = frame.quads[index].rect;
-        frame.quads[..index].iter().any(|q| {
-            !own.contains(&q.node)
-                && rect.meets(q.rect)
-                && q.clips.iter().all(|clip| clip.open || rect.meets(clip.rect))
-        })
+        frame.quads[..index]
+            .iter()
+            .any(|q| !own.contains(&q.node) && rect.meets(q.rect) && q.clips.iter().all(|clip| rect.meets(clip.rect)))
     }
 
     pub(crate) fn check_obstruction(&mut self, frame: &Frame) {

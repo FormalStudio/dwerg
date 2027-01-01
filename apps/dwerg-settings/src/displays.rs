@@ -651,8 +651,8 @@ impl Rows<'_> {
                 if to.index + 1 == offered.len() {
                     let displays = displays.clone();
                     let dialog = OpenDialog::file().prompt("Add Color Profile").extensions(profiles::ENDS);
-                    window.open_dialog(cx, dialog, move |paths, cx| {
-                        if let Some(file) = paths.and_then(|paths| paths.into_iter().next()) {
+                    dwerg_setup_ui::chooser::open("display-profile", window, cx, dialog, move |chosen, cx| {
+                        if let Some(file) = chosen {
                             Displays::add_profile(&displays, file, cx);
                         }
                     });
@@ -660,7 +660,11 @@ impl Rows<'_> {
                     put(value.clone(), cx);
                 }
             });
-        self.row("profile").help(this.not_added.clone()).control(list).build(self.cx)
+        self.row("profile")
+            .help(this.not_added.clone())
+            .help(dwerg_setup_ui::chooser::error("display-profile", self.cx))
+            .control(list)
+            .build(self.cx)
     }
 
     fn white(&self) -> AnyElement {

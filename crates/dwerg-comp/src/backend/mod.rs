@@ -181,8 +181,6 @@ pub struct Gpu {
 /// What the lowest plane of an output shows without anything being drawn.
 #[derive(Clone, Debug)]
 pub struct Plane {
-    /// The number of the card's node.
-    pub node: Dev,
     /// What the plane takes.
     pub formats: FormatSet,
 }
@@ -468,9 +466,10 @@ pub trait Backend: std::any::Any {
     /// The time between two frames of an output, or the shortest one, as `wp_presentation` tells it.
     fn refresh(&self, output: OutputId) -> Refresh;
 
-    /// Display driver and the tearing state of its last flip.
-    fn game_display(&self, _output: OutputId) -> (String, String, bool) {
-        ("Software".into(), String::new(), false)
+    /// The driver and the card of the GPU that a game is drawn on, without a name when that is not known, and whether the last
+    /// flip of its output tore.
+    fn game_display(&self, _output: OutputId, drawn_on: Option<DeviceId>) -> (String, String, bool) {
+        ("Software".into(), drawn_on.map(|device| format!("software{}", device.0)).unwrap_or_default(), false)
     }
 }
 

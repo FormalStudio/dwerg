@@ -348,7 +348,7 @@ impl Scene {
             quads: Vec::new(),
             groups: Vec::new(),
         };
-        let edge = Clip { rect: place, radius: 0.0.into(), open: false };
+        let edge = Clip { rect: place, radius: 0.0.into() };
         let from = Inherited {
             origin: At { now: Point::new(place.x, place.y), end: Point::new(place.x, place.y) },
             scale: At { now: scale, end: scale },
@@ -408,7 +408,7 @@ impl Scene {
                 }
                 _ => node.input && quad.rect.contains(at) && !is_cut_off(quad.rect, &quad.radius, at),
             };
-            let inside = inside && quad.clips.iter().all(|clip| clip.open || clip.rect.contains(at));
+            let inside = inside && quad.clips.iter().all(|clip| clip.rect.contains(at));
             let source = match quad.paint {
                 Paint::Picture { source, .. } => source,
                 _ => Rect::new(0., 0., quad.rect.width / frame.scale, quad.rect.height / frame.scale),
@@ -672,7 +672,7 @@ impl Sampler<'_> {
                         // No larger than it has to be, since all of it is blurred.
                         if let Some(around) = region.iter().copied().reduce(hull) {
                             let mut quad = quad(MATERIAL, paint);
-                            quad.clips.push(Clip { rect, radius, open: false });
+                            quad.clips.push(Clip { rect, radius });
                             (quad.rect, quad.radius, quad.region) = (around, 0.0.into(), Some(region));
                             self.quads.push(quad);
                         }
@@ -698,9 +698,9 @@ impl Sampler<'_> {
         }
         let [left, top, right, bottom] = node.beyond.map(|by| by * scale.now);
         let ends = Rect::new(rect.x - left, rect.y - top, rect.width + left + right, rect.height + top + bottom);
-        let (mut clips, bounds) = (before.clone(), Clip { rect: ends, radius, open: false });
+        let (mut clips, bounds) = (before.clone(), Clip { rect: ends, radius });
         if node.clip {
-            clips.push(Clip { open: node.open, ..bounds });
+            clips.push(bounds);
         }
         let mut inherited =
             Inherited { origin, scale, stretch, opacity, light, clips, bounds, group, snap, again: parent.again };
@@ -887,7 +887,7 @@ mod tests {
             let frame = scene.sample(output, Time::ZERO).unwrap();
             frame.quads.iter().find(|quad| quad.node == node).map(|quad| quad.clips.clone())
         };
-        let ends = Clip { rect: Rect::new(20., 20., 40., 40.), radius: 0.0.into(), open: false };
+        let ends = Clip { rect: Rect::new(20., 20., 40., 40.), radius: 0.0.into() };
         assert_eq!((clips(&scene, inside), clips(&scene, beside)), (Some(vec![ends]), Some(vec![])));
         assert_eq!(clips(&scene, child), None, "all of it is outside");
     }
@@ -899,7 +899,7 @@ mod tests {
         let parent = Node { clip: true, beyond: [0., 0.5, 1., 0.], ..Node::new(Rect::new(10., 10., 20., 20.), red()) };
         let parent = scene.insert(root, parent).unwrap();
         let child = scene.insert(parent, Node::new(Rect::new(0., -5., 30., 30.), red())).unwrap();
-        let ends = Clip { rect: Rect::new(20., 19., 42., 41.), radius: 0.0.into(), open: false };
+        let ends = Clip { rect: Rect::new(20., 19., 42., 41.), radius: 0.0.into() };
         let frame = scene.sample(output, Time::ZERO).unwrap();
         assert_eq!(frame.quads.iter().find(|quad| quad.node == child).unwrap().clips, [ends]);
         assert_eq!(rect_of(&scene, output, parent, Time::ZERO), Rect::new(20., 20., 40., 40.), "it stays where it is");

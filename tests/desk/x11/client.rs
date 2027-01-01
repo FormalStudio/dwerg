@@ -1,8 +1,12 @@
 //! A scripted X11 app.
 
 use std::{
-    os::{fd::OwnedFd, unix::process::CommandExt},
-    process::{Child, Command},
+    io::{Read, Write},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::process::CommandExt,
+    },
+    process::{Child, Command, Stdio},
 };
 
 use dwerg_test::Desk;
@@ -50,22 +54,88 @@ pub fn x11_app_of_nobody(desk: &Desk) -> X11App {
     app
 }
 
+/// The socket of the X11 display.
+fn place_of(desk: &Desk) -> String {
+    format!("/tmp/.X11-unix/X{}", display(desk).trim_start_matches(':'))
+}
+
+/// A connection that is still to be made. A program that is started has it as well.
+fn unconnected() -> OwnedFd {
+    socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap()
+}
+
 /// One that is another process than this for all who ask.
 #[allow(clippy::disallowed_methods, reason = "this process is no compositor that has to protect what it starts")]
 pub fn x11_app_of(desk: &Desk, program: &mut Command) -> (X11App, Child) {
     plain(desk);
-    let number = display(desk);
-    let place = SocketAddrUnix::new(format!("/tmp/.X11-unix/X{}", number.trim_start_matches(':'))).unwrap();
-    let stream: OwnedFd = socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
+    let place = SocketAddrUnix::new(place_of(desk)).unwrap();
+    let stream = unconnected();
     let own = stream.try_clone().unwrap();
     // SAFETY: it only makes one system call, with what was allocated before.
     unsafe { program.pre_exec(move || Ok(connect(&own, &place)?)) };
     let process = program.spawn().unwrap();
-    let (stream, _) = DefaultStream::from_unix_stream(stream.into()).unwrap();
-    (X11App::on(RustConnection::connect_to_stream(stream, 0).unwrap(), 0), process)
+    (X11App::of(stream), process)
+}
+
+/// A program without a window of its own, which starts two others that are X11 apps.
+pub struct Launcher {
+    process: Child,
+    connections: Vec<OwnedFd>,
+}
+
+impl Launcher {
+    /// It starts one for each letter it is sent, and ends with them when it is sent no more.
+    const PROGRAM: &str = "
+import os, signal, socket, sys
+
+def begins(connection):
+    child = os.fork()
+    if not child:
+        socket.socket(fileno=connection).connect(sys.argv[1])
+        os.write(1, b'.')
+        while True:
+            signal.pause()
+    return child
+
+children = [begins(int(connection)) for connection in sys.argv[2:] if os.read(0, 1)]
+os.read(0, 1)
+for child in children:
+    os.kill(child, signal.SIGKILL)
+";
+
+    #[allow(clippy::disallowed_methods, reason = "this process is no compositor that has to protect what it starts")]
+    pub fn start(desk: &Desk) -> Self {
+        plain(desk);
+        let connections = vec![unconnected(), unconnected()];
+        let mut program = Command::new("python3");
+        program.args(["-c", Self::PROGRAM]).arg(place_of(desk));
+        program.args(connections.iter().map(|connection| connection.as_raw_fd().to_string()));
+        let process = program.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        Self { process, connections }
+    }
+
+    /// Has it start the next one.
+    pub fn begins(&mut self) -> X11App {
+        self.process.stdin.as_mut().unwrap().write_all(b".").unwrap();
+        self.process.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+        X11App::of(self.connections.remove(0))
+    }
+}
+
+impl Drop for Launcher {
+    fn drop(&mut self) {
+        drop(self.process.stdin.take());
+        self.process.wait().ok();
+    }
 }
 
 impl X11App {
+    /// One that another process has connected.
+    fn of(connection: OwnedFd) -> Self {
+        let (stream, _) = DefaultStream::from_unix_stream(connection.into()).unwrap();
+        Self::on(RustConnection::connect_to_stream(stream, 0).unwrap(), 0)
+    }
+
     fn on(connection: RustConnection, screen: usize) -> Self {
         let screen = &connection.setup().roots[screen];
         let (root, visual) = (screen.root, screen.root_visual);

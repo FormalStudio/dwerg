@@ -301,7 +301,7 @@ crates/
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    layout (how high the dash is), nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     anim, ui, protocol, services, settings, setup, theme, nd-icons, image, resvg, serde, serde_json
-  dwerg-setup-ui   region and keyboard pickers for Settings and setup     setup, nd, nd-adwaita
+  dwerg-setup-ui   region and keyboard pickers for Settings and setup     setup, nd, nd-adwaita, nd-backend-gpui, async-channel, rustix, tracing
   dwerg-services   audio, players, network, power, tray, notifications,   calls, setup, settings (the proxy), dwerg-store (the backend of the app store, by rev from FormalStudio/store), ipp (CUPS), FormalShell's fs-* crates, zbus, aes, cbc, hkdf, num-bigint and sha2 (gcr's exchange), async-io, async-channel, base64, blocking, calcard, chrono, futures-lite, getrandom, image, openh264, pipewire, pure-rust-locales, re_mp4, roxmltree, serde_json, sha1_smol, shlex, ureq, url, zeroize
   dwerg-settings   records, layers, the files, watched by both processes  theme, serde, shlex, toml, tempfile, rustix,
                                                                    libc
@@ -315,7 +315,7 @@ crates/
   dwerg-test       virtual clock, scripted clients, golden images, gates  bus, comp, render
   dwerg-wlcs       the compositor as Mir's conformance suite loads it     comp, layout, settings, wlcs
 apps/
-  dwerg-settings   the Settings app, package `dwerg-settings-app`         plugin-api, protocol, services, settings, setup, setup-ui, ui, dwerg-store (from FormalStudio/store), nd, nd-backend-gpui, nd-ui, async-channel, async-executor, async-lock (one authorization at a time on Users), chrono, roxmltree, rustix, toml, xkbcommon, zeroize
+  dwerg-settings   the Settings app, package `dwerg-settings-app`         plugin-api, protocol, services, settings, setup, setup-ui, ui, dwerg-store (from FormalStudio/store), nd, nd-backend-gpui, nd-ui, async-channel, async-executor, async-lock (one authorization at a time on Users), chrono, roxmltree, rustix, toml, url, xkbcommon, zeroize
 ```
 
 The first three know no Wayland and no GPU. `dwerg-layout` takes a command and returns what changed; the compositor and
@@ -418,13 +418,29 @@ is in `crates/dwerg-comp/src/wm/asked.rs`.
    another app in the sense of the second point: it has the window wait, and that is all. Otherwise a letter between the
    start of `wl-paste` and its window would hold that back for good.
 4. Over a fullscreen window of another app only what the user started opens in front, by a token or from the shell, or what
-   they called in that app: a new process that descends from it, or that began within a second after Enter there, since what
-   runs in tmux does not descend from the terminal. The second point still holds.
+   they called in that app: a new process that descends from it or is another one of the same app, or that began within a
+   second after Enter there, since what runs in tmux does not descend from the terminal. A launcher that shows its menu with
+   one process and starts the game with another is one app. The second point still holds.
 5. The right belongs to the app and not to its first window, until another app is used: a splash screen and the main window
    after it are one start. The app used last has it too, so Ctrl+N works while somebody types. So has an app whose hotkey was
    pressed, also over a fullscreen window. That press is no use of an app, so it holds back nothing that was started before.
 6. A dialog of the window in use is in front of it. One of another window is in front of that one and nothing more, unless
    the user started it. When no part of that window can be seen it says that it is ready.
+7. A rule can have a window on a workspace that nobody sees. It brings that workspace into view if it would open in front by
+   the points above and somebody asked for it: the user started it, or the app used last opens it or called it. Without a
+   press in that app it called nothing: what starts at login can have the focus and more than one process. A game does
+   so whoever started it, and also after a press in another app while it loaded: it is heard at once, and nothing on the
+   display would say where it is. When the user is typing it waits as in the third point, and it comes only if they are still
+   on the workspace that they were on and the window's display still shows what it did. One that was minimized or moved
+   meanwhile stays where it is and says that it is ready. What a window asks for itself while it waits decides nothing. Any
+   other window stays there and says that it is ready, so what starts at login does not take the display from one workspace
+   to the next. One that the last session had open goes back to its place without a word, unless it is what the user
+   started, or a game called by the app that they pressed a key or a button in last.
+
+An app is one connection to the compositor. Those of X11 share Xwayland's, so there it is the process that Xwayland names for
+the window. What an app called can be another process of the same one: both are in one unit of systemd's whose name begins with
+`app-`, or in scopes of one Flatpak. Where apps have no units of their own, as without systemd, both come from one process that
+is neither the compositor nor one that the compositor comes from.
 
 A token is good for a minute, and a process is new for as long.
 
@@ -444,7 +460,7 @@ Chromium with its own title bar (Helium) is plain square and looks out of place 
 2. Otherwise up to sixteen pixels decide. In each corner of the window geometry, the outermost pixel is compared with one on the diagonal just inside the
    radius. At a fractional scale it is one 1.25 points further in, since the edge can lie between pixels and the outermost one is the app's shadow then. About as opaque means square, clearly less means that the app rounds it. A fixed limit would be wrong on both sides: a
    terminal at 80% opacity has square corners without one opaque pixel, and in the notch of a GTK corner lies the
-   app's own shadow. The middle of each edge is read too, for the shadow below. A browser can include a translucent border in its geometry.
+   app's own shadow. The middle of each edge is read too, for the shadow below and for a translucent border, which a browser can include in its geometry.
    If the app draws its own shadow and the adjacent edge is faint, check one point further in for a square corner behind the border.
 
 **A pixel in the app's blur region counts as the window's,** opaque or not (`ext-background-effect-v1`, its region as committed, also while the effect is off). Without that, a see-through sidebar has edges that look like a shadow. It holds for
@@ -454,9 +470,9 @@ its region, as it must for a clean blur anywhere, is read as before. One that fo
 | | |
 | --- | --- |
 | A square corner | clipped to the radius of GNOME's own windows: the inner pixel is a quarter covered or more, and the outer one at least three quarters of that |
-| A corner the app rounds or cuts | left alone. A GTK 3 window, round at the top and square at the bottom, comes out right |
+| A corner the app rounds or cuts | left alone if the app did so with every corner. Of a window with its own shadow that has a square corner too, every corner is cut, since a piece of the app's shadow lies in the notch: a square one with our radius, a round one with the least radius that is estimated to leave at most 4% of that shadow in any notch pixel that was measured, and never less than ours. Only what is connected to the corner from outside counts as the notch. Where the inner point is fainter than the window further in, it says nothing, and the notch is measured against the window further in. Of a picture that is stretched, the pixels beside a straight edge have some of the shadow beyond it mixed in. Such a strip is no part of the corner, as long as its far end is faint. The corner is measured in the outermost 40 points, and 160 pixels at most, and a radius of up to 112.5% of the side that is read is accepted. The radius found can be an eighth more than the app's, and more than that where its picture is stretched, by up to about three and a half of the picture's pixels. An arc for which that is too wide, or a cut that is no arc, gives the window a shape of its own, and it keeps the app's shadow. An arc so wide that both points and all that is read lie in the shadow cannot be told from a square corner |
 | A corner with nothing in it | the window has a shape of its own, and gets no shadow and no hairline |
-| What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass. Of an app with its own shadow only the notch goes, since the shadow lies outside the geometry, and ours shows in the notch, or there would be a light speck. At a fractional scale an edge can lie between pixels. An app may count that pixel to its window. So the pixel outside the middle of such an edge is read as well, and the notch begins there when it is filled |
+| What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass. Of an app with its own shadow only the notch goes, since the shadow lies outside the geometry, and ours shows in the notch, or there would be a light speck. At a fractional scale an edge can lie between pixels, and any of the outermost ones can hold that shadow. This concerns only a window that has its own shadow and whose corners we cut, and only the edges that lie between pixels. Such an edge is read from one end to the other, without the pixel at each end, and stays only if every pixel read is at least 99% opaque. An evenly translucent window therefore loses that row. While a window that was read before is resized by hand nothing is read, and these edges are left out. Previews leave out the same edges |
 | Shadow and hairline | the hairline only where all four corners are ours; an app that rounds itself has its own. Both are given to a window whose edges are opaque and whose geometry is its whole surface. The geometry alone does not tell it: an X11 app with a shadow of its own says so only through `_GTK_FRAME_EXTENTS`, which few set. Without it the middle of the edge is transparent, and that settles it |
 | Tiled | a window with a side at an edge or a neighbour because of tiling (with a gap between tiles there is none) has four square corners, no shadow and one line around it, as GNOME's own have |
 | Never | fullscreen, maximised, popups and menus, windows under 100 px, a window taken for [a game](#games), and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
@@ -466,13 +482,35 @@ its region, as it must for a clean blur anywhere, is read as before. One that fo
 **The border to resize by** is 10 px around every window whose shadow Dwerg draws, not only around those with its title bar. An app that draws no margin has nothing outside its window to grab. It lies at the height of its window, so a window in front keeps
 its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a maximised edge or a tiled one that touches the edge of the work area, or for a fullscreen window. A border between two tiles moves both, and goes only 4 px into the other one, which can have its scrollbar there. What the app grabs inside its edge goes on working.
 
-**Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into a 16x1 texture and copied out, and the result is
-fetched once its fence has been reached; Smithay's `map_texture` alone would stall. Both ways read the same pixel of the app's buffer, at its
-middle: anywhere else the GPU mixes in the pixel beside it, and outside a corner that is the app's own shadow. One reading covers a combination of state, format, scale, geometry
-insets and frame mode, and is kept for the window. The state is the one that the app had been told when it drew, not the one it is asked for. It is made again when that changes and when a resize **ends**, not on each new size, which would
-be a reading per frame while a window is dragged. At a fractional scale it is also made again for a size whose edges are at another part of a pixel. And it is made again when the app
-draws over a place that was read, by the damage of its commits, since an app can change its corners and nothing else. That is at once, and at most once a
-second for one window, the last change always included: a video in a corner draws there in every frame. At rest there is none.
+**Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into one texture, 16x1, or 256 wide and
+higher for the edges and corners of a window with its own shadow, and copied out. The result is fetched once its fence has been reached;
+Smithay's `map_texture` alone would stall. A single point is the same pixel of the app's buffer both ways, at its middle where the crop
+has it: anywhere else the GPU mixes in the pixel beside it, and outside a corner that is the app's own shadow. Edges and corners are read
+as the display has them, and there the two are not equal: the GPU mixes the pixels of the buffer, and in memory the least opaque of those
+that it can mix counts. So in memory an edge is left out sooner, and the radius of a stretched picture can be some points wider. Where a
+pixel is in a buffer that is turned or flipped is worked out in the same way for the reading in memory, the damage and the GPU.
+
+One reading covers a combination of state, format, scale, geometry insets and frame mode, and is kept for the window. The state is the one
+that the app had been told when it drew, not the one it is asked for. It is made again when that changes and when a resize **ends**, not on
+each new size, which would be a reading per frame while a window is dragged. At a fractional scale it is also made again for a size whose
+edges are at another part of a pixel. And it is made again when the app draws over a pixel that was read, or when one of its surfaces
+comes, goes, moves or shows another part of its picture there. This is what has a limit: such a reading starts at most once a second for
+one window, the last change always included. The limit is on when one starts, not on when the GPU has answered. An edge that was kept is
+left out from that commit on. It is shown again after a reading that finds it filled and before which the app did not draw at the edge for
+half a second. For a reading that starts on a single redraw that is the half second before it, without that redraw. What changes the
+combination above starts a reading at once, whenever the last one was, and its answer counts without that half second. So do another
+geometry or density of the picture, another number of surfaces at a point, and the end of a resize. An app that shows an empty picture
+first is read again at its next commits, up to 30 times, without the limit. At rest there is none.
+
+What this does not get right:
+
+- On a stretched picture the outermost pixels of a straight edge have the filter's share of the app's shadow, about a quarter of it at 200%.
+- By calculation, a 36-point arc of a 1x picture at 400%, read in memory, is taken for a shape of its own, and that window keeps the
+  app's shadow. At up to 300% it is found.
+- So does a 1x window at 200% with its own shadow and unequal corners, when an opaque subsurface lies over pixel 79 near its top edge.
+- An edge that stays filled but is redrawn all the time is left out for as long as that lasts.
+- A picture more than twice as dense as the display is drawn from smaller copies, which mix in more pixels than are read.
+- An arc of about 60 points or more can have both of its points look square with nothing opaque in the part that is read.
 
 **No visible change of shape.** The opening motion starts at opacity 0 (`docs/research/gnome/windows.md`), so an answer one frame late is not seen.
 With animations off the window appears with the answer. After 50 ms without one it appears anyway, taken as square. A later change keeps the old
@@ -741,9 +779,9 @@ input event -> main thread, stamped with its kernel time
   eight-bit colour. An XR24 or XB24 client under an overlay is drawn into the desktop, while a fullscreen client alone
   can still go straight to the display. If the desktop itself only gets XR24 or XB24, the cursor is drawn into it too.
   On the panel it works (2026-12-25): moving the pointer draws nothing, 2 in 1,000 of those frames came late, and a fullscreen window stays scanned out under it. The planes take 10-bit colour only with red first in the word (`AR30`, `XR30`). A client that picks `AB30`, as mpv does with Vulkan, is drawn. Intel, AMD and NVIDIA have a cursor plane. There the
-  pointer moves without a render, also on a GPU a game keeps busy. Over a game with VRR on, it moves with the game's next flip, because a commit of its own would refresh the panel.
+  pointer moves without a render, also on a GPU a game keeps busy. Over a scanned-out game with VRR on, it moves with the game's next flip, because a commit of its own would refresh the panel. Over a game that is drawn with the desktop it has commits of its own.
 * **VRR is on for the built-in panel all the time,** as Aurora runs it today. A still screen lets the panel fall to its lowest rate, because nothing is committed. An external monitor stays at its highest rate, and has VRR
-  **while a fullscreen game is scanned out there**, if it can. `[[display]].vrr` says it for each output: `"always"`, `"games"` or `"off"`.
+  **while a fullscreen game plays there**, scanned out or drawn with the desktop (below), if it can. `[[display]].vrr` says it for each output: `"always"`, `"games"` or `"off"`.
 * **The latch under VRR.** There is no next vblank to aim at. The panel takes a frame at any moment from its shortest frame time after the last flip
   (8.3 ms) on. So the target is the later of "last flip + 8.3 ms" and "now + margin", and the scene is sampled for that time. While
   one of our motions runs, that is a steady 120 Hz. After a rest, the first frame goes out as soon as it is drawn, with no wait
@@ -773,7 +811,7 @@ input event -> main thread, stamped with its kernel time
 
   The plan is a function of numbers, so the test needs no display: 5,000 phases of 120 Hz beside 144 Hz, with 3 ms of work a frame, in which the monitor misses nothing and no frame of the panel is more than 4 ms later than it could have been.
   Since a new frame on one output can change the other's slot, a backend can plan again at any moment, and the timers of frames that have not begun are set anew.
-* **VRR and a game.** It goes on with the first frame scanned out and off when the game leaves the screen, not for each menu or overlay, since the switch itself can be seen. The game's flips set the rate within the range the display names. Before the longest
+* **VRR and a game.** It goes on with the first frame scanned out and off when the game leaves the screen, not for each menu or overlay, since the switch itself can be seen. A game that no plane takes has it as well, once it has drawn for a second with no more than 100 ms between two pictures. A picture that stands still while the game loads, or a moment in fullscreen, switches nothing; a loading screen that moves all the time cannot be told from play and does. The game's flips set the rate within the range the display names. Before the longest
   frame time has passed the last picture is shown again, so the display never falls out of its range. An OLED changes its brightness a little with its rate, so a frame time that swings can be seen as flicker in dark scenes: 2R looks at that on the
   240 Hz OLED, with frames of 8 and 16 ms in turn, and if it shows, the range used there starts higher. `"off"` is the way out for a display it does not suit.
 * **Night light and white point go through the colour matrix** (`CTM`) of the output. This driver has no gamma table on any output.
@@ -810,12 +848,13 @@ input event -> main thread, stamped with its kernel time
 ## Two GPUs
 
 The owner's g815 has one screen on its NVIDIA GPU and one on the Intel, so a window on the wrong GPU is the everyday case there and not the exception. The numbers in this
-section were measured on it ([gaming-x11.md](research/gaming-x11.md#two-gpus)), offscreen unless a real game or the real screens are named. No compositor has been seen yet driving a real screen on the Intel.
+section were measured on it ([gaming-x11.md](research/gaming-x11.md#two-gpus)), offscreen unless a real game or the real screens are named.
 
 1. **An output is composited by the GPU it hangs on,** all of them on the [one thread](#processes-and-threads). A GPU that cannot (no GLES, no drawing offscreen) gets a copy from the other.
 2. **Apps and the shell are offered one device, the integrated one,** so they share buffers and leave the video memory alone. Xwayland is a case of its own, see [X11 games](#x11-games). The feedback of a window's surface names the modifiers of
-   the GPU of the output it is on. For a window on the other GPU's screen that leaves `LINEAR`, the only modifier both drivers list.
-   X11 windows on the NVIDIA are the exception: it makes no `LINEAR` buffer to draw into, and Xwayland then takes one in a layout that it does not name, which arrives scrambled. It is told the NVIDIA's own layouts, and the picture is copied from those.
+   the GPU of the output it is on. What a plane takes is in a tranche that names the GPU that draws, also where the display is a device of its own, as on a Mac: Xwayland passes over each tranche that names another device than the main one. For a window drawn on the Intel for the NVIDIA's screen that leaves `LINEAR`, the only modifier both drivers list.
+   A window drawn on the NVIDIA is told the NVIDIA's own layouts as well, in a tranche before `LINEAR`, and the picture is copied from those: it lists `LINEAR` and draws into no such buffer. `LINEAR` stays for a client that fills its buffers in another way than by EGL. Offered only that one, Xwayland takes a buffer in a layout that it does not name, and the driver's Vulkan one in blocks that it names `LINEAR`. Both arrive scrambled, and neither can be told from a right one.
+   When the last GPU goes, who was told of it keeps what it heard last, since the protocol has no feedback without a device and a layout, and hears of the change when a GPU is back. Who comes then is offered none, and all hear of the next GPU. Each global takes the kinds of pixels that the first one took, also those of a GPU that is gone, since a client is ended for any other.
 3. **A game is offered the discrete one.** What a game is: [Games](#games).
 4. **A texture belongs to a device,** and one renderer draws to it. A window on both screens has a texture on each, and so have the wallpaper, blur and previews.
 5. **A GPU is opened for an output or a game** and for nothing else. When the last output leaves it, its textures and its context go within a few seconds. **One that goes and comes back is opened again,** an external card or one whose driver was reset, as often as it does: with a new context, the test of the ways to copy, and its displays
@@ -830,12 +869,15 @@ fences. Without the wait, 60 of 60 frames showed old content.
 | --- | --- | --- | --- |
 | Intel to NVIDIA, `LINEAR` with a pitch NVIDIA reads right | imported through EGL as an external texture, and copied from there | not measured alone | the next row |
 | Intel to NVIDIA, any other buffer | the Intel copies the damage into a `LINEAR` buffer of ours with a good pitch, then as above | 6.8 ms in all, 0.1 to 0.3 of it on the thread | read back |
-| NVIDIA to Intel, a game above all | Vulkan, into a `LINEAR` buffer of the Intel. GLES cannot do it. On the copy queue, which a game was seen to leave free in the other direction | 1.5 ms, 0.06 on the thread | read back |
+| NVIDIA to Intel, a game above all | Vulkan, into a `LINEAR` buffer of the Intel. GLES cannot do it. A layout that the NVIDIA's Vulkan does not list, as the compressed one of its windows, is first drawn by GLES into a buffer of ours in one that it does. On the copy queue, which a game was seen to leave free in the other direction | 1.5 ms, 0.06 on the thread | read back |
 | Either, read back | on the upload thread, for that surface alone | 4.4 to 5.9 ms, most of it on that thread | the surface keeps its last picture |
 
-* **Where it stands:** all four rows are built (`surface/ways.rs` and `surface/vulkan.rs` of `dwerg-comp`), all on the upload thread, and each copy takes the first way that works. No time of them has been measured on the g815 yet: the run is in [LAB.md](LAB.md#copies-between-the-two-gpus).
+* **Where it stands:** all four rows are built (`surface/ways.rs` and `surface/vulkan.rs` of `dwerg-comp`), all on the upload thread, and each copy takes the first way that works. On the g815 a game on the Intel's 60 Hz screen that the NVIDIA draws goes by Vulkan at the rate of that screen, fullscreen and in a window. How to run it is in [LAB.md](LAB.md#copies-between-the-two-gpus).
 * **By Vulkan:** `libvulkan` is loaded and the GPUs are listed when the first two ways fail for a buffer, and at no other time, since listing them opens them all. Without the library or a driver that takes such memory it is read back. It copies by a queue that does nothing else where there is one.
-  A layout is tried with a pattern as a pitch is, by the modifier, both pitches and the format. Only Mesa's software driver has run it, which has one queue and no layouts of its own: a buffer in the NVIDIA's own layout and its copy queue have never been tried outside of `spikes/two-gpus`.
+  A layout is tried with a pattern as a pitch is, by the modifier, both pitches and the format. Only a pattern that was compared says whether a layout is right. A try that ended before that, as when the GPU is lost, is made again.
+* **A copy is over before the next one begins,** also when the GPU that gets it fails in the middle: the thread waits until the first GPU has done with the client's buffer and with ours, which takes no time when the other one has the picture. So nobody draws into what is still read, and nothing is held by a copy that is over. Only that wait tells whether the copy was made, since a GPU that is lost ends its fences as well. When it fails, the picture is read back.
+* **A way that failed is tried again** with the next picture, and after a second failure in a row ever later, up to once in 64 s. That a GPU has no memory for one of our buffers is such a failure, and says nothing of the layout that was tried.
+* **Our buffers between two GPUs are shared by all windows** that go that way, one for each pair and, where GLES draws first, one for each kind of pixels. Each goes when the last buffer of a client that went through it is gone, or 10 s after the last one left the other GPU's screen.
 * **What is always read back:** the first picture whole and on the main thread, so that no frame waits for a thread that has nothing of this window yet. Then only the damage goes over, and the commit is held until it is there.
 * **A buffer of another GPU is never drawn from as it is,** also when its import reports no error, for it may be read wrongly.
 * **An Intel GPU is asked whether it can reach a buffer before it draws from it.** Its driver takes any buffer of the NVIDIA and looks for the memory at the first draw. That is video memory which the Intel cannot reach, so every draw after it fails with `ENOMEM`, and Mesa ends the
@@ -843,13 +885,16 @@ fences. Without the wait, 60 of 60 frames showed old content.
 * **A buffer that a GPU only draws from is drawn into a texture of ours before it is read back.** The NVIDIA takes `LINEAR` buffers as external textures alone, its own ones too, and nothing can be read from those. With `XR30`, which Mesa's apps choose first, the Intel's does not
   let GL read from the picture, though EGL lists it as one to draw into. So GL itself is asked. A GPU draws from another one's buffer as it is only if no other can read that: the NVIDIA read the Intel's rows wrongly here and said nothing.
 * **A picture that goes over in no way is not shown,** and the window keeps the last one that did. The session goes on.
-* **A GPU that hangs in a copy, or goes in the middle of one,** holds a window for 1 s at most. Then that commit counts, another thread goes on with the orders that waited, and the hung GPU gets no more of them. Its display keeps the last picture until the thread is back
+* **A GPU that hangs in a copy, or goes in the middle of one,** is waited for 1 s. Then that commit counts, another thread goes on with the orders that waited, and the hung GPU gets no more of them. A window can wait longer for a buffer that is still read, or for a synchronized commit. Its display keeps the last picture until the thread is back
   or the GPU is closed. Windows on the other displays go on.
+  * *The client's buffer* that the thread may still read goes back to the client when that thread has ended, and no sooner. A synchronized subsurface that gets a second picture before its parent commits would give the first one back unseen, so that window waits for the thread as well. A surface that is destroyed in the middle of a copy gives its buffer back at once: what is read then is never shown.
   * *How many threads:* one is left behind for each GPU at most, since nothing goes to a GPU that has one, and one more for all the files of clients that do not answer. A GPU that hangs again and again has its one thread each time, never two. One that was closed and opened again is a new one.
   * *Who frees the pictures:* the thread that hangs has only the copy it is at: one texture, one pixel buffer and the client's buffer. It frees them when it is back, or they go with the process. All others are freed by the main thread, as the contexts of a GPU share one list of what is to be freed.
 * **A buffer is labelled with the GPU that made it,** by the feedback its client was given and the device it names. Smithay scans out only what carries the display's own GPU, and a label of the main one on everything keeps a game off the plane.
 * **Which pitches are right is tried, not assumed.** NVIDIA read Intel buffers of 300, 37 and 1201 pixels wide wrongly and reported no error. So the first buffer with a pitch has a test pattern go over with the same one, and the result alone decides for that pitch, never the name of a driver. `dwerg-session report` says what was found.
-* **A fullscreen game on the Intel's screen** is copied into a buffer the Intel's plane takes, and that is scanned out. So nothing is composited there either. This path has not been run.
+* **A fullscreen game on the Intel's screen** is composited there from the copy, and misses about 1 of 100 refreshes, as a small window of the Intel's own does. A copy made in a buffer that the Intel's plane takes could be scanned out. That is not built.
+* **A display is drawn only for the windows it shows.** A commit that leaves every surface of a window where it was draws the displays that show it and no others. All are drawn when it can be in a picture that the displays do not tell of: with the overview open or in a live preview. A display that is magnified or about to be recorded is drawn for every window that lies on it, also where its own picture leaves that out. Drawing one takes the main thread into the driver of its GPU, and NVIDIA's has one lock for all programs: while another program
+  allocated 256 MiB there, a fence of ours waited 373 to 416 ms for it. With a game on the Intel's screen that stopped both displays, because the NVIDIA's was drawn for each of its commits. What is left: when a display of the NVIDIA has to be drawn in such a moment the main thread waits, and the upload thread waits with the copy of a game.
 * **Another GPU's buffer goes on a plane** only where a run on the real screens has shown that it works.
 
 **Not solved, owner 2R: old pixels between the Intel and the NVIDIA.** When a window that the Intel drew is on the NVIDIA's screen, a dash of 16 pixels from before can stand in it for a frame or for twenty, in about 2 of 100 new buffers: after a window opens or changes its size. Every way shows it. EGL had 91 wrong frames of 30,000
@@ -949,11 +994,14 @@ since each mapping, thread stack and arena ends in a page that is partly empty.
 to 32 MB each time that such a one is freed, and then keeps them in the arenas of whichever threads had them: 18 notifications with a
 picture of 2 MB each left 51 MB behind, of which nobody had anything any more.
 
-The compositor keeps glibc's own limit. On the owner's MacBook one free piece of 26 MB was left at the end of a worker's arena, of 70 MB
-in all, and `malloc_trim` does not reach it there. The shell's limit takes it away and costs a cast: with it a cast of a whole display
-took 2.29 to 3.01 times the main thread's time for a frame on x86_64 and 2.21 to 2.38 on aarch64, without it 1.82 to 2.42 and 1.68 to
-1.82, 12 runs of `cast::a_cast_of_a_whole_display_costs_little_beside_drawing_it` each on GitHub's runners on 31 December 2026, against
-a budget of 2.5. Which piece a cast asks for anew in every frame was not looked for.
+The compositor sets glibc's mmap threshold to 8 MiB and its trim threshold to 16 MiB unless the process started with
+`MALLOC_MMAP_THRESHOLD_`. Left to itself, glibc raised the threshold enough to keep a freed 26 MiB picture in a worker's arena on
+the MacBook. The shell's 1 MiB threshold made a whole-display cast exceed its budget in 7 of 12 runs on x86_64.
+In `cast::a_cast_of_a_whole_display_costs_little_beside_drawing_it`, Smithay's `copy_framebuffer` asks Mesa for a readback buffer
+on each frame. Tracing `posix_memalign` on both architectures showed the same 4,096,048-byte allocation at the same address for
+the first picture and all 40 updates with the 8 MiB threshold. The 1280 by 800 pixels take 4,096,000 of those bytes.
+A readback of more than 8 MiB, which a display of 1920x1200 or more needs when it is drawn in software, is mapped and faulted in for every
+frame. A freed piece of 1 to 8 MiB can stay in an arena, a client's picture included.
 
 **On an M4 laptop with 16 KB pages,** single runs of 25 December 2026, with the shell of the release profile on its own panel, 3024x1964 at
 120 Hz. The surfaces are those of `crates/dwerg-shell/examples/kept.rs`, and GPU memory is what the driver says in `fdinfo`:
@@ -1200,7 +1248,7 @@ The check is in 2O and 2R: a game under Proton is scanned out on the NVIDIA's sc
 ## Games
 
 The owner plays while Discord and other apps run beside the game. A window is **taken for a game** by its content type, by its app id (`steam_app_<id>`, an `.exe`, gamescope), or because the
-file its process runs is Wine's own (Proton's too) or in a Steam library (`steamapps`). `apps."<id>".game` corrects a wrong guess either way. `WINEPREFIX`, `SteamAppId` and Steam's `reaper` as a parent say nothing: a profile
+file its process runs is Wine's own (Proton's too) or in a Steam library (`steamapps`). Of an X11 window that is the process at the other end of its connection to Xwayland. Where the file is an emulator's (FEX, box64, box86, QEMU), the program that it was told to run is looked at too. `apps."<id>".game` corrects a wrong guess either way. `WINEPREFIX`, `SteamAppId` and Steam's `reaper` as a parent say nothing: a profile
 can set the first for the whole session, and a browser that a game opens inherits the others. A program from elsewhere that was added to Steam by hand needs the setting, unless it runs in Wine.
 
 What follows from it:
@@ -1376,7 +1424,7 @@ other displays. With a shorter timeout or screen-off disabled, only OLEDs get it
 Otherwise the usual screen-off lock policy remains in effect. Waking removes the cover and leaves authentication
 to the lock. The login screen never shows personal text.
 
-**What holds that off is one list,** whichever way it was asked for: `idle-inhibit` of a surface that is seen, a window that fills the screen, `org.freedesktop.ScreenSaver` and `Inhibit` of `org.gnome.SessionManager` on the session bus, and the user's own wish (`keep_awake` of the shell's protocol, which outlives the shell). A program's holds go with its connection. A program has 64 of them at most on the bus, 256 programs can, and the compositor hears of changes ten times a second at most, so none can cost the desktop anything. While the session is locked nothing holds the displays, only the machine. A name that another program has is left to it, and the log says so.
+**What holds that off is one list,** whichever way it was asked for: `idle-inhibit` of a surface that is seen, a window that fills the screen, `org.freedesktop.ScreenSaver` and `Inhibit` of `org.gnome.SessionManager` on the session bus, a blocking inhibitor of logind's against `idle` (`systemd-inhibit --what=idle`, other users' too, since logind does not say whose it is; each logind that takes the name is asked anew), and the user's own wish (`keep_awake` of the shell's protocol, which outlives the shell). A program's holds go with its connection. A program has 64 of them at most on the bus, 256 programs can, and the compositor hears of changes ten times a second at most, so none can cost the desktop anything. While the session is locked nothing holds the displays, only the machine. A name that another program has is left to it, and the log says so.
 
 ## Tests
 

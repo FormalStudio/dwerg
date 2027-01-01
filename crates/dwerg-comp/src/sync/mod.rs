@@ -172,6 +172,7 @@ impl State {
     /// Looks at every commit of a surface before it counts.
     pub(crate) fn watch_commits(&self, surface: &WlSurface) {
         add_pre_commit_hook::<Self, _>(surface, |state, _, surface| {
+            state.take_parts_along(surface);
             let wait = state.hold_until_ready(surface);
             state.hold_for_border(surface, wait);
             state.hold_for_bar(surface, wait);
@@ -197,7 +198,11 @@ impl State {
             return None;
         }
         self.hold_until_due(surface, &client);
-        let Some(buffer) = attached(surface)? else {
+        let attached = attached(surface)?;
+        if let Some(number) = self.wait_for_hung(surface, |state| state.sync.number()) {
+            self.hold(number, surface, client.clone(), None);
+        }
+        let Some(buffer) = attached else {
             upload::forget(surface);
             across::forget(surface);
             return None;
@@ -223,9 +228,8 @@ impl State {
         };
         let number = self.sync.number();
         let is_copied = self.copy_later(number, surface, &buffer);
-        let own = surface.clone();
         let ready = move |state: &mut Self| {
-            state.buffer_readable(number, &own);
+            state.buffer_readable(number);
             Ok(PostAction::Remove)
         };
         let source = match need {
@@ -255,8 +259,7 @@ impl State {
                 return None;
             }
             // Not now: the commit is not there yet to be applied.
-            let own = surface.clone();
-            self.handle.insert_idle(move |state| state.buffer_readable(number, &own));
+            self.handle.insert_idle(move |state| state.buffer_readable(number));
         }
         self.hold(number, surface, client, source);
         Some(number)

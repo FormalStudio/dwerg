@@ -50,6 +50,7 @@ use smithay::{
     xwayland::{XWayland, XWaylandClientData, XWaylandEvent, xwm::X11Wm},
 };
 
+pub(crate) use manager::X11App;
 pub(crate) use said::Said;
 pub(crate) use screen::is_xwayland;
 

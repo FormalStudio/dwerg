@@ -191,7 +191,8 @@ fn near_by(
                 }
             });
             let send = says(Wish::Send, "Pair").variant(ButtonVariant::Accent).tab_stop(is_right).disabled(!is_right);
-            let field = div().flex_1().min_w(px(140.)).child(field);
+            // The native editor keeps undo history by node, even when its text is empty.
+            let field = div().id(format!("pair-code-{:?}", code.entity_id())).flex_1().min_w(px(140.)).child(field);
             (said.to_owned(), h_flex().child(field).child(cancel).child(send))
         }
     };

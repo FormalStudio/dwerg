@@ -28,7 +28,7 @@ use crate::{
     notices::Bus,
     panel::tray::{RED, discs},
     stage::{ESCAPE, LEFT, MIDDLE, RIGHT_BUTTON, Scene, Stage},
-    windows::{BLUE, rgba},
+    windows::{self, BLUE, rgba},
     x11::{
         client::{X11App, x11_app, x11_app_of_nobody},
         faults::{signal, xwayland},
@@ -36,6 +36,7 @@ use crate::{
     },
 };
 
+const GREEN: u32 = 0xff33_d17a;
 const DARK: &str = "appearance.style = \"dark\"\nappearance.wallpaper = \"#203040\"\n";
 const BAR: i16 = 32;
 const MENU: [f64; 2] = [120., 200.];
@@ -58,6 +59,10 @@ struct Bar {
 }
 
 fn open(settings: &str) -> Bar {
+    on(settings, "1280x720")
+}
+
+fn on(settings: &str, output: &str) -> Bar {
     let bus = Bus::start();
     let session = [
         format!("DBUS_SESSION_BUS_ADDRESS={}", bus.address),
@@ -66,21 +71,24 @@ fn open(settings: &str) -> Bar {
     ];
     let environment = session.each_ref().map(|is| &**is);
     let machine = &["tray=goes"];
-    let stage =
-        Scene { outputs: &["1280x720"], settings, environment: &environment, machine, ..Scene::default() }.open();
+    let stage = Scene { outputs: &[output], settings, environment: &environment, machine, ..Scene::default() }.open();
     Bar { stage, bus }
 }
 
 impl Bar {
     /// Where the icon is in the bar, once there is one.
     fn icon(&self) -> f64 {
+        self.icon_at_scale(1)
+    }
+
+    fn icon_at_scale(&self, scale: u32) -> f64 {
         let mut at = Vec::new();
         self.stage.desk.until("the bar has the icon", |_| {
-            at = discs(&self.stage.bar(1, BAR as u32), 1, RED);
+            at = discs(&self.stage.bar(1, BAR as u32 * scale), scale, RED);
             !at.is_empty()
         });
         self.stage.settle();
-        let at = discs(&self.stage.bar(1, BAR as u32), 1, RED);
+        let at = discs(&self.stage.bar(1, BAR as u32 * scale), scale, RED);
         assert_eq!(at.len(), 1);
         at[0]
     }
@@ -180,7 +188,7 @@ impl Old {
     fn draw(&self, color: u32) {
         let connection = &self.app.connection;
         let (gc, (.., width, height)) = (connection.generate_id().unwrap(), self.app.place(self.icon));
-        assert_eq!((width, height), (16, 16));
+        assert_eq!(width, height);
         connection.clear_area(false, self.icon, 0, 0, 0, 0).unwrap();
         connection.create_gc(gc, self.icon, &CreateGCAux::new().foreground(color)).unwrap();
         let inside = Rectangle { x: 1, y: 1, width: width - 2, height: height - 2 };
@@ -258,33 +266,70 @@ fn a_click_reaches_the_program_and_its_menu_opens_at_the_icon() {
     let bar = open(DARK);
     let desk = &bar.stage.desk;
     let old = Old::dock(desk, Look::Alpha);
+    check_clicks(&bar, &old);
+}
+
+fn check_clicks(bar: &Bar, old: &Old) {
+    let desk = &bar.stage.desk;
     let x = bar.icon();
-    for (code, button) in [(LEFT, 1), (MIDDLE, 2), (RIGHT_BUTTON, 3)] {
+    let click = |code, button| {
         bar.click(x, code);
-        let press = old.press(desk);
-        assert_eq!((press.detail, press.event, (press.event_x, press.event_y)), (button, old.icon, (8, 8)));
-        assert!((f64::from(press.root_x) - x).abs() <= 1., "{} is not at {x}", press.root_x);
-        assert!((BAR - 2..=BAR + 2).contains(&press.root_y), "{} is not below the bar", press.root_y);
+        let mut heard = Vec::new();
+        desk.until("the icon hears both halves of a click", |_| {
+            for event in old.app.events() {
+                let (down, to, detail, local, root) = match event {
+                    Event::ButtonPress(e) | Event::ButtonRelease(e) => (
+                        matches!(event, Event::ButtonPress(_)),
+                        e.event,
+                        u32::from(e.detail),
+                        (e.event_x, e.event_y),
+                        (e.root_x, e.root_y),
+                    ),
+                    Event::XinputButtonPress(ref e) | Event::XinputButtonRelease(ref e) => {
+                        let pixel = |v: i32| (v >> 16) as i16;
+                        (
+                            matches!(event, Event::XinputButtonPress(_)),
+                            e.event,
+                            e.detail,
+                            (pixel(e.event_x), pixel(e.event_y)),
+                            (pixel(e.root_x), pixel(e.root_y)),
+                        )
+                    }
+                    _ => continue,
+                };
+                assert_eq!((to, detail, local), (old.icon, button, (8, 8)));
+                heard.push((down, root));
+            }
+            heard.len() >= 2
+        });
+        let point = heard[0].1;
+        assert_eq!(heard, [(true, point), (false, point)]);
+        assert!((f64::from(point.0) - x).abs() <= 1., "{} is not at {x}", point.0);
         let pointer = old.app.connection.query_pointer(old.app.root).unwrap().reply().unwrap();
-        assert_eq!((pointer.root_x, pointer.root_y), (press.root_x, press.root_y), "for one that asks");
-        let at = old.app.connection.translate_coordinates(old.icon, old.app.root, 0, 0).unwrap().reply().unwrap();
-        assert_eq!((at.dst_x + 8, at.dst_y + 16), (press.root_x, press.root_y), "for one that goes by its icon");
+        assert_eq!((pointer.root_x, pointer.root_y), point);
+        let (left, top, width, height) = old.app.place(old.icon);
+        assert_eq!((width, height), (16, 16));
+        assert_eq!((left + 8, top + 8), point);
+        assert_eq!(top + 16, BAR);
+        point
+    };
+    for (code, button) in [(LEFT, 1), (MIDDLE, 2), (RIGHT_BUTTON, 3)] {
+        click(code, button);
     }
-    // A program opens it where the click was, and then it stays there.
-    bar.click(x, RIGHT_BUTTON);
-    let press = old.press(desk);
-    let menu = old.app.menu("menu", (press.root_x - 100, press.root_y, 120, 200), 0x33_d17a);
-    let [left, top] = bar.place(MENU);
-    assert_eq!((left, top), (f64::from(press.root_x - 100), f64::from(press.root_y)));
-    old.app.connection.destroy_window(menu).unwrap();
-    old.app.sync();
-    desk.until("the menu is gone", |report| report.places.iter().all(|(_, place)| place[2..] != MENU));
-    // One that opens it somewhere else has it moved, and hears of that.
-    bar.click(x, RIGHT_BUTTON);
-    let press = old.press(desk);
+    for at_edge in [false, true] {
+        let (x, y) = click(RIGHT_BUTTON, 3);
+        let y = if at_edge { old.app.place(old.icon).1 + 16 } else { y };
+        let menu = old.app.menu("menu", (x - 100, y, 120, 200), 0x33_d17a);
+        assert_eq!(bar.place(MENU), [f64::from(x - 100), f64::from(BAR)]);
+        assert_eq!(old.app.place(menu), (x - 100, BAR, 120, 200));
+        old.app.connection.destroy_window(menu).unwrap();
+        old.app.sync();
+        desk.until("the menu is gone", |report| report.places.iter().all(|(_, place)| place[2..] != MENU));
+    }
+    click(RIGHT_BUTTON, 3);
     let menu = old.app.menu("astray", (0, 300, 120, 200), 0x33_d17a);
     let [left, top] = bar.place(MENU);
-    assert_eq!(top, f64::from(press.root_y));
+    assert_eq!(top, f64::from(BAR));
     assert!(left <= x + 1. && x <= left + MENU[0], "{left} is not at {x}");
     assert_eq!(old.app.place(menu), (left as i16, top as i16, 120, 200));
     // Another menu, without a click before, is where it wants to be.
@@ -351,6 +396,36 @@ fn a_menu_is_told_to_close_without_a_wait_for_xwayland() {
         signal(server, Signal::CONT);
         old.closes(desk, menu);
     }
+}
+
+/// The desktop hears of an icon before it hears of the tray and its frame, and the icon has its mark by then.
+#[test]
+fn an_icon_is_for_the_bar_when_its_mark_is_known_before_the_tray() {
+    let desk = Desk::start(&["800x600"]);
+    let (app, tray) = (x11_app(&desk), x11_app(&desk));
+    let name = app.atom("_NET_STARTUP_ID");
+    desk.settle();
+    signal(desk.pid(), Signal::STOP);
+    let icon = app.bare("icon", (20, 20, 16, 16), BLUE);
+    app.sync();
+    let [owner, frame] = ["tray", "frame"].map(|title| tray.bare(title, (0, 0, 1, 1), BLUE));
+    let mark = format!("_DWERG_TRAY_ICON {frame}");
+    tray.text(icon, name, &mark);
+    tray.text(frame, name, &mark);
+    tray.text(owner, name, "_DWERG_TRAY");
+    tray.sync();
+    signal(desk.pid(), Signal::CONT);
+    desk.settle();
+    // One that opens after it is seen, so the icon would be as well.
+    let plain = app.menu("plain", (60, 20, 16, 16), GREEN);
+    app.show(icon);
+    let last = app.menu("last", (100, 20, 16, 16), windows::RED);
+    for (window, color, left) in [(plain, GREEN, 60.), (last, windows::RED, 100.)] {
+        desk.until(&window.to_string(), |_| desk.capture(1).bounds(rgba(color)) == Some([left, 20., 16., 16.]));
+    }
+    desk.settle();
+    desk.frame();
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), None, "it is for the bar");
 }
 
 #[test]
@@ -577,4 +652,69 @@ fn a_bar_without_a_tray_has_none_for_old_programs() {
     app.configure(window, &ConfigureWindowAux::new().x(200).y(200));
     app.show(window);
     bar.place([100., 100.]);
+}
+
+#[test]
+fn xinput_clicks_and_menus_use_the_same_points_as_core_buttons() {
+    let bar = open(DARK);
+    let old = Old::with(&bar.stage.desk, Look::Through, EventMask::NO_EVENT);
+    let connection = &old.app.connection;
+    connection.xinput_xi_query_version(2, 2).unwrap().reply().unwrap();
+    let mask = vec![XIEventMask::BUTTON_PRESS | XIEventMask::BUTTON_RELEASE];
+    let all = xinput::EventMask { deviceid: xinput::Device::ALL_MASTER.into(), mask };
+    connection.xinput_xi_select_events(old.icon, &[all]).unwrap().check().unwrap();
+    check_clicks(&bar, &old);
+}
+
+#[test]
+fn the_tray_frame_marked_before_the_manager_sees_it_stays_off_the_bar() {
+    let desk = Desk::start(&["800x600"]);
+    let tray = x11_app(&desk);
+    let name = tray.atom("_NET_STARTUP_ID");
+    let owner = tray.bare("tray", (0, 0, 1, 1), BLUE);
+    tray.text(owner, name, "_DWERG_TRAY");
+    tray.sync();
+    desk.settle();
+    signal(desk.pid(), Signal::STOP);
+    let frame = tray.bare("frame", (0, 0, 16, 16), BLUE);
+    tray.text(frame, name, &format!("_DWERG_TRAY_ICON {frame}"));
+    tray.show(frame);
+    tray.configure(frame, &ConfigureWindowAux::new().x(400).y(16));
+    let visible = tray.bare("visible", (40, 100, 50, 50), 0x33_d17a);
+    tray.show(visible);
+    signal(desk.pid(), Signal::CONT);
+    desk.until("the next window is visible", |_| desk.capture(1).bounds(rgba(0xff33_d17a)).is_some());
+    desk.settle();
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), None);
+}
+
+#[test]
+fn the_tray_frame_marked_while_open_leaves_the_desktop() {
+    let desk = Desk::start(&["800x600"]);
+    let tray = x11_app(&desk);
+    let name = tray.atom("_NET_STARTUP_ID");
+    let owner = tray.bare("tray", (0, 0, 1, 1), BLUE);
+    tray.text(owner, name, "_DWERG_TRAY");
+    let frame = tray.bare("frame", (400, 16, 16, 16), BLUE);
+    tray.show(frame);
+    desk.until("the frame has opened", |_| desk.capture(1).bounds(rgba(BLUE)).is_some());
+    tray.text(frame, name, &format!("_DWERG_TRAY_ICON {frame}"));
+    tray.sync();
+    desk.until("the frame has left", |_| desk.capture(1).bounds(rgba(BLUE)).is_none());
+}
+
+#[test]
+fn a_tray_click_at_scale_two_reaches_the_icon_center() {
+    let bar = on(DARK, "1920x1080*2");
+    let desk = &bar.stage.desk;
+    let old = Old::dock(desk, Look::Alpha);
+    let x = bar.icon_at_scale(2);
+    bar.click(x, LEFT);
+    let press = old.press(desk);
+    let (left, top, width, height) = old.app.place(old.icon);
+    assert_eq!((width, height), (32, 32));
+    assert_eq!((press.event, press.event_x, press.event_y), (old.icon, 16, 16));
+    assert_eq!((press.root_x, press.root_y), (left + 16, top + 16));
+    assert!((f64::from(press.root_x) - x * 2.).abs() <= 1.);
+    assert_eq!(top + 32, BAR * 2);
 }

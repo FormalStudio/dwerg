@@ -5,7 +5,7 @@ use std::{
     mem::MaybeUninit,
     os::{
         fd::OwnedFd,
-        unix::{fs::PermissionsExt, net::UnixStream},
+        unix::{fs::PermissionsExt, net::UnixStream, process::CommandExt as _},
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -23,6 +23,7 @@ use wayland_client::Connection;
 use crate::{
     input::inhibit::{ask, follower, has_all, open, wants_all},
     windows::client::App,
+    x11::client::x11_app_of,
 };
 
 const PRIVILEGED: &str = "dwerg_test_privileged_v1";
@@ -320,6 +321,34 @@ fn a_game_is_known_by_its_file_and_not_by_what_it_was_started_with() {
         assert_eq!((report.windows.len(), report.games.len()), (1, usize::from(game)), "{path:?}");
         drop((app, lender));
         child.wait().unwrap();
+        desk.until("its window is gone", |report| report.windows.is_empty());
+    }
+}
+
+/// To the compositor all X11 windows are Xwayland's.
+#[test]
+fn an_x11_game_is_known_by_its_process_also_under_an_emulator() {
+    let desk = Desk::start(&["640x480"]);
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("steamapps");
+    std::fs::create_dir(&library).unwrap();
+    let game = library.join("game");
+    for (path, started_as, is_game) in [
+        (dir.path().join("plain"), &game, false),
+        (game.clone(), &game, true),
+        (dir.path().join("FEX"), &game, true),
+        (dir.path().join("FEX"), &dir.path().join("plain"), false),
+    ] {
+        std::fs::copy("/bin/sleep", &path).unwrap();
+        let (app, mut process) = x11_app_of(&desk, Command::new(&path).arg0(started_as).arg("600"));
+        let window = app.window("window", (0, 0, 100, 100), 0xffffff);
+        app.show(window);
+        desk.until("it is there", |report| report.windows.len() == 1);
+        let report = desk.report();
+        assert_eq!(report.games.len(), usize::from(is_game), "{path:?} as {started_as:?}");
+        process.kill().unwrap();
+        process.wait().unwrap();
+        drop(app);
         desk.until("its window is gone", |report| report.windows.is_empty());
     }
 }

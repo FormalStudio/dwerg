@@ -119,6 +119,7 @@ pub(super) struct Sharing {
     pub running: Option<Running>,
     pub blocked: Option<&'static str>,
     pub fields: Option<Fields>,
+    pub focus_form: bool,
     pub pending: bool,
     pub error: Option<&'static str>,
     pub bus: Option<Connection>,
@@ -154,6 +155,7 @@ impl Sharing {
         let Some(bus) = self.bus.clone() else { return };
         self.pending = true;
         let weak = cx.weak_entity();
+        cx.set_global(dwerg_setup_ui::user_form::PasswordEntered);
         nd::system::spawn(async move { hotspot::last(&bus).await }, move |result, cx| {
             let _ = weak.update(cx, |this, cx| {
                 this.pending = false;
@@ -162,6 +164,7 @@ impl Sharing {
                         if this.running.as_ref().is_none_or(|r| last.as_ref().is_some_and(|h| h.name == r.name)) =>
                     {
                         this.fields = Some(Fields::new(last, cx));
+                        this.focus_form = !start && this.running.is_none();
                         if start {
                             this.turn(true, cx);
                         }
@@ -238,7 +241,10 @@ impl Sharing {
         }
     }
 
-    pub fn row(&self, cx: &Context<Self>) -> AnyElement {
+    pub fn row(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if std::mem::take(&mut self.focus_form) {
+            prefs::focus_form(&["hotspot-name"], cx);
+        }
         let active = self.running.is_some();
         let reason = self.reason();
         let disabled = self.pending || !self.checked || reason.is_some();

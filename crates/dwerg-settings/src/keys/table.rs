@@ -129,8 +129,7 @@ pub(super) static ROWS: &[Row] = &[
     told("screenshot-screen", "Take a Screenshot at Once", OverPopups, &["Shift+Print", "Super+Ctrl+3"])
         .gnome(Gnome::whole(shell!("screenshot"))),
     told("record", "Record the Screen", OverPopups, &["Ctrl+Alt+Shift+r"])
-        .gnome(Gnome::whole(shell!("show-screen-recording-ui")))
-        .waits("3F"),
+        .gnome(Gnome::whole(shell!("show-screen-recording-ui"))),
     told("help", "Help", InOverview, &["Super+F1"]).gnome(Gnome::whole(media!("help"))).waits("2F"),
     cycle(Cycle::AltTab, false, "alt-tab", "Switch with Alt+Tab", &["Alt+Tab"])
         .gnome(Gnome::apart(wm!("switch-applications", "switch-windows"))),

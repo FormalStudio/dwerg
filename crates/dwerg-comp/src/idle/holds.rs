@@ -36,6 +36,8 @@ pub(super) struct Holds {
     /// The surfaces that something of `idle-inhibit` is for, and how many.
     surfaces: HashMap<WlSurface, u32>,
     asked: Vec<Asked>,
+    /// Somebody has an inhibitor of logind's against `idle`. It does not say who, or for what.
+    by_logind: bool,
     /// The user wants the machine awake, for good or until then.
     awake: Option<Option<(Time, TimerId)>>,
 }
@@ -84,7 +86,7 @@ impl State {
             }
         }
         let awake = holds.awake.is_some();
-        held.others |= awake;
+        held.others |= awake || holds.by_logind;
         // What is only seen holds nothing behind the lock, or a film that was left open would empty the battery.
         if self.is_locked() {
             (held.others, held.games) = (false, false);
@@ -138,6 +140,12 @@ impl State {
     /// All that programs ask for on the buses now.
     pub(crate) fn asked_on_bus(&mut self, asked: Vec<Asked>) {
         self.idle.holds.asked = asked;
+        self.holds_changed();
+    }
+
+    /// What logind says of its own inhibitors.
+    pub(crate) fn held_by_logind(&mut self, held: bool) {
+        self.idle.holds.by_logind = held;
         self.holds_changed();
     }
 

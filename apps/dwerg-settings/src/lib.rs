@@ -116,6 +116,7 @@ pub fn run(first: Option<&str>) -> nd::Result<()> {
 
 /// Opens the window on a page.
 pub fn open(cx: &mut App, model: Entity<Model>, first: Page) -> WindowHandle<View> {
+    cx.set_global(dwerg_setup_ui::chooser::Helper(Box::new(|| std::process::Command::new("/proc/self/exe"))));
     window::bind_keys(cx);
     fingers::register();
     open_window(cx, model, first)

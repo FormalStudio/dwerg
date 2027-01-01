@@ -28,7 +28,7 @@ use nd_icons::Icon;
 
 use crate::{
     apps::Apps,
-    dialog::{self, BUTTON_GAP, PADDING, RADIUS, SPACING, WIDTH},
+    dialog::{self, BUTTON_GAP, PADDING, SPACING, WIDTH},
     focus,
     icon::AppIcon,
     lock::{Private, Secret},
@@ -36,7 +36,7 @@ use crate::{
     machine::Machine,
     model::Desktop,
     parts::{self, Driver, Part, Stop},
-    surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
+    surface::{State, Surface, SurfaceEvent},
 };
 
 use super::{choose, keyring, mount, pairing, secrets, transfer};
@@ -200,15 +200,10 @@ pub struct Asks {
 
 /// Makes the dialog, closed, and has everything but polkit ask through it for as long as the shell is there. The shell has
 /// to have started, since that sets the [`Look`].
-pub fn start(
-    desktop: Entity<Desktop>,
-    machine: Entity<Machine>,
-    apps: Entity<Apps>,
-    cx: &mut App,
-) -> anyhow::Result<Entity<Asks>> {
-    let (asks, asker) = listen(desktop, machine, apps, cx)?;
+pub fn start(desktop: Entity<Desktop>, machine: Entity<Machine>, apps: Entity<Apps>, cx: &mut App) -> Entity<Asks> {
+    let (asks, asker) = listen(desktop, machine, apps, cx);
     cx.background_spawn(agents::serve(asker)).detach();
-    Ok(asks)
+    asks
 }
 
 /// Opens the same queue for callers in this process.
@@ -217,7 +212,7 @@ pub fn listen(
     machine: Entity<Machine>,
     apps: Entity<Apps>,
     cx: &mut App,
-) -> anyhow::Result<(Entity<Asks>, Asker)> {
+) -> (Entity<Asks>, Asker) {
     let asks = cx.new(|cx| {
         cx.observe(&desktop, |asks: &mut Asks, _, cx| asks.take_turns(cx)).detach();
         cx.observe(&apps, |asks: &mut Asks, _, cx| {
@@ -239,33 +234,8 @@ pub fn listen(
             seen: None,
         }
     });
-    let options = SurfaceOptions { role: Role::Dialog, name: "ask".into(), display: None, size: size(WIDTH, px(1.)) };
-    let (view, heard) = (asks.clone(), asks.downgrade());
-    let listener = move |event, cx: &mut App| {
-        let hears = |asks: &mut Asks, cx: &mut Context<Asks>| match event {
-            SurfaceEvent::Settled(State::Closed) => {
-                asks.door = Door::Closed;
-                asks.shown = None;
-                // The next one, or the same when something else had closed it.
-                asks.show(cx);
-            }
-            SurfaceEvent::Seen(seen) => {
-                asks.seen = (seen && asks.door == Door::Open).then(Instant::now);
-                if let Some(shown) = &mut asks.shown
-                    && shown.shaken.is_some()
-                    && seen
-                {
-                    shown.shaken = asks.seen;
-                    cx.notify();
-                }
-            }
-            _ => {}
-        };
-        heard.update(cx, hears).ok();
-    };
-    let surface = open_surface(cx, options, listener, move |_, _| view)?;
-    surface.role().set_radius(RADIUS.into());
-    asks.update(cx, |asks, _| asks.surface = Some(surface));
+    let desktop = asks.read(cx).desktop.clone();
+    super::keep(&asks, &desktop, cx);
 
     let (asker, events) = agents::channel();
     let hears = asks.downgrade();
@@ -277,7 +247,47 @@ pub fn listen(
         }
     })
     .detach();
-    Ok((asks, asker))
+    (asks, asker)
+}
+
+impl super::AgentDialog for Asks {
+    const NAME: &'static str = "ask";
+
+    fn surface(&self) -> Option<&Surface> {
+        self.surface.as_ref()
+    }
+
+    fn set_surface(&mut self, surface: Option<Surface>, cx: &mut Context<Self>) {
+        self.surface = surface;
+        self.door = Door::Closed;
+        self.seen = None;
+        self.shown = None;
+        if self.surface.is_some() {
+            self.show(cx);
+        }
+    }
+
+    fn event(&mut self, event: SurfaceEvent, cx: &mut Context<Self>) {
+        match event {
+            SurfaceEvent::Settled(State::Closed) => {
+                self.door = Door::Closed;
+                self.shown = None;
+                // The next one, or the same when something else had closed it.
+                self.show(cx);
+            }
+            SurfaceEvent::Seen(seen) => {
+                self.seen = (seen && self.door == Door::Open).then(Instant::now);
+                if let Some(shown) = &mut self.shown
+                    && shown.shaken.is_some()
+                    && seen
+                {
+                    shown.shaken = self.seen;
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Asks {
@@ -461,13 +471,18 @@ impl Asks {
                 });
                 parts::set(surface.role(), frame.as_slice());
                 dialog::open(surface, height, &first, window, cx, move |surface, cx| {
-                    let opens = |asks: &mut Self, _: &mut Context<Self>| {
-                        // It can be gone since.
+                    let opens = |asks: &mut Self, cx: &mut Context<Self>| {
                         let is_asked = asks.requests.front().is_some_and(|request| request.id == id);
-                        if is_asked && asks.door == Door::Closed {
-                            asks.door = Door::Open;
-                            surface.open();
+                        if !is_asked || asks.door != Door::Closed {
+                            return;
                         }
+                        // Polkit can take the keyboard between fitting the window and its first frame.
+                        if asks.desktop.read(cx).is_proving() {
+                            asks.shown = None;
+                            return;
+                        }
+                        asks.door = Door::Open;
+                        surface.open();
                     };
                     asks.update(cx, opens).ok();
                 });
@@ -497,9 +512,15 @@ impl Asks {
         let ready = shown.is_ready();
         // Which keys are to be pressed, where the focus is on some.
         let keys = (shown.keys()..shown.dismisses()).contains(&at).then(|| at - shown.keys());
+        let shortcuts = !shown.keys.is_empty() && (at == usize::MAX || keys.is_some());
         match (key, shown.fields.get_mut(at)) {
             ("escape", _) if is_read => drop(self.end(true, cx)),
             ("escape", _) => {}
+            ("enter", _) if shortcuts && modifiers == Default::default() => {
+                if is_read && !event.is_held {
+                    self.answer(0, cx);
+                }
+            }
             _ if let Some(keys) = keys.filter(|_| !is_way_out(event)) => {
                 if key == "backspace" && modifiers == Default::default() {
                     shown.keys[keys].clear();

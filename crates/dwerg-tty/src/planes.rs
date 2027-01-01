@@ -613,6 +613,12 @@ impl Arranged {
         let alone = self.pieces[..own.start].iter().all(Piece::is_pointer);
         alone.then(|| (picture.id().clone(), picture.current_commit()))
     }
+
+    /// The same of all its parts, whatever is over it.
+    pub fn pictures(&self) -> Vec<(Id, CommitCounter)> {
+        let own = self.window.clone().and_then(|own| self.pieces.get(own)).unwrap_or_default();
+        own.iter().map(|piece| (piece.id().clone(), piece.current_commit())).collect()
+    }
 }
 
 fn plain(elements: Vec<Element>) -> Vec<Piece> {

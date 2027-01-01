@@ -144,6 +144,32 @@ fn told(results: &HashMap<String, OwnedValue>) -> Vec<(String, String)> {
 }
 
 #[test]
+fn return_accepts_the_shortcuts_when_the_dialog_opens() {
+    let (stage, frontend) = open();
+    let bound = binds(&frontend, "one");
+    wait(&stage, true);
+    keys(&stage, &[ENTER]);
+    wait(&stage, false);
+    assert_eq!(bound.join().unwrap().0, 0);
+}
+
+#[test]
+fn return_accepts_the_shortcuts_after_recording_modified_return() {
+    let (stage, frontend) = open();
+    let bound = binds(&frontend, "one");
+    wait(&stage, true);
+    keys(&stage, &[TAB]);
+    chord(&stage, &[CTRL, SHIFT, ENTER]);
+    wait(&stage, true);
+    assert!(!bound.is_finished());
+    keys(&stage, &[ENTER]);
+    wait(&stage, false);
+    let (result, results) = bound.join().unwrap();
+    assert_eq!(result, 0);
+    assert_eq!(told(&results)[0].1, "Ctrl+Shift+Enter");
+}
+
+#[test]
 fn a_shortcut_is_bound_after_a_yes_fires_and_is_over_with_its_session() {
     let (stage, frontend) = open();
     let mut signals = frontend.signals();

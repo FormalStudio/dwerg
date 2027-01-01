@@ -484,6 +484,9 @@ impl Screen {
         counters.damaged += damaged;
         let shown = way == Way::Scanout;
         self.vrr.saw(game, shown);
+        if game && !shown {
+            self.vrr.drew(arranged.pictures(), frame.time);
+        }
         let since = |picture: &_| match &self.window {
             Some((last, at)) if last == picture => *at,
             _ => frame.time,

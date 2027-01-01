@@ -58,8 +58,8 @@ pub enum News {
         key: String,
         /// Which change of that key.
         number: u64,
-        /// What the file says of the key now, or why it is not written.
-        result: Result<Option<Value>, String>,
+        /// The writer sends the saved snapshot before reporting success.
+        result: Result<(), String>,
         /// Whether that is because nothing can be written.
         read_only: bool,
     },
@@ -149,12 +149,12 @@ impl Adding {
 struct Change {
     number: u64,
     value: Option<Value>,
-    written: bool,
 }
 
 /// A change that is not in the file.
 #[derive(Debug)]
 struct Refused {
+    since: Instant,
     error: String,
     /// What it was to be, unless it was nothing that can be tried again.
     value: Option<Option<Value>>,
@@ -169,6 +169,7 @@ pub struct Model {
     session_forgotten: Option<Result<(), String>>,
     settings: Settings,
     table: Table,
+    last_read: Option<Instant>,
     mistakes: Vec<Mistake>,
     read_only: bool,
     changes: BTreeMap<String, Change>,
@@ -231,6 +232,7 @@ impl Model {
             session,
             session_forgotten: None,
             table: settings.table(),
+            last_read: None,
             settings,
             mistakes,
             read_only: is_read_only(file),
@@ -318,36 +320,31 @@ impl Model {
     fn take(&mut self, news: News, cx: &App) {
         match news {
             News::Read { started, settings, mistakes, read_only } => {
-                // What was refused may be possible after somebody else has changed the file.
-                if self.changes.values().all(|change| !change.written) {
-                    self.refused.clear();
+                if self.last_read.is_some_and(|last| started < last) {
+                    return;
                 }
-                self.changes.retain(|_, change| !change.written);
+                let table = settings.table();
+                self.refused.retain(|key, refused| {
+                    started < refused.since
+                        || (value_in(&table, key) == value_in(&self.table, key)
+                            && settings.origin(key) == self.settings.origin(key))
+                });
+                self.read_only = read_only;
                 if !self.arranged.is_empty() && self.writer.displays_written_before(started) {
                     self.arranged.clear();
                 }
-                self.table = settings.table();
-                (self.settings, self.mistakes, self.read_only) = (*settings, mistakes, read_only);
+                self.last_read = Some(started);
+                self.table = table;
+                (self.settings, self.mistakes) = (*settings, mistakes);
             }
             News::Written { key, number, result, read_only } => {
                 self.read_only |= read_only;
-                let Some(change) = self.changes.get_mut(&key).filter(|change| change.number == number) else { return };
-                match result {
-                    Ok(value) => {
-                        let is_read = match &value {
-                            Some(value) => value_in(&self.table, &key).is_some_and(|read| is_same(read, value)),
-                            None => *self.settings.origin(&key) != Origin::User,
-                        };
-                        // Somebody else can have a part in what is written.
-                        (change.value, change.written) = (value, true);
-                        if is_read {
-                            self.changes.remove(&key);
-                        }
-                    }
-                    Err(error) => {
-                        let value = self.changes.remove(&key).map(|change| change.value);
-                        self.refused.insert(key, Refused { error, value });
-                    }
+                if self.changes.get(&key).is_none_or(|change| change.number != number) {
+                    return;
+                }
+                let value = self.changes.remove(&key).map(|change| change.value);
+                if let Err(error) = result {
+                    self.refused.insert(key, Refused { since: Instant::now(), error, value });
                 }
             }
             News::Forgotten(result) => self.session_forgotten = Some(result),
@@ -619,7 +616,7 @@ impl Model {
             None => self.now(key).filter(|_| matches!(self.origin(key), Origin::User | Origin::Managed(_))).cloned(),
         };
         self.writer.send(key, self.last, was, value.clone());
-        self.changes.insert(key.to_owned(), Change { number: self.last, value, written: false });
+        self.changes.insert(key.to_owned(), Change { number: self.last, value });
         if key.starts_with("keys.") {
             self.bindings = Bindings::of(self);
         }
@@ -628,12 +625,12 @@ impl Model {
 
     /// Says beside a control why it did not take something.
     pub fn refuse(&mut self, key: &str, error: String, cx: &mut Context<Self>) {
-        self.refused.insert(key.to_owned(), Refused { error, value: None });
+        self.refused.insert(key.to_owned(), Refused { since: Instant::now(), error, value: None });
         cx.notify();
     }
 
     pub(crate) fn power_refused(&mut self, key: &str, error: String, value: Option<Value>, cx: &mut Context<Self>) {
-        self.refused.insert(key.to_owned(), Refused { error, value: Some(value) });
+        self.refused.insert(key.to_owned(), Refused { since: Instant::now(), error, value: Some(value) });
         cx.notify();
     }
 
@@ -872,23 +869,6 @@ impl Model {
     /// Whether every change is in the file, and read again.
     pub fn is_settled(&self) -> bool {
         self.changes.is_empty()
-    }
-}
-
-/// Whether two values are one. A number that can have a fraction may be a whole one in the file, and is none when read.
-fn is_same(one: &Value, other: &Value) -> bool {
-    match (one, other) {
-        (Value::Table(one), Value::Table(other)) => {
-            one.len() == other.len()
-                && one.iter().all(|(name, value)| other.get(name).is_some_and(|other| is_same(value, other)))
-        }
-        (Value::Array(one), Value::Array(other)) => {
-            one.len() == other.len() && one.iter().zip(other).all(|(one, other)| is_same(one, other))
-        }
-        (Value::Integer(whole), Value::Float(number)) | (Value::Float(number), Value::Integer(whole)) => {
-            *whole as f64 == *number
-        }
-        _ => one == other,
     }
 }
 

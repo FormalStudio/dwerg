@@ -31,6 +31,8 @@ pub(crate) struct Record {
     /// Whether the fullscreen window has a new picture in it.
     pub fresh: bool,
     pub panel: bool,
+    /// It was seen from the middle of a refresh on.
+    pub tore: bool,
     pub click_us: u32,
 }
 
@@ -198,6 +200,7 @@ mod tests {
             scanout,
             fresh: n < 50,
             panel: false,
+            tore: false,
             click_us: 0,
         }
     }

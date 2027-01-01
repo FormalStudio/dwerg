@@ -122,12 +122,8 @@ fn main() -> ExitCode {
         shell.update(cx, |shell, cx| {
             let apps = shell.apps();
             shell.after_panels(cx, move |cx| {
-                if let Err(error) = dialogs::ask::start(desktop.clone(), machine, apps, cx) {
-                    tracing::error!("nothing but polkit can ask the user: {error:#}");
-                }
-                if let Err(error) = dialogs::auth::start(desktop, Places::default(), cx) {
-                    tracing::error!("no dialog for polkit: {error:#}");
-                }
+                dialogs::ask::start(desktop.clone(), machine, apps, cx);
+                dialogs::auth::start(desktop, Places::default(), cx);
             })
         });
     });

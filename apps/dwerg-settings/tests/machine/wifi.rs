@@ -4,6 +4,20 @@ use nd::test::SemanticAction;
 use super::*;
 
 #[nd::test]
+fn network_forms_focus_the_first_field(cx: &mut TestApp) {
+    let mut app = Settings::open(cx);
+    app.hear(networks(vec![network("Campus", 80, Security::Wpa2Eap, false)]));
+    app.page(Page::Network);
+    let id = app.window.id();
+    for (open, first) in [("network-hidden-join", "wifi-name"), ("network-Campus", "network-identity")] {
+        assert!(app.cx.focus_id(id, open));
+        app.press(open);
+        assert_eq!(app.cx.focused(id), Some(app.node(first).unwrap().id), "{open}");
+        app.press("wifi-join-stop");
+    }
+}
+
+#[nd::test]
 fn the_enterprise_form_needs_a_fresh_submit_after_an_incomplete_one(cx: &mut TestApp) {
     let mut app = Settings::open(cx);
     app.hear(networks(vec![network("Campus", 80, Security::Wpa2Eap, false)]));

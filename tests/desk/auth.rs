@@ -1029,8 +1029,22 @@ fn the_rest_of_a_password_is_for_no_app_when_the_dialog_goes_by_itself() {
     let escape = |pressed| asked.stage.desk.control(&control::Command::Key { code: ESCAPE, pressed });
     escape(true);
     asked.goes();
+    {
+        let mut app = asked.stage.app.borrow_mut();
+        app.sync();
+        let focus = app
+            .heard
+            .keyboard
+            .iter()
+            .rev()
+            .find(|event| matches!(event, wl_keyboard::Event::Enter { .. } | wl_keyboard::Event::Leave { .. }));
+        assert!(
+            matches!(focus, Some(wl_keyboard::Event::Enter { keys, .. }) if keys.is_empty()),
+            "the app gets focus back without Escape held: {focus:?}"
+        );
+    }
     escape(false);
-    assert_eq!(asked.app_hears(), 1, "it has the keys before that one is up");
+    assert_eq!(asked.app_hears(), 0, "the release belongs to the dialog");
     asked.stage.press(30);
     assert_eq!(asked.app_hears(), 2, "the user has closed it");
 }
@@ -1133,4 +1147,51 @@ fn the_question_before_the_end_of_the_session_makes_room_and_comes_back() {
     comes_to(false, true);
     asked.withdraw("2");
     comes_to(true, false);
+}
+
+#[test]
+fn polkit_still_asks_after_the_login_display_goes_away() {
+    let asked = Asked::start("dark", "800x600");
+    let desk = &asked.stage.desk;
+    let shell = desk.report().shell.unwrap();
+    desk.control(&control::Command::Disconnect { output: 1 });
+    desk.control(&control::Command::Connect { output: "1000x800".into() });
+    asked.stage.rest(|report| report.surfaces.iter().any(|s| s.picture.is_some()));
+    assert_eq!(desk.report().shell, Some(shell));
+    let names = block_on(DBusProxy::new(&asked.polkit)).unwrap();
+    assert!(block_on(names.name_has_owner(asked.agent.0.as_str().try_into().unwrap())).unwrap());
+    let answer = asked.ask("display");
+    asked.wait(true);
+    asked.write(&[ESCAPE]);
+    assert!(is_dismissed(&answer));
+}
+
+#[test]
+fn two_password_requests_without_a_display_take_turns() {
+    use crate::{ask, now_playing::players::Bus};
+
+    let bus = Bus::start();
+    let address = format!("DBUS_SESSION_BUS_ADDRESS={}", bus.address);
+    let asked = Asked::start_all(Polkit::Starts, None, "", "800x600", &[&address, "STAGE_AGENTS=1"]);
+    let names = block_on(async { DBusProxy::new(&bus.connect().await).await.unwrap() });
+    let desk = &asked.stage.desk;
+    desk.until(ask::HANDLER, |_| block_on(names.name_has_owner(ask::HANDLER.try_into().unwrap())).unwrap());
+    desk.control(&control::Command::Disconnect { output: 1 });
+    asked.stage.rest(|r| r.surfaces.iter().all(|s| s.name != "ask" && s.name != "authentication"));
+    let mount = ask::asks(&bus, "AskPassword", ("one", "Unlock", "", "", "", 1u32));
+    let auth = asked.ask("display");
+    asked.stage.settle();
+    let pending = desk.log().contains("polkit is waiting for a display");
+    desk.control(&control::Command::Connect { output: "800x600".into() });
+    let first = desk.until("polkit has the keyboard", |r| is_open(r, "authentication"));
+    assert!(!first.drawn.iter().any(|(name, _, open)| name == "ask" && *open), "{:?}", first.drawn);
+    assert!(pending, "polkit did not claim priority until the display returned");
+    asked.wait(true);
+    assert!(!is_open(&desk.report(), "ask"));
+    asked.write(&[ESCAPE]);
+    assert!(is_dismissed(&auth));
+    ask::wait(&asked.stage, "ask", true);
+    assert!(!is_open(&desk.report(), "authentication"));
+    asked.write(&[ESCAPE]);
+    assert_eq!(mount.recv_timeout(LONG).unwrap().0, 1);
 }

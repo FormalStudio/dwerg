@@ -127,7 +127,7 @@ pub(super) fn show(case: String, desktop: Entity<Desktop>, machine: Entity<Machi
             cx,
         );
     });
-    let (_, asker) = ask::listen(desktop.clone(), machine, apps, cx).expect("a dialog");
+    let (_, asker) = ask::listen(desktop.clone(), machine, apps, cx);
     cx.spawn(async move |cx| {
         let mut prompt = question(&case);
         if case == "confirm" {

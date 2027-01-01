@@ -38,6 +38,7 @@ use crate::{
     fifo::may_tear,
     frame::Log,
     input::{HandEvent, Scroll, ToolDid, ToolEvent},
+    lock::Why,
     scanout::Scanout,
     surface::Found,
     xdg::Wish,
@@ -121,6 +122,8 @@ pub enum Command {
     Lock(bool),
     /// Lock the session as a key does.
     AskLock,
+    /// Hold off what comes of nobody being there, as an inhibitor of logind's does.
+    HoldIdle(bool),
     /// Hear that the machine is about to sleep, or that it is awake.
     Sleeps(bool),
     /// Hear that logind lets nobody end the session.
@@ -328,8 +331,8 @@ pub enum Command {
     Gpus {
         /// What each is.
         gpus: Vec<Gpu>,
-        /// The number of the display's node, and the layouts of `ARGB8888` it shows without drawing.
-        plane: Option<(u64, Vec<u64>)>,
+        /// The layouts of `ARGB8888` that the display shows without drawing.
+        plane: Option<Vec<u64>>,
     },
     /// Break the window manager for X11 in the middle of its work.
     BreakX11(X11Fault),
@@ -349,6 +352,16 @@ pub enum Command {
     Undrawn(u32),
     /// Have a GPU take the clients' buffers as textures only, from which no pixels can be read, by its number.
     Sampled(u32),
+    /// Have the Vulkan of a GPU not list the layout of a client's buffers, by its number.
+    Unlisted(u32),
+    /// Have a GPU wait for copies by Vulkan by a fence of the driver's, by its number, so that the thread does not.
+    Fenced(u32),
+    /// Have the Vulkan of a GPU be lost with each copy, by its number.
+    Lost(u32),
+    /// Have a GPU have no memory for another buffer, by its number.
+    Full(u32),
+    /// Have it count as torn what the displays show.
+    Tears(bool),
     /// Close a GPU by its number, as when it is taken out of the machine. Its displays are to be lost before.
     CloseGpu(u32),
     /// Have another session take the displays, or give them back.
@@ -399,6 +412,8 @@ pub struct Gpu {
     pub codes: Vec<u32>,
     /// The modifiers it reads each of them in.
     pub modifiers: Vec<u64>,
+    /// Those of them that it draws into.
+    pub drawn: Vec<u64>,
 }
 
 /// What a finger on a screen does. Fingers have a number each, and places are on the desktop, in logical pixels.
@@ -871,7 +886,8 @@ impl State {
             }
             Command::Rest { fingers, lifted: false } => self.hands_did(HandEvent::HoldBegun(fingers)),
             Command::ShowPointer => self.show_cursor(true),
-            Command::AskLock => self.lock(),
+            Command::AskLock => self.lock(Why::Key),
+            Command::HoldIdle(held) => self.held_by_logind(held),
             Command::EndRefused => self.end_refused(),
             Command::Terminate => self.terminate(),
             Command::Lid(closed) => self.lid_moved(closed),
@@ -988,16 +1004,16 @@ impl State {
                     let of = |code| modifiers.iter().map(move |modifier| Format { code, modifier: (*modifier).into() });
                     codes.flat_map(of).collect()
                 };
-                let gpu = |(number, Gpu { node, integrated, codes, modifiers }): (u32, Gpu)| backend::Gpu {
+                let gpu = |(number, Gpu { node, integrated, codes, modifiers, drawn }): (u32, Gpu)| backend::Gpu {
                     device: DeviceId(number),
                     node,
                     integrated,
                     formats: formats(&codes, &modifiers),
-                    drawn: formats(&codes, &modifiers),
+                    drawn: formats(&codes, &drawn),
                 };
                 let gpus = (0..).zip(gpus).map(gpu).collect();
                 let argb = [Fourcc::Argb8888 as u32];
-                let plane = plane.map(|(node, modifiers)| backend::Plane { node, formats: formats(&argb, &modifiers) });
+                let plane = plane.map(|modifiers| backend::Plane { formats: formats(&argb, &modifiers) });
                 self.backend::<Headless>().ok_or("not a headless compositor")?.pretend(gpus, plane);
                 self.set_outputs(self.backend.outputs());
             }
@@ -1011,6 +1027,11 @@ impl State {
             Command::Unread(gpu) => self.surfaces.faults.unread = Some(DeviceId(gpu)),
             Command::Undrawn(gpu) => self.surfaces.faults.undrawn = Some(DeviceId(gpu)),
             Command::Sampled(gpu) => self.surfaces.faults.sampled = Some(DeviceId(gpu)),
+            Command::Unlisted(gpu) => self.surfaces.faults.unlisted = Some(DeviceId(gpu)),
+            Command::Fenced(gpu) => self.surfaces.faults.fenced = Some(DeviceId(gpu)),
+            Command::Lost(gpu) => self.surfaces.faults.lost = Some(DeviceId(gpu)),
+            Command::Full(gpu) => self.surfaces.faults.full = Some(DeviceId(gpu)),
+            Command::Tears(tears) => self.surfaces.faults.tears = tears,
             Command::Misread(gpu, right) => self.surfaces.faults.misread = Some((DeviceId(gpu), right)),
             Command::CloseGpu(gpu) => {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.close(DeviceId(gpu));
@@ -1018,6 +1039,7 @@ impl State {
             }
             Command::Away(away) => {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.away = away;
+                self.note_power();
                 self.replan();
             }
             Command::DrawAfresh => {

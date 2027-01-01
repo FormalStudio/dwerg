@@ -341,13 +341,16 @@ fn a_large_wallpaper_holds_nothing_up() {
     let read = || [None, Some(compositor)].map(|thread| has_read(compositor, thread));
     let before = read();
     let path = hang(&desk, "large.png", (3000, 2000), noise);
-    let sent = desk.until("the wallpaper is at the GPU", |report| report.sent[1] >= SIZE).sent;
+    let report = desk.until("the wallpaper is at the GPU", |report| report.sent[1] >= SIZE);
+    let sent = report.sent;
+    let largest = report.uploads.largest_strip;
     let after = read();
     let file = path.metadata().unwrap().len();
     let [all, main] = [0, 1].map(|i| after[i] - before[i]);
     println!("{all} bytes of {file} were read, {main} of them by the first thread, and {sent:?} were sent");
     assert!(all >= file && main < file / 10);
     assert!(sent[0] <= 1 << 20 && sent[1] == SIZE);
+    assert!((1..=448 << 10).contains(&largest), "largest strip was {largest} bytes");
 }
 
 /// What text on a colour is held against, as WCAG has it.

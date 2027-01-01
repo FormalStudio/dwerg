@@ -218,7 +218,7 @@ fn a_network_that_is_not_known_asks_for_its_password(cx: &mut TestApp) {
     assert!(!field.value.unwrap_or_default().contains("horse"), "it is typed anew");
     app.press("network-Home-stop");
     assert!(app.node(PASSWORD).is_none() && !app.said("network-Home").contains("didn’t work"));
-    assert!(!is_private());
+    assert!(is_private(), "the field can retain an undo history");
 
     app.press("network-Cafe");
     assert!(matches!(app.asked().1, Ask::Join(to, None) if to.ssid == "Cafe"));
@@ -430,6 +430,19 @@ fn a_device_is_paired_with_what_it_asks_for(cx: &mut TestApp) {
     app.hear(near(&all, None));
     app.hear(News::Done(number, Err(Failure::WrongCode)));
     assert!(app.said("pair-/keyboard").contains("The code wasn’t right"));
+}
+
+#[nd::test]
+fn answering_retires_the_pairing_editor_even_after_erasing_the_code(cx: &mut TestApp) {
+    let mut app = Settings::open(cx);
+    let keyboard = bluetooth::Device { path: "/keyboard".into(), alias: "Keyboard".into(), ..Default::default() };
+    app.page(Page::Bluetooth);
+    app.hear(near(&[&keyboard], Some((&keyboard, Wants::Number))));
+    let editor = app.node(CODE).unwrap().id;
+    app.type_in(CODE, "123456");
+    app.type_in(CODE, "");
+    app.press("pair-/keyboard-no");
+    assert_ne!(app.node(CODE).unwrap().id, editor);
 }
 
 #[nd::test]

@@ -6,20 +6,27 @@ use dwerg_comp::{
     control::Command,
     surface::{Found, Way},
 };
-use dwerg_test::{Desk, Image, budget};
+use dwerg_protocol::client::dwerg_surface_v1::{Attach, Driver, Kind};
+use dwerg_test::{Desk, Image, Role, budget};
 use rustix::fs::MemfdFlags;
 use wayland_client::protocol::{
     wl_buffer::WlBuffer, wl_output::Transform, wl_subsurface::WlSubsurface, wl_surface::WlSurface,
 };
-use wayland_protocols::wp::{
-    linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1::Flags, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1},
-    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+use wayland_protocols::{
+    ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::Options,
+    wp::{
+        linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1::Flags, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1},
+        viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+    },
 };
 
-use crate::windows::{
-    BLUE, app,
-    client::{App, Window},
-    ms, plain, rgba, window_at,
+use crate::{
+    protocols::capture::{Stream, window_source},
+    windows::{
+        BLUE, app,
+        client::{App, Window},
+        ms, plain, rgba, shell, window_at,
+    },
 };
 
 /// Where a client has its pixels.
@@ -81,9 +88,21 @@ impl Canvas {
 
     /// With the damage that the surface was told of before.
     fn commit_as_is(&mut self, surface: &WlSurface) {
-        surface.attach(Some(&self.buffer()), 0, 0);
+        self.send(surface);
+    }
+
+    fn send(&mut self, surface: &WlSurface) -> WlBuffer {
+        let buffer = self.buffer();
+        surface.attach(Some(&buffer), 0, 0);
         surface.commit();
         self.app.sync();
+        buffer
+    }
+
+    /// Whether the client may draw into it again.
+    fn has_back(&mut self, buffer: &WlBuffer) -> bool {
+        self.app.sync();
+        self.app.told(buffer).iter().any(|event| event.contains("Release"))
     }
 }
 
@@ -176,6 +195,141 @@ fn over_a_border_with(faults: &[Command]) -> (Desk, Canvas, Window) {
     canvas.commit(&window.surface, &[EVERYWHERE]);
     rest(&desk);
     (desk, canvas, window)
+}
+
+/// Every frame takes the compositor's thread into the driver of the display's GPU.
+#[test]
+fn a_display_is_drawn_only_for_the_windows_it_shows() {
+    let drawn = |x: f64, memory: Memory| {
+        let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
+        plain(&desk);
+        let mut canvas = Canvas::new(&desk, memory, (800, 600));
+        let window = window_at(&desk, &mut canvas.app, "app", (x, 100.), canvas.size, BLUE);
+        desk.control(&Command::Pointer { x: 50., y: 50. });
+        canvas.commit(&window.surface, &[EVERYWHERE]);
+        rest(&desk);
+        desk.control(&Command::Reset);
+        for color in 1..=10 {
+            canvas.change([0, 0, 800, 600], 0xff00_0000 | (color * 7919));
+            canvas.commit(&window.surface, &[EVERYWHERE]);
+            rest(&desk);
+        }
+        let frames = desk.report().frames;
+        [1, 2].map(|output| frames.iter().filter(|frame| frame.output == output).count().min(10))
+    };
+    for memory in [Memory::Ordinary, Memory::Apart, Memory::Gpu] {
+        assert_eq!(drawn(100., memory), [10, 0], "{memory:?}");
+        assert_eq!(drawn(1000., memory), [10, 10], "{memory:?}");
+        assert_eq!(drawn(1400., memory), [0, 10], "{memory:?}");
+    }
+}
+
+/// A recorder that waits for a display to change has it drawn for its own windows, and not for a video on the other one.
+#[test]
+fn a_display_that_is_recorded_is_not_drawn_for_a_window_on_another_one() {
+    let desk = Desk::start(&["1280x800", "1280x800"]);
+    plain(&desk);
+    let mut canvas = Canvas::new(&desk, Memory::Ordinary, (800, 600));
+    let window = window_at(&desk, &mut canvas.app, "app", (1400., 100.), canvas.size, BLUE);
+    desk.control(&Command::Pointer { x: 50., y: 50. });
+    canvas.commit(&window.surface, &[EVERYWHERE]);
+    rest(&desk);
+    let mut recording = Stream::output(&desk, Options::empty());
+    recording.next(&desk);
+    recording.ask(Some((0, 0, 1, 1)));
+    assert!(!recording.comes(&desk), "nothing is different");
+    desk.control(&Command::Reset);
+    for colour in 1..=10 {
+        canvas.change([0, 0, 800, 600], 0xff00_0000 | (colour * 7919));
+        canvas.commit(&window.surface, &[EVERYWHERE]);
+        rest(&desk);
+    }
+    let frames = desk.report().frames;
+    let drawn = [1, 2].map(|output| frames.iter().filter(|frame| frame.output == output).count().min(10));
+    assert_eq!(drawn, [0, 10]);
+    assert!(!recording.is_answered(), "the recorder has a picture of nothing new");
+}
+
+/// The window opened on the workspace of the first display, which has no part of it.
+#[test]
+fn a_recording_of_a_window_goes_on_when_it_lies_on_the_display_beside_its_own() {
+    let desk = Desk::start(&["1280x800", "1280x800"]);
+    plain(&desk);
+    let mut canvas = Canvas::new(&desk, Memory::Ordinary, (800, 600));
+    let window = window_at(&desk, &mut canvas.app, "app", (1400., 100.), canvas.size, BLUE);
+    canvas.commit(&window.surface, &[EVERYWHERE]);
+    rest(&desk);
+    let mut app = shell(&desk);
+    let source = window_source(&mut app);
+    let mut recording = Stream::new(app, &source, Options::empty());
+    recording.next(&desk);
+    for colour in [0xff20_c040, 0xffc0_4020] {
+        recording.ask(Some((0, 0, 1, 1)));
+        assert!(!recording.comes(&desk), "nothing is different");
+        canvas.change([0, 0, 800, 600], colour);
+        canvas.commit(&window.surface, &[EVERYWHERE]);
+        assert!(recording.comes(&desk), "the recording hears of no new picture");
+    }
+}
+
+/// What a program records is not larger, so it has what the magnifier leaves out.
+#[test]
+fn a_recording_of_a_magnified_display_goes_on_with_a_window_that_is_outside_of_it() {
+    let desk = Desk::start(&["1280x800", "1280x800"]);
+    let mut canvas = Canvas::new(&desk, Memory::Ordinary, (800, 600));
+    // What the first display has of it is far from the pointer.
+    let window = window_at(&desk, &mut canvas.app, "app", (1000., 100.), canvas.size, BLUE);
+    desk.control(&Command::Pointer { x: 50., y: 50. });
+    let zoom = "windows.round-corners = false\naccessibility.zoom = true\naccessibility.zoom-factor = 2";
+    desk.control(&Command::Settings { toml: zoom.into() });
+    canvas.commit(&window.surface, &[EVERYWHERE]);
+    rest(&desk);
+    let mut recording = Stream::output(&desk, Options::empty());
+    recording.next(&desk);
+    for colour in [0xff20_c040, 0xffc0_4020] {
+        recording.ask(Some((0, 0, 1, 1)));
+        assert!(!recording.comes(&desk), "nothing is different");
+        canvas.change([0, 0, 800, 600], colour);
+        canvas.commit(&window.surface, &[EVERYWHERE]);
+        rest(&desk);
+        assert_eq!(desk.capture(1).bounds(rgba(colour)), None, "the magnifier leaves it out");
+        assert!(recording.comes(&desk), "the recording hears of no new picture");
+        assert_eq!(recording.image().bounds(rgba(colour)), Some([1000., 100., 280., 600.]));
+    }
+}
+
+/// Of such a window the picture that is laid into the preview first is never seen.
+#[test]
+fn a_preview_goes_on_with_what_covers_all_of_a_window_on_another_display() {
+    let desk = Desk::start(&["1280x800", "1280x800"]);
+    plain(&desk);
+    let mut canvas = Canvas::new(&desk, Memory::Gpu, (800, 600));
+    // What is opaque by its region alone lets the edge of the window show where it is drawn smaller.
+    canvas.opaque = true;
+    let window = window_at(&desk, &mut canvas.app, "app", (1400., 100.), canvas.size, BLUE);
+    let film = canvas.app.surface();
+    let place = canvas.app.subcompositor.get_subsurface(&film, &window.surface, &canvas.app.handle, ());
+    place.set_desync();
+    canvas.commit(&film, &[EVERYWHERE]);
+    window.surface.commit();
+    canvas.app.sync();
+    desk.control(&Command::Pointer { x: 50., y: 50. });
+    let mut shell = shell(&desk);
+    let popup = shell.part(Role::Popup, "calendar", None, (200, 100));
+    shell.paint(&popup.surface, (200, 100), BLUE);
+    popup.role.add_part(Kind::Preview, Attach::Surface, 1, Driver::Track, 0, 0., 0.);
+    // Nothing counts as hidden in the round corners of the popup.
+    popup.role.add_stop(0, 0., 0., 50., 12., 100., 75., 0., 0., 0., 1., 0);
+    popup.role.open();
+    popup.surface.commit();
+    shell.sync();
+    rest(&desk);
+    for colour in [0xff20_c040, 0xffc0_4020, 0xff40_20c0] {
+        canvas.change([0, 0, 800, 600], colour);
+        canvas.commit(&film, &[EVERYWHERE]);
+        rest(&desk);
+        assert_eq!([1, 2].map(|display| desk.capture(display).bounds(rgba(colour)).is_some()), [true; 2]);
+    }
 }
 
 /// How many pixels of the window are another colour on the displays than in the buffer.
@@ -303,17 +457,126 @@ fn a_window_of_a_gpu_that_draws_for_no_other_is_whole_there_by_vulkan() {
     // It draws on the processor, which has one queue for everything.
     let vulkan = copies.vulkan.as_ref().unwrap();
     assert!(!vulkan.copies_only);
+    assert_eq!(vulkan.drawn_first, 0);
     let last = vulkan.layouts.last().unwrap();
     assert!(last.is_right && last.into.is_multiple_of(1024) && last.pitch == 3200, "{copies:?}");
     assert!(vulkan.layouts.iter().filter(|tried| !tried.is_right).all(|tried| !tried.into.is_multiple_of(1024)));
 }
 
+/// NVIDIA's gives its windows a layout that its Vulkan does not list. GLES draws them into a buffer that Vulkan reads first.
+#[test]
+fn a_window_in_a_layout_that_vulkan_does_not_list_is_whole_there_by_vulkan() {
+    let [misread, undrawn] = NO_WAY_BUT_VULKAN;
+    let copies = goes_there(&[misread, undrawn, Command::Unlisted(0)], Way::Vulkan);
+    let vulkan = copies.vulkan.as_ref().unwrap();
+    assert!(vulkan.layouts.last().unwrap().is_right, "{copies:?}");
+    assert!(vulkan.drawn_first >= copies.ways[&Way::Vulkan].copies, "{copies:?}");
+}
+
 const NO_WAY_BUT_VULKAN: [Command; 2] = [Command::Misread(1, 1024), Command::Undrawn(0)];
 
-/// One that is wide and one that is high, neither of which has room in a buffer that was made for the other.
+/// The GPU that gets a picture can go in the middle of a copy, after the other one has begun to read.
+#[test]
+fn a_copy_is_done_with_before_the_next_one_when_the_other_gpu_fails() {
+    for first in [&[][..], &[Command::Unlisted(0)]] {
+        let [misread, undrawn] = NO_WAY_BUT_VULKAN;
+        let (desk, mut canvas, window) =
+            over_a_border_with(&[&[misread, undrawn, Command::Fenced(1)][..], first].concat());
+        let mut show = |at: i32| {
+            let part = [at * 97 % 700, at * 61 % 500, 90, 70];
+            canvas.change(part, 0xff00_4060 + at as u32);
+            canvas.commit(&window.surface, &[part]);
+            rest(&desk);
+            assert_eq!(wrong(&desk, &canvas), [0, 0], "{at}");
+            let found = desk.report().copies.remove(0);
+            assert!(!found.vulkan.as_ref().unwrap().is_busy, "copy {at}, {first:?}: {found:?}");
+            [Way::Vulkan, Way::Read].map(|way| found.ways.get(&way).map_or(0, |it| it.copies))
+        };
+        let right = show(1);
+        assert!(right[0] > 0 && right[1] == 0, "{right:?}");
+        desk.control(&Command::Unread(1));
+        let failed = show(2);
+        assert_eq!(failed, [right[0], 1]);
+        // There is no such GPU.
+        desk.control(&Command::Unread(9));
+        assert_eq!(show(3), [right[0] + 1, 1]);
+    }
+}
+
+/// A GPU that is lost ends its fences too, so that only the last wait tells that nothing was copied.
+#[test]
+fn a_picture_that_vulkan_could_not_copy_is_read_back() {
+    let (desk, mut canvas, window) = over_a_border_with(&NO_WAY_BUT_VULKAN);
+    let mut show = |at: i32| {
+        let part = [at * 97 % 700, at * 61 % 500, 90, 70];
+        canvas.change(part, 0xff00_4060 + at as u32);
+        canvas.commit(&window.surface, &[part]);
+        rest(&desk);
+        assert_eq!(wrong(&desk, &canvas), [0, 0], "{at}");
+        let found = desk.report().copies.remove(0);
+        [Way::Vulkan, Way::Read].map(|way| found.ways.get(&way).map_or(0, |it| it.copies))
+    };
+    let right = show(1);
+    assert!(right[0] > 0 && right[1] == 0, "{right:?}");
+    desk.control(&Command::Lost(0));
+    assert_eq!(show(2), [right[0], 1]);
+    desk.control(&Command::Lost(9));
+    assert_eq!(show(3), [right[0] + 1, 1], "Vulkan is opened again");
+}
+
+#[test]
+fn a_gpu_that_is_lost_while_a_layout_is_tried_says_nothing_of_it() {
+    let [misread, undrawn] = NO_WAY_BUT_VULKAN;
+    let (desk, mut canvas, window) = over_a_border_with(&[misread, undrawn, Command::Lost(0)]);
+    canvas.commit(&window.surface, &[EVERYWHERE]);
+    rest(&desk);
+    let found = || desk.report().copies.remove(0);
+    let before = found();
+    assert_eq!(before.ways.keys().collect::<Vec<_>>(), [&Way::Read], "{before:?}");
+    assert!(before.vulkan.as_ref().unwrap().layouts.is_empty(), "nothing was compared: {before:?}");
+    desk.control(&Command::Lost(9));
+    // After two that failed in a row the next try is a second later.
+    std::thread::sleep(ms(1100));
+    canvas.commit(&window.surface, &[EVERYWHERE]);
+    rest(&desk);
+    let after = found();
+    assert!(after.ways.contains_key(&Way::Vulkan), "the same layout goes by Vulkan now: {after:?}");
+    assert!(after.vulkan.as_ref().unwrap().layouts.last().unwrap().is_right, "{after:?}");
+    assert_eq!(wrong(&desk, &canvas), [0, 0]);
+}
+
+/// It is room for another buffer that was missing, and not a way.
+#[test]
+fn a_gpu_that_had_no_memory_for_a_buffer_is_asked_again() {
+    let [misread, undrawn] = NO_WAY_BUT_VULKAN;
+    let drawn_first = [misread.clone(), undrawn, Command::Unlisted(0)];
+    for (faults, way) in [(&[misread][..], Way::Between), (&drawn_first, Way::Vulkan)] {
+        let (desk, mut canvas, window) = over_a_border_with(&[faults, &[Command::Full(0)]].concat());
+        canvas.commit(&window.surface, &[EVERYWHERE]);
+        rest(&desk);
+        let ways = || desk.report().copies.remove(0).ways;
+        assert!(!ways().is_empty() && !ways().contains_key(&way), "{:?}", ways());
+        assert_eq!(wrong(&desk, &canvas), [0, 0]);
+        // There is no such GPU.
+        desk.control(&Command::Full(9));
+        // After two that failed in a row the next try is a second later.
+        std::thread::sleep(ms(1100));
+        canvas.commit(&window.surface, &[EVERYWHERE]);
+        rest(&desk);
+        assert!(ways().contains_key(&way), "{way:?}: {:?}", ways());
+        assert_eq!(wrong(&desk, &canvas), [0, 0]);
+    }
+}
+
+/// One that is wide and one that is high, neither of which has room in a buffer that was made for the other. One of them is
+/// not seen through, which is another format.
 #[test]
 fn windows_that_go_to_another_gpu_in_turn_share_a_buffer() {
-    for (faults, way) in [(&NO_WAY_BUT_VULKAN[..1], Way::Between), (&NO_WAY_BUT_VULKAN, Way::Vulkan)] {
+    let [misread, undrawn] = NO_WAY_BUT_VULKAN;
+    let first = [misread.clone(), undrawn.clone(), Command::Unlisted(0)];
+    for (faults, way) in
+        [(&NO_WAY_BUT_VULKAN[..1], Way::Between), (&NO_WAY_BUT_VULKAN, Way::Vulkan), (&first, Way::Vulkan)]
+    {
         let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
         plain(&desk);
         faults.iter().for_each(|fault| _ = desk.control(fault));
@@ -321,6 +584,7 @@ fn windows_that_go_to_another_gpu_in_turn_share_a_buffer() {
         let mut windows =
             [("wide", (1400., 50.), (700, 300)), ("high", (2150., 50.), (300, 700))].map(|(name, at, size)| {
                 let mut canvas = Canvas::new(&desk, Memory::Gpu, size);
+                canvas.opaque = name == "high";
                 let window = window_at(&desk, &mut canvas.app, name, at, size, BLUE);
                 (canvas, window)
             });
@@ -351,20 +615,59 @@ fn windows_that_go_to_another_gpu_in_turn_share_a_buffer() {
 
 #[test]
 fn the_memory_of_a_window_that_closes_is_let_go_of_without_another_picture() {
-    let (desk, mut canvas, window) = over_a_border_with(&NO_WAY_BUT_VULKAN);
+    // Vulkan has the client's own buffers, or the one of ours that they are drawn into.
+    for (first, least) in [(&[][..], 3), (&[Command::Unlisted(0)], 2)] {
+        let [misread, undrawn] = NO_WAY_BUT_VULKAN;
+        let (desk, mut canvas, window) =
+            over_a_border_with(&[&[misread, undrawn, Command::Fenced(1)][..], first].concat());
+        for _ in 0..3 {
+            canvas.commit(&window.surface, &[EVERYWHERE]);
+            rest(&desk);
+        }
+        let buffers = || desk.report().copies[0].vulkan.as_ref().unwrap().buffers;
+        assert!(buffers() >= least, "{first:?}: {}", buffers());
+        drop((canvas, window));
+        // Before a picture that no display shows is thrown away, and all else with it.
+        for _ in 0..20 {
+            desk.advance(ms(100));
+            std::thread::sleep(ms(5));
+        }
+        assert_eq!(buffers(), 0, "{first:?}");
+    }
+}
+
+#[test]
+fn a_buffer_of_ours_goes_with_the_last_window_of_its_format() {
+    let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
+    plain(&desk);
+    NO_WAY_BUT_VULKAN.iter().chain([&Command::Unlisted(0)]).for_each(|fault| _ = desk.control(fault));
+    desk.control(&Command::Apart);
+    let mut windows = [("opaque", 1400.), ("clear", 2000.)].map(|(name, x)| {
+        let mut canvas = Canvas::new(&desk, Memory::Gpu, (400, 300));
+        canvas.opaque = name == "opaque";
+        let window = window_at(&desk, &mut canvas.app, name, (x, 50.), canvas.size, BLUE);
+        (canvas, window, Vec::new())
+    });
     for _ in 0..3 {
-        canvas.commit(&window.surface, &[EVERYWHERE]);
-        rest(&desk);
+        for (canvas, window, old) in &mut windows {
+            window.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            old.push(canvas.send(&window.surface));
+            rest(&desk);
+        }
     }
     let buffers = || desk.report().copies[0].vulkan.as_ref().unwrap().buffers;
-    assert!(buffers() > 1);
-    drop((canvas, window));
-    // Ours is left for the next one. Before a picture that no display shows is thrown away, and all else with it.
-    for _ in 0..20 {
-        desk.advance(ms(100));
-        std::thread::sleep(ms(5));
-    }
-    assert_eq!(buffers(), 1);
+    assert_eq!(buffers(), 3, "one for each format, and the one that the other GPU reads");
+    let [opaque, (mut canvas, window, old)] = windows;
+    drop(opaque);
+    (0..4).for_each(|_| rest(&desk));
+    assert_eq!(buffers(), 2, "the other window still goes through its own");
+    // It goes by Vulkan as it is from now on.
+    desk.control(&Command::Unlisted(9));
+    canvas.commit(&window.surface, &[EVERYWHERE]);
+    old.iter().for_each(WlBuffer::destroy);
+    canvas.app.sync();
+    (0..4).for_each(|_| rest(&desk));
+    assert_eq!(buffers(), 2, "the window's own, and the one that the other GPU reads");
 }
 
 /// Looks until the window is so on the two displays. The thread is waited for by the clock on the wall.
@@ -395,6 +698,89 @@ fn a_gpu_that_hangs_in_a_copy_holds_no_window_for_long() {
         canvas.change([50, 60, 400, 70], 0xff00_80ff);
         canvas.commit(&window.surface, &[[50, 60, 400, 70]]);
         until(&desk, "the next one is on both", || wrong(&desk, &canvas) == [0, 0]);
+    }
+}
+
+/// The thread is given up, and may read the buffer as long as it has not ended.
+#[test]
+fn a_buffer_goes_back_to_its_client_only_when_the_gpu_that_hangs_is_done_with_it() {
+    for hangs in [0, 1] {
+        let (desk, mut canvas, window) = over_a_border();
+        // The thread knows both GPUs from now on, and hangs with the next picture.
+        canvas.commit(&window.surface, &[EVERYWHERE]);
+        rest(&desk);
+        desk.control(&Command::HangUploads(Some(hangs)));
+        let sent = [0xff20_c040, 0xffc0_4020, 0xff40_20c0].map(|colour| {
+            canvas.change([0, 0, 800, 600], colour);
+            window.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            let buffer = canvas.send(&window.surface);
+            until(&desk, "the display of the other GPU has the picture", || wrong(&desk, &canvas)[0] == 0);
+            buffer
+        });
+        rest(&desk);
+        assert_eq!([0, 1].map(|at| canvas.has_back(&sent[at])), [false, true], "{hangs}");
+        desk.control(&Command::HangUploads(None));
+        until(&desk, "both have it when the GPU goes on", || wrong(&desk, &canvas) == [0, 0]);
+        let canvas = std::cell::RefCell::new(canvas);
+        until(&desk, "the thread has ended", || canvas.borrow_mut().has_back(&sent[0]));
+    }
+}
+
+/// Of two pictures of such a surface that count with the same commit of its parent, the first one is never seen and goes back
+/// with it.
+#[test]
+fn a_buffer_of_a_part_of_a_window_waits_for_the_gpu_that_hangs_too() {
+    for [is_late, is_counted] in [[false, false], [true, false], [false, true], [true, true]] {
+        let (desk, mut canvas, window) = over_a_border();
+        let child = canvas.app.surface();
+        let _place = canvas.app.subcompositor.get_subsurface(&child, &window.surface, &canvas.app.handle, ());
+        let send = |canvas: &mut Canvas, colour| {
+            canvas.change([0, 0, 800, 600], colour);
+            child.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            canvas.send(&child)
+        };
+        for colour in [0xff10_2030, 0xff30_2010] {
+            send(&mut canvas, colour);
+            window.surface.commit();
+            canvas.app.sync();
+            rest(&desk);
+        }
+        assert_eq!(wrong(&desk, &canvas), [0, 0]);
+
+        let mut other = Canvas::new(&desk, Memory::Ordinary, (640, 480));
+        let beside = window_at(&desk, &mut other.app, "other", (100., 150.), other.size, BLUE);
+        let mut goes_on = |colour: u32| {
+            other.change([0, 0, 640, 480], colour);
+            other.commit(&beside.surface, &[EVERYWHERE]);
+            until(&desk, "the other window goes on", || desk.capture(1).at(200, 300) == rgba(colour));
+        };
+        desk.control(&Command::HangUploads(Some(0)));
+        let first = send(&mut canvas, 0xff20_c040);
+        if is_late {
+            goes_on(0xff80_8080);
+        }
+        if is_counted {
+            window.surface.commit();
+            canvas.app.sync();
+        }
+        if is_late && is_counted {
+            until(&desk, "it is seen without the other GPU", || wrong(&desk, &canvas)[0] == 0);
+        }
+        let _second = send(&mut canvas, 0xffc0_4020);
+        window.surface.commit();
+        canvas.app.sync();
+        std::thread::sleep(ms(1100));
+        goes_on(0xff90_9090);
+        rest(&desk);
+        let case = format!("given up before the second: {is_late}, with a commit of its own: {is_counted}");
+        if is_counted {
+            until(&desk, "the second is seen without the other GPU", || wrong(&desk, &canvas)[0] == 0);
+        }
+        assert!(!canvas.has_back(&first), "{case}");
+        desk.control(&Command::HangUploads(None));
+        until(&desk, "the last picture is on both", || wrong(&desk, &canvas) == [0, 0]);
+        let canvas = std::cell::RefCell::new(canvas);
+        until(&desk, "the thread has ended", || canvas.borrow_mut().has_back(&first));
     }
 }
 

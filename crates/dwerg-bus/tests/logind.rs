@@ -20,6 +20,7 @@ use dwerg_comp::{
     backend::headless::Headless,
     bus::{Bus, End, Needs, Sleep},
     input::HandEvent,
+    lock::Why,
 };
 use dwerg_settings::{Origin, Settings};
 use dwerg_test::{ScriptedClient, program};
@@ -107,10 +108,22 @@ struct Asked {
     restarts: Arc<Mutex<u32>>,
     /// logind thinks about that one until this is false.
     thinks: Arc<Mutex<bool>>,
-    stops: Arc<Mutex<Vec<(String, String)>>>,
+    stops: Arc<Mutex<Vec<Stop>>>,
+    stop_reply: Arc<Mutex<StopReply>>,
+    /// What the inhibitors of all users hold off.
+    blocks: Arc<Mutex<&'static str>>,
 }
 
 impl Asked {
+    fn check_stop(&self) {
+        let stops = self.stops.lock().unwrap();
+        let [stop] = &stops[..] else { panic!("expected one stop job, got {stops:?}") };
+        assert_eq!(stop.unit, "graphical-session.target");
+        assert_eq!(stop.mode, "replace");
+        assert!(stop.expects_reply, "the caller did not ask for a job path");
+        assert!(stop.known, "systemd could not identify the caller");
+    }
+
     /// How many inhibitors for this are held.
     fn held(&self, what: &str, mode: &str) -> usize {
         let mut all = self.inhibitors.lock().unwrap();
@@ -130,12 +143,44 @@ impl Asked {
     }
 }
 
+#[derive(Debug)]
+struct Stop {
+    unit: String,
+    mode: String,
+    expects_reply: bool,
+    known: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+enum StopReply {
+    #[default]
+    Accept,
+    Refuse,
+    Silent,
+}
+
 struct Systemd(Asked);
 
 #[interface(name = "org.freedesktop.systemd1.Manager")]
 impl Systemd {
-    fn stop_unit(&self, unit: String, mode: String) {
-        self.0.stops.lock().unwrap().push((unit, mode));
+    async fn stop_unit(
+        &self,
+        unit: String,
+        mode: String,
+        #[zbus(connection)] bus: &Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<OwnedObjectPath> {
+        let sender = header.sender().unwrap().clone();
+        let names = fdo::DBusProxy::new(bus).await.unwrap();
+        let known = names.get_connection_unix_user(sender.into()).await.is_ok();
+        let expects_reply = !header.primary().flags().contains(zbus::message::Flags::NoReplyExpected);
+        self.0.stops.lock().unwrap().push(Stop { unit, mode, expects_reply, known });
+        let reply = *self.0.stop_reply.lock().unwrap();
+        match reply {
+            StopReply::Accept => Ok("/org/freedesktop/systemd1/job/1".try_into().unwrap()),
+            StopReply::Refuse => Err(fdo::Error::AccessDenied("no".into())),
+            StopReply::Silent => std::future::pending().await,
+        }
     }
 }
 
@@ -189,6 +234,11 @@ impl Manager {
 
     fn power_off(&self, _interactive: bool) {
         *self.0.ends.lock().unwrap() += 1;
+    }
+
+    #[zbus(property)]
+    fn block_inhibited(&self) -> &str {
+        *self.0.blocks.lock().unwrap()
     }
 
     #[zbus(property(emits_changed_signal = "false"))]
@@ -258,8 +308,22 @@ impl Logind {
         async_io::block_on(Manager::prepare_for_sleep(&emitter, start)).unwrap();
     }
 
+    /// Somebody takes an inhibitor for this, or lets go of it.
+    fn blocks(&self, what: &'static str) {
+        *self.asked.blocks.lock().unwrap() = what;
+        async_io::block_on(async {
+            let manager = self.bus.object_server().interface::<_, Manager>(MANAGER).await.unwrap();
+            manager.get().await.block_inhibited_changed(manager.signal_emitter()).await.unwrap();
+        });
+    }
+
     fn hints(&self) -> Vec<bool> {
         self.hints.lock().unwrap().clone()
+    }
+
+    /// Ends without another word, as a program does that stops.
+    fn ends(self) {
+        async_io::block_on(self.bus.close()).unwrap();
     }
 }
 
@@ -344,7 +408,7 @@ impl Machine {
     /// A key locks, and the user gets in again.
     fn works_alone(&mut self) {
         let begin = Instant::now();
-        self.compositor.state().lock();
+        self.compositor.state().lock(Why::Key);
         assert!(self.compositor.state().is_locked() && begin.elapsed() < Duration::from_millis(500));
         self.until("it is seen", |compositor| compositor.state().shows_lock());
         self.unlock();
@@ -390,7 +454,7 @@ fn a_session_without_the_displays_says_that_it_is_locked_and_comes_back_with_the
     // Asked before it hears that the displays are gone, or after.
     for (round, first) in [true, false].into_iter().enumerate() {
         if first {
-            machine.compositor.state().lock();
+            machine.compositor.state().lock(Why::Key);
             assert!(!machine.compositor.state().shows_lock());
             away(&mut machine, true);
         } else {
@@ -447,7 +511,7 @@ fn a_bus_that_dies_is_found_again_and_told_what_is_so_then() {
     machine.until("it is there", |_| logind.hints() == [false]);
     drop(daemon);
     machine.works_alone();
-    machine.compositor.state().lock();
+    machine.compositor.state().lock(Why::Key);
     let _daemon = Daemon::start(machine.dir.path());
     let logind = Logind::start(machine.dir.path());
     machine.until("the hint is set", |_| logind.hints().last() == Some(&true));
@@ -771,7 +835,7 @@ fn a_window_that_fills_the_screen_behind_the_lock_does_not_keep_the_machine_awak
             let call = bus.call_method(Some(name), "/org/gnome/SessionManager", Some(name), "Inhibit", &body);
             async_io::block_on(call).unwrap();
         }
-        machine.compositor.state().lock();
+        machine.compositor.state().lock(Why::Key);
         if asks {
             let begin = Instant::now();
             machine.until("nothing comes of that", |_| begin.elapsed() > Duration::from_secs(4));
@@ -780,6 +844,138 @@ fn a_window_that_fills_the_screen_behind_the_lock_does_not_keep_the_machine_awak
         }
         machine.until("it is to sleep", |_| suspends() > 0);
     }
+}
+
+#[test]
+fn an_idle_inhibitor_of_loginds_keeps_the_machine_awake_while_the_session_is_not_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    // Somebody had it before the session was there.
+    logind.blocks("sleep:idle");
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    let suspends = || *logind.asked.suspends.lock().unwrap();
+    let waits = |machine: &mut Machine, time| {
+        let begin = Instant::now();
+        machine.until("the time is over", |_| begin.elapsed() > Duration::from_millis(time));
+    };
+    waits(&mut machine, 500);
+    let toml = "[power]\nsuspend-plugged = 2\nsuspend-battery = 2";
+    let (settings, mistakes) = Settings::from_layers([(Origin::User, toml.to_owned())], &Settings::default());
+    assert!(mistakes.is_empty());
+    machine.compositor.state().set_settings(settings);
+    waits(&mut machine, 4000);
+    assert_eq!(suspends(), 0, "it is held");
+    assert!(!machine.compositor.state().is_locked());
+    logind.blocks("sleep:handle-power-key");
+    machine.until("it is to sleep", |_| suspends() > 0);
+    assert!(machine.compositor.state().is_locked());
+    logind.blocks("idle");
+    waits(&mut machine, 500);
+    let before = suspends();
+    machine.until("it is to sleep behind the lock", |_| suspends() > before);
+}
+
+/// Has the time without a hand lock the session after a second, which is where an idle inhibitor is seen from outside.
+fn locks_soon(machine: &mut Machine) {
+    let (settings, mistakes) =
+        Settings::from_layers([(Origin::User, "[power]\nscreen-off = 1".to_owned())], &Settings::default());
+    assert!(mistakes.is_empty());
+    machine.compositor.state().set_settings(settings);
+}
+
+fn stays_unlocked(machine: &mut Machine) {
+    let begin = Instant::now();
+    machine.until("the time is over", |_| begin.elapsed() > Duration::from_secs(3));
+    assert!(!machine.compositor.state().is_locked(), "it is held");
+}
+
+#[test]
+fn the_idle_inhibitors_of_a_logind_end_with_it_and_those_of_the_next_one_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let first = Logind::start(dir.path());
+    first.blocks("idle");
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("it holds up sleep", |_| first.asked.holds_up_sleep());
+    machine.rests();
+    locks_soon(&mut machine);
+    stays_unlocked(&mut machine);
+    // Neither of the two says that anything has changed.
+    first.ends();
+    let next = Logind::start(machine.dir.path());
+    machine.until("nothing holds it any more", |compositor| compositor.state().is_locked());
+    next.blocks("sleep:idle");
+    machine.rests();
+    machine.unlock();
+    stays_unlocked(&mut machine);
+    next.blocks("sleep");
+    machine.until("it is let go", |compositor| compositor.state().is_locked());
+}
+
+#[test]
+fn a_logind_that_does_not_answer_at_first_is_asked_again_for_its_idle_inhibitors() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let server = logind.bus.object_server();
+    async_io::block_on(server.remove::<fdo::Properties, _>(MANAGER)).unwrap();
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    machine.rests();
+    assert!(async_io::block_on(server.at(MANAGER, fdo::Properties)).unwrap());
+    logind.blocks("idle");
+    // The pause before the second time.
+    let begin = Instant::now();
+    machine.until("it is asked again", |_| begin.elapsed() > Duration::from_secs(2));
+    locks_soon(&mut machine);
+    stays_unlocked(&mut machine);
+    logind.blocks("");
+    machine.until("it is let go", |compositor| compositor.state().is_locked());
+}
+
+#[test]
+fn the_log_says_what_locked_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let log = dir.path().join("log");
+    let writes = Arc::new(std::fs::File::create(&log).unwrap());
+    let writes = tracing_subscriber::fmt().with_ansi(false).with_writer(writes).finish();
+    let _writes = tracing::subscriber::set_default(writes);
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    let set = |machine: &mut Machine, toml: &str| {
+        let (settings, mistakes) = Settings::from_layers([(Origin::User, toml.to_owned())], &Settings::default());
+        assert!(mistakes.is_empty());
+        machine.compositor.state().set_settings(settings);
+    };
+    let locked = |compositor: &mut Compositor| compositor.state().is_locked();
+
+    (0..2).for_each(|_| machine.compositor.state().lock(Why::Key));
+    machine.unlock();
+    logind.signal(true);
+    machine.until("logind locks", locked);
+    machine.unlock();
+    Locks::start(&mut machine).call("Lock", &()).unwrap();
+    machine.until("a program locks", locked);
+    machine.unlock();
+    set(&mut machine, "[power]\nlid = \"lock\"");
+    machine.compositor.state().lid_moved(true);
+    machine.until("the lid locks", locked);
+    machine.compositor.state().lid_moved(false);
+    machine.unlock();
+    logind.sleeps(true);
+    machine.until("sleep locks", locked);
+    logind.sleeps(false);
+    machine.unlock();
+    set(&mut machine, "[power]\nscreen-off = 1");
+    machine.until("the time without a hand locks", locked);
+
+    let log = std::fs::read_to_string(log).unwrap();
+    let why = log.lines().filter_map(|line| Some(line.split_once("the session is locked reason=")?.1));
+    assert_eq!(why.collect::<Vec<_>>(), ["Key", "Logind", "Bus", "Lid", "Sleep", "Idle"], "{log}");
 }
 
 #[test]
@@ -797,8 +993,35 @@ fn logout_stops_the_graphical_session_once_and_keeps_its_display() {
     assert!(machine.compositor.state().shows_lock());
     machine.compositor.state().end_session(End::LogOut);
     machine.rests();
-    assert_eq!(*logind.asked.stops.lock().unwrap(), [("graphical-session.target".to_owned(), "replace".to_owned())]);
+    logind.asked.check_stop();
     assert_eq!(*logind.asked.ends.lock().unwrap(), 0);
+}
+
+fn logout_without_a_stop_job(reply: StopReply) {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    *logind.asked.stop_reply.lock().unwrap() = reply;
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("the session is there", |_| logind.hints() == [false]);
+    let begin = Instant::now();
+    machine.compositor.state().end_session(End::LogOut);
+    machine.until("the manager heard", |_| !logind.asked.stops.lock().unwrap().is_empty());
+    machine.rests();
+    assert!(machine.compositor.state().shows_lock());
+    machine.compositor.run().unwrap();
+    assert!(begin.elapsed() >= Duration::from_secs(10));
+    logind.asked.check_stop();
+}
+
+#[test]
+fn logout_ends_after_a_refused_stop_unit() {
+    logout_without_a_stop_job(StopReply::Refuse);
+}
+
+#[test]
+fn logout_ends_after_an_unanswered_stop_unit() {
+    logout_without_a_stop_job(StopReply::Silent);
 }
 
 #[test]
@@ -867,7 +1090,7 @@ fn the_last_picture_has_no_bus() {
         // Before it runs its own program it has the compositor's.
         all.contains("DWERG_LOCK_WAIT").then(|| all.split('\0').any(|one| one == "DBUS_SESSION_BUS_ADDRESS=disabled:"))
     };
-    machine.compositor.state().lock();
+    machine.compositor.state().lock(Why::Key);
     machine.until("the lock is there", |compositor| bus(compositor) == Some(false));
     machine.compositor.state().end_session(End::LogOut);
     machine.until("the picture is there", |compositor| bus(compositor) == Some(true));
@@ -879,7 +1102,7 @@ fn a_refused_restart_never_unlocks_a_locked_session() {
     let _daemon = Daemon::start(dir.path());
     let logind = Logind::start(dir.path());
     let mut machine = Machine::start(dir, Some("7"));
-    machine.compositor.state().lock();
+    machine.compositor.state().lock(Why::Key);
     machine.until("the lock is there", |compositor| compositor.state().lock_pid().is_some());
     machine.compositor.state().end_session(End::Restart);
     let clock = machine.compositor.state().lock_pid();

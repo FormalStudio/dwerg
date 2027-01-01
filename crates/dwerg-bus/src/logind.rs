@@ -3,18 +3,27 @@
 
 use std::{
     cell::Cell,
-    sync::{PoisonError, atomic::Ordering},
+    future::{pending, poll_fn},
+    pin::Pin,
+    sync::{Arc, PoisonError, atomic::Ordering},
 };
 
-use dwerg_comp::bus::{News, Sleep, Teller};
+use async_io::Timer;
+use dwerg_comp::{
+    bus::{News, Sleep, Teller},
+    lock::Why,
+};
 use zbus::{
     Connection,
-    export::ordered_stream::OrderedStreamExt,
+    export::{futures_core::Stream, ordered_stream::OrderedStreamExt},
+    fdo::DBusProxy,
     proxy,
     zvariant::{OwnedFd, OwnedObjectPath},
 };
 
-use crate::{Facts, first, forget, woken};
+use crate::{AGAIN, Facts, first, forget, names::REST, woken};
+
+const LOGIND: &str = "org.freedesktop.login1";
 
 #[proxy(
     interface = "org.freedesktop.login1.Manager",
@@ -45,6 +54,10 @@ trait Manager {
     /// Whether it is between the two signals of [`Self::prepare_for_sleep`].
     #[zbus(property(emits_changed_signal = "false"))]
     fn preparing_for_sleep(&self) -> zbus::Result<bool>;
+
+    /// What the inhibitors of all users hold off for as long as somebody has them, with colons between: `sleep:idle`.
+    #[zbus(property)]
+    fn block_inhibited(&self) -> zbus::Result<String>;
 
     /// True before the machine sleeps, and false when it is awake again or did not sleep after all.
     #[zbus(signal)]
@@ -89,6 +102,53 @@ async fn inhibit(manager: &ManagerProxy<'_>, what: &str, why: &str, mode: &str) 
     taken.inspect_err(|error| tracing::warn!("logind gives no inhibitor for {what}: {error}")).ok()
 }
 
+fn gone() -> zbus::Error {
+    zbus::Error::InputOutput(Arc::new(std::io::ErrorKind::BrokenPipe.into()))
+}
+
+/// Passes on whether somebody has an inhibitor against `idle`, over every logind that there is. Ends like [`serve`].
+async fn hears_of_idle(bus: &Connection, teller: &Teller) -> zbus::Result<()> {
+    let names = DBusProxy::new(bus).await?;
+    let mut owners = names.receive_name_owner_changed_with_args(&[(0, LOGIND)]).await?;
+    let mut is_there = names.name_has_owner(LOGIND.try_into()?).await?;
+    let told = Cell::new(false);
+    let tell = |held| told.replace(held) == held || teller.tell(News::IdleHeld(held));
+    loop {
+        let owner = async { owners.next().await.map(Some).ok_or_else(gone) };
+        let hears = async {
+            if !is_there {
+                return if tell(false) { pending().await } else { Ok(None) };
+            }
+            let mut wait = AGAIN[0];
+            while let Err(error) = hears_of_idle_from_one(bus, tell).await {
+                if wait == AGAIN[0] {
+                    tracing::warn!("logind does not say what its inhibitors hold off: {error}");
+                }
+                if !tell(false) {
+                    return Ok(None);
+                }
+                Timer::after(wait).await;
+                wait = AGAIN[1].min(wait * 2);
+            }
+            Ok(None)
+        };
+        let Some(change) = first(owner, hears).await? else { return Ok(()) };
+        is_there = change.args()?.new_owner().is_some();
+    }
+}
+
+/// The same for the logind that is there now, until it does not answer. A proxy keeps what it heard from one that has been
+/// replaced, and hears nothing more once its first read has failed, so each time takes a new one.
+async fn hears_of_idle_from_one(bus: &Connection, tell: impl Fn(bool) -> bool) -> zbus::Result<()> {
+    let manager = ManagerProxy::new(bus).await?;
+    let mut changes = manager.receive_block_inhibited_changed().await;
+    while tell(manager.block_inhibited().await?.split(':').any(|what| what == "idle")) {
+        Timer::after(REST).await;
+        poll_fn(|cx| Pin::new(&mut changes).poll_next(cx)).await.ok_or_else(gone)?;
+    }
+    Ok(())
+}
+
 /// Passes on what the session `id` is asked and that the machine sleeps, and says there what the compositor has to say. Ends
 /// when the bus does, or without an error when the compositor has gone.
 pub async fn serve(
@@ -98,7 +158,6 @@ pub async fn serve(
     teller: &Teller,
     mut works: impl FnMut(),
 ) -> zbus::Result<()> {
-    let gone = || zbus::Error::InputOutput(std::sync::Arc::new(std::io::ErrorKind::BrokenPipe.into()));
     let manager = ManagerProxy::new(bus).await?;
     let session = SessionProxy::builder(bus).path(manager.get_session(id).await?)?.build().await?;
     let mut asked = session.receive_lock().await?;
@@ -115,7 +174,7 @@ pub async fn serve(
     let locks = async {
         while asked.next().await.is_some() {
             tracing::info!("logind asks for the lock");
-            if !teller.tell(News::Lock) {
+            if !teller.tell(News::Lock(Why::Logind)) {
                 return Ok(());
             }
         }
@@ -197,6 +256,6 @@ pub async fn serve(
             }
         }
     };
-    let hears = first(locks, first(nights, tells_of_sleep));
+    let hears = first(first(locks, hears_of_idle(bus, teller)), first(nights, tells_of_sleep));
     first(hears, first(tells, first(sends_to_sleep, turns_off))).await
 }

@@ -395,6 +395,7 @@ fn screenshot_keys_follow_live_bindings_with_and_without_print() {
         (&[99][..], "screenshot"),
         (&[42, 99], "screenshot-screen"),
         (&[56, 99], "screenshot-window"),
+        (&[CTRL, 56, 42, 19], "record"),
         (&[SUPER, CTRL, 4], "screenshot-screen"),
         (&[SUPER, CTRL, 5], "screenshot"),
         (&[SUPER, CTRL, 6], "screenshot-window"),

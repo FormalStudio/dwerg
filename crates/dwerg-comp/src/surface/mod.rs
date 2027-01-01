@@ -15,9 +15,9 @@ use std::{
     time::Duration,
 };
 
-use dwerg_layout::{OutputId, Point, Rect, Size};
+use dwerg_layout::{OutputId, Point, Rect, Size, WindowId};
 use dwerg_render::{DeviceId, Picture};
-use dwerg_scene::{Content, ContentId, Node, NodeId};
+use dwerg_scene::{Content, ContentId, Node, NodeId, RectValue};
 use smithay::{
     backend::renderer::{
         ContextId, Renderer as _,
@@ -264,6 +264,19 @@ impl Surfaces {
         self.trees.iter().any(|tree| tree.root == *root)
     }
 
+    /// Whether the surfaces of a tree are in the scene with the places and sizes they have now.
+    fn is_laid(&self, root: &WlSurface) -> bool {
+        let Some(tree) = self.trees.iter().find(|tree| tree.root == *root) else { return false };
+        let now = corners(root);
+        now.len() == tree.surfaces.len()
+            && now.iter().zip(&tree.surfaces).all(|((surface, at), shown)| {
+                let size = with_renderer_surface_state(surface, |state| state.view()).flatten();
+                let size = size.map(|view| size_of(surface, view.dst));
+                let rect = size.map(|size| Rect::new(f64::from(at.x), f64::from(at.y), size.width, size.height));
+                *surface == shown.surface && rect == Some(shown.rect)
+            })
+    }
+
     fn tree(&mut self, root: &WlSurface) -> Option<&mut Tree> {
         self.trees.iter_mut().find(|tree| tree.root == *root)
     }
@@ -493,21 +506,7 @@ impl State {
         let Some(tree) = self.surfaces.tree(root) else { return };
         let whole = tree.pieces.is_none();
         let (parent, old) = (tree.node, std::mem::take(&mut tree.surfaces));
-        let mut found: Vec<(WlSurface, smithay::utils::Point<i32, Logical>)> = Vec::new();
-        with_surface_tree_upward(
-            root,
-            smithay::utils::Point::default(),
-            |surface, states, at| match offset(states).filter(|_| surface.alive()) {
-                Some(by) => TraversalAction::DoChildren(*at + by),
-                None => TraversalAction::SkipChildren,
-            },
-            |surface, states, at| {
-                if let Some(by) = offset(states).filter(|_| surface.alive()) {
-                    found.push((surface.clone(), *at + by));
-                }
-            },
-            |_, _, _| true,
-        );
+        let found = corners(root);
         #[allow(clippy::mutable_key_type, reason = "its hash is made of its number")]
         let mut old: HashMap<_, _> =
             old.into_iter().map(|shown| (shown.surface, (shown.node, shown.content, shown.commit))).collect();
@@ -699,7 +698,7 @@ impl State {
         })
         .flatten()?;
         let source = Rect::new(view.src.loc.x, view.src.loc.y, view.src.size.w, view.src.size.h);
-        let size = of_x11::shrunk(Size::new(f64::from(view.dst.w), f64::from(view.dst.h)), points(surface));
+        let size = size_of(surface, view.dst);
         Some(Imported { pictures, commit: whole.then_some(commit), damage, source, size })
     }
 
@@ -733,6 +732,41 @@ impl State {
             shown(state, texture, context)
         })
         .flatten()
+    }
+
+    fn place_of_tree(&self, root: &WlSurface) -> Option<RectValue> {
+        Some(self.scene.node(self.surfaces.tree_node(root)?)?.rect.clone())
+    }
+
+    /// The outputs that a commit in a window concerns, when it left every surface of it where it was. None when others can
+    /// look different as well. One that is drawn without need takes this thread into the driver of its GPU, which can hold
+    /// it for as long as another program has that driver busy.
+    fn only_shown_on(&self, root: &WlSurface, lay: Option<RectValue>) -> Option<Vec<OutputId>> {
+        let id = self.xdg.window(root)?;
+        let lies = lay.is_some() && lay == self.place_of_tree(root);
+        let is_in_preview = || self.surfaces.trees.iter().any(|tree| tree.root == *root && !tree.previews.is_empty());
+        if !lies || !self.surfaces.is_laid(root) || self.desktop.has_overview() || is_in_preview() {
+            return None;
+        }
+        let shown = Some(self.shown_on(root)).filter(|outputs| !outputs.is_empty())?;
+        let is_taken = |output: &OutputId| self.zoom_of(*output) > 1. || self.wants_capture(*output);
+        let is_more = |output: &OutputId| !shown.contains(output) && is_taken(output) && self.is_on(root, id, *output);
+        let more: Vec<_> = self.outputs.ids().into_iter().filter(is_more).collect();
+        Some([shown, more].concat())
+    }
+
+    /// Whether an output has a part of a window, also one that its frame leaves out.
+    fn is_on(&self, root: &WlSurface, id: WindowId, output: OutputId) -> bool {
+        let Some(screen) = self.outputs.rect(output) else { return false };
+        let whole = self.desktop.layout().window(id).map(|window| window.rect);
+        let tree = self.surfaces.trees.iter().find(|tree| tree.root == *root);
+        let parts = tree.into_iter().flat_map(|tree| &tree.surfaces).filter_map(|shown| {
+            let corner = self.surface_corner(&shown.surface)?;
+            Some(Rect::new(corner.x, corner.y, shown.rect.width, shown.rect.height))
+        });
+        // A recording of the window itself is made with the display of its workspace, wherever it lies.
+        let is_recorded_with = || self.is_captured(root) && self.window_output(id) == Some(output);
+        is_recorded_with() || whole.into_iter().chain(parts).any(|part| part.meets(screen))
     }
 
     /// Sees to the callback of a tree that no output shows.
@@ -770,6 +804,31 @@ impl State {
             |_, _, ()| true,
         );
     }
+}
+
+/// The surfaces of a tree that have a picture, the lowest first, and where they are from the corner of the root.
+fn corners(root: &WlSurface) -> Vec<(WlSurface, smithay::utils::Point<i32, Logical>)> {
+    let mut found = Vec::new();
+    with_surface_tree_upward(
+        root,
+        smithay::utils::Point::default(),
+        |surface, states, at| match offset(states).filter(|_| surface.alive()) {
+            Some(by) => TraversalAction::DoChildren(*at + by),
+            None => TraversalAction::SkipChildren,
+        },
+        |surface, states, at| {
+            if let Some(by) = offset(states).filter(|_| surface.alive()) {
+                found.push((surface.clone(), *at + by));
+            }
+        },
+        |_, _, _| true,
+    );
+    found
+}
+
+/// The size of a surface on the desktop.
+fn size_of(surface: &WlSurface, size: smithay::utils::Size<i32, Logical>) -> Size {
+    of_x11::shrunk(Size::new(f64::from(size.w), f64::from(size.h)), points(surface))
 }
 
 /// Where a surface is from its parent, or none while it has no picture.
@@ -832,6 +891,7 @@ impl CompositorHandler for State {
             matches!(attributes.current().buffer, Some(BufferAssignment::NewBuffer(_)))
         });
         on_commit_buffer_handler::<Self>(surface);
+        self.keep_from_clients(surface);
         self.simplify_regions(surface);
         self.note_commit(surface);
         self.note_drawn(surface);
@@ -842,6 +902,7 @@ impl CompositorHandler for State {
             return;
         }
         let root = root_of(surface);
+        let lay = self.place_of_tree(&root);
         if root == *surface && self.commit_shell(&root, draws) {
             self.frame_soon(&root);
         } else {
@@ -858,11 +919,17 @@ impl CompositorHandler for State {
             // It can have become a game.
             self.tell_feedback(&root);
         }
+        if draws {
+            self.note_panel(&root);
+        }
         if root != *surface && self.waits_for_game(&root) {
             return;
         }
         self.refresh_pointer();
-        self.redraw_all();
+        match self.only_shown_on(&root, lay) {
+            Some(outputs) => outputs.into_iter().for_each(|output| self.redraw(output)),
+            None => self.redraw_all(),
+        }
     }
 
     fn subsurface_destroyed(&mut self, _: &WlSurface, parent: &WlSurface) {

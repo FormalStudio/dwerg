@@ -16,10 +16,10 @@ use smithay::{
     },
     reexports::{
         wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags,
-        wayland_server::{Client, Resource as _, protocol::wl_surface::WlSurface},
+        wayland_server::{Client, Resource as _, Weak, protocol::wl_surface::WlSurface},
     },
     wayland::{
-        compositor::{TraversalAction, with_surface_tree_upward},
+        compositor::{TraversalAction, with_states, with_surface_tree_upward},
         dmabuf::{
             DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
             SurfaceDmabufFeedbackState,
@@ -41,9 +41,15 @@ pub(super) struct Buffers {
     everybody: Option<DmabufGlobal>,
     /// What games and Xwayland see.
     games: Option<DmabufGlobal>,
+    /// Those from before all GPUs were gone, and whether each was for games. Nobody new sees them, but who has bound one keeps
+    /// asking through it, and is told what it was told last until there is a GPU again. Smithay has no way to offer one of them
+    /// again.
+    former: Vec<(DmabufGlobal, bool)>,
+    /// The surfaces that were told something of their own, which Smithay says again to whoever asks for it again.
+    asked: Vec<Weak<WlSurface>>,
     gpus: Vec<Gpu>,
-    /// The kinds of pixels that the globals were made with. A client is ended for a buffer of any other, so nothing is told
-    /// of those, also when a GPU comes later that reads more.
+    /// The kinds of pixels that the first globals were made with, and each one after them. A client is ended for a buffer of any
+    /// other, so nothing is told of those, also when a GPU comes later that reads more.
     codes: HashSet<Fourcc>,
     /// What was made for windows so far: for a GPU to draw with, one to show it, the output that it fills, and whether it is
     /// for Xwayland.
@@ -56,10 +62,16 @@ impl Buffers {
             state: DmabufState::new(),
             everybody: None,
             games: None,
+            former: Vec::new(),
+            asked: Vec::new(),
             gpus: Vec::new(),
             codes: HashSet::new(),
             made: HashMap::new(),
         }
+    }
+
+    fn is_for_games(&self, global: &DmabufGlobal) -> bool {
+        self.games == Some(*global) || self.former.contains(&(*global, true))
     }
 }
 
@@ -79,44 +91,91 @@ fn maker(gpus: &[Gpu], game: bool, format: Format) -> Option<&Gpu> {
     gpus.iter().find(|gpu| gpu.formats.contains(&format)).or(Some(offered))
 }
 
-/// The layouts for what is drawn on one GPU and shown by another, and those of them that a plane of that one takes.
-fn layouts(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Plane>, x11: bool) -> (FormatSet, Option<(Dev, FormatSet)>) {
+/// The layouts that an app is told of before all others: for which device, whether for its display, and which.
+type First = (Dev, TrancheFlags, FormatSet);
+
+fn is_named(format: &Format) -> bool {
+    format.modifier != Modifier::Invalid
+}
+
+/// The kinds of pixels that a GPU draws in some layout with a name, and none of these.
+fn lost(own: &Gpu, formats: &FormatSet) -> HashSet<Fourcc> {
+    let there: HashSet<Fourcc> = formats.iter().filter(|it| own.drawn.contains(it)).map(|it| it.code).collect();
+    own.drawn.iter().filter(|it| is_named(it) && !there.contains(&it.code)).map(|it| it.code).collect()
+}
+
+/// What an app on a GPU is told of the layouts that it shares with another one. NVIDIA's draws into none with its rows one
+/// after the other, and lists that one all the same. Told of nothing else, its Vulkan and Xwayland take a buffer in blocks, and
+/// name it a linear one or do not name it. So each kind of pixels that the GPU draws, and in none of the shared layouts, comes in
+/// all its own, and those that it draws in come first. The others stay, since not everybody draws by EGL.
+fn drawable(own: &Gpu, shared: &FormatSet) -> (FormatSet, Option<FormatSet>) {
+    let lost = lost(own, shared);
+    let more = own.formats.iter().filter(|it| is_named(it) && lost.contains(&it.code));
+    let all: FormatSet = shared.iter().chain(more).copied().collect();
+    let (first, others): (Vec<Format>, Vec<Format>) = all.iter().partition(|it| own.drawn.contains(it));
+    let is_choice = others.iter().any(|other| first.iter().any(|it| it.code == other.code));
+    (all, is_choice.then(|| first.into_iter().collect()))
+}
+
+/// The same with all that the GPU reads behind it. A program that makes its buffers in one of those alone is shown by a copy.
+fn with_all_else(own: &Gpu, offered: &FormatSet) -> (FormatSet, Option<FormatSet>) {
+    let others: Vec<_> = own.formats.iter().filter(|it| is_named(it) && !offered.contains(it)).collect();
+    let is_drawn = |it: &Format| own.drawn.contains(it);
+    let is_best = |it: &&Format| is_drawn(it) || !offered.iter().any(|other| other.code == it.code && is_drawn(other));
+    let first = offered.iter().filter(is_best).copied().collect();
+    (offered.iter().chain(others.iter().copied()).copied().collect(), (!others.is_empty()).then_some(first))
+}
+
+/// The layouts for what is drawn on one GPU and shown by another, and those of them that come first: what a plane of that one
+/// takes, or what the first one draws into.
+fn layouts(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Plane>, x11: bool) -> (FormatSet, Option<First>) {
     let both = |a: &FormatSet, b: &FormatSet| a.intersection(b).copied().collect::<FormatSet>();
     let is_some = |formats: &FormatSet| formats.iter().next().is_some();
     let named = |formats: &FormatSet| {
-        let named: FormatSet = formats.iter().filter(|it| it.modifier != Modifier::Invalid).copied().collect();
+        let named: FormatSet = formats.iter().filter(|it| is_named(it)).copied().collect();
         Some(named).filter(is_some)
     };
     if let Some(other) = shows.filter(|shows| shows.device != own.device) {
         // It is copied on the way, so no plane gets it as it is. Without a word on its layout nobody else can read it.
         let shared = named(&both(&own.formats, &other.formats));
-        // Xwayland has its buffers from GBM. When that makes none in the layouts it is told, it takes one in another layout
-        // and does not say in which.
-        let shared = shared.and_then(|shared| if x11 { named(&both(&shared, &own.drawn)) } else { Some(shared) });
-        return (shared.or_else(|| named(&own.formats)).unwrap_or_else(|| own.formats.clone()), None);
+        let Some(shared) = shared.or_else(|| named(&own.formats)) else { return (own.formats.clone(), None) };
+        let (mut all, mut first) = drawable(own, &shared);
+        // Xwayland has its buffers from GBM, and not all of them are drawn by EGL.
+        if x11 && !shared.iter().any(|it| own.drawn.contains(it)) {
+            let more = with_all_else(own, &all);
+            (all, first) = (more.0, more.1.or(first));
+        }
+        return (all, first.map(|first| (own.node, TrancheFlags::Sampling, first)));
     }
     // Each kind of pixels is also there without a word on its layout. Offered that, a driver takes one that suits itself,
     // so it is only offered for a plane that names no layouts at all.
     let direct = plane.map(|plane| {
         let all = both(&plane.formats, &own.formats);
-        (plane.node, named(&all).unwrap_or(all))
+        let all = named(&all).unwrap_or(all);
+        let lost = lost(own, &all);
+        let drawn = all.iter().filter(|it| !is_named(it) || !lost.contains(&it.code)).copied().collect();
+        // Xwayland leaves out a part that names another device than the main one, as the display's is where a chip of its own
+        // shows what the GPU draws.
+        (own.node, TrancheFlags::Scanout, drawn)
     });
-    (own.formats.clone(), direct.filter(|(_, formats)| is_some(formats)))
+    (own.formats.clone(), direct.filter(|(.., formats)| is_some(formats)))
 }
 
-/// What a global is made with: all that the GPU reads, and what only another one does, since a client is ended for a kind
-/// of pixels that is not in there, and one that turns out to be a game is told of the other GPU later.
-fn everything(own: &Gpu, gpus: &[Gpu]) -> FormatSet {
-    let is_own = |format: &Format| own.formats.iter().any(|own| own.code == format.code);
-    let others = gpus.iter().flat_map(|gpu| gpu.formats.iter()).filter(|format| !is_own(format));
-    own.formats.iter().chain(others).copied().collect()
+/// What a global is made with: all that the GPU reads, and the kinds of pixels that only another one does, here or gone, since
+/// a client is ended for one that is not in there. It can be told of the other GPU later.
+fn everything(own: &Gpu, gpus: &[Gpu], codes: &HashSet<Fourcc>) -> FormatSet {
+    let reads = |gpu: &Gpu, code: Fourcc| gpu.formats.iter().any(|format| format.code == code);
+    let others = gpus.iter().flat_map(|gpu| gpu.formats.iter()).filter(|format| !reads(own, format.code)).copied();
+    let gone = codes.iter().filter(|code| !gpus.iter().any(|gpu| reads(gpu, **code)));
+    let gone = gone.map(|code| Format { code: *code, modifier: Modifier::Invalid });
+    own.formats.iter().copied().chain(others).chain(gone).collect()
 }
 
 fn feedback(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Plane>, x11: bool) -> std::io::Result<DmabufFeedback> {
-    let (formats, direct) = layouts(own, shows, plane, x11);
+    let (formats, first) = layouts(own, shows, plane, x11);
     let mut feedback = DmabufFeedbackBuilder::new(own.node, formats);
-    if let Some((node, formats)) = direct {
-        feedback = feedback.add_preference_tranche(node, TrancheFlags::Scanout, formats, 4..=6);
+    if let Some((node, flags, formats)) = first {
+        feedback = feedback.add_preference_tranche(node, flags, formats, 4..=6);
     }
     feedback.build()
 }
@@ -143,7 +202,10 @@ impl State {
         let buffers = &mut self.protocols.buffers;
         buffers.made.clear();
         if gpus.is_empty() {
-            // Without a GPU there is no device to name.
+            if !std::mem::take(&mut buffers.gpus).is_empty() {
+                self.withdraw_buffers();
+            }
+            let buffers = &self.protocols.buffers;
             if buffers.everybody.is_none()
                 && let Some(formats) = self.readable()
             {
@@ -168,14 +230,15 @@ impl State {
         if old.len() == gpus.len() && !old.iter().zip(gpus).any(|(old, new)| differ(old, new)) {
             return self.tell_feedback_to_all();
         }
-        if old.is_empty()
+        // What was made without a GPU names none.
+        if buffers.games.is_none()
             && let Some(plain) = buffers.everybody.take()
         {
             buffers.state.disable_global::<Self>(&self.display, &plain);
         }
         for game in [false, true] {
             let Some(own) = own(&buffers.gpus, game) else { continue };
-            let all = DmabufFeedbackBuilder::new(own.node, everything(own, &buffers.gpus)).build();
+            let all = DmabufFeedbackBuilder::new(own.node, everything(own, &buffers.gpus, &buffers.codes)).build();
             let (all, made) = match all.and_then(|all| Ok((all, feedback(own, None, None, game)?))) {
                 Ok(both) => both,
                 Err(error) => {
@@ -189,9 +252,21 @@ impl State {
                 let state = &mut buffers.state;
                 state.create_global_with_filter_and_default_feedback::<Self, _>(&self.display, &all, sees)
             });
-            buffers.state.set_default_feedback(global, &made);
+            let former = buffers.former.iter().filter(|(_, of_games)| *of_games == game).map(|(global, _)| global);
+            former.chain([&*global]).for_each(|global| buffers.state.set_default_feedback(global, &made));
         }
         self.tell_feedback_to_all();
+    }
+
+    /// The last GPU is gone. Who comes now is offered none. Who was told of it hears nothing, since there is no way to say so: a
+    /// feedback has to name a device and a layout.
+    fn withdraw_buffers(&mut self) {
+        let buffers = &mut self.protocols.buffers;
+        let now = [(buffers.everybody.take(), false), (buffers.games.take(), true)];
+        for (global, game) in now.into_iter().filter_map(|(global, game)| Some((global?, game))) {
+            buffers.state.disable_global::<Self>(&self.display, &global);
+            buffers.former.push((global, game));
+        }
     }
 
     /// What the first renderer can read, or none when that is nothing.
@@ -202,8 +277,15 @@ impl State {
     }
 
     fn tell_feedback_to_all(&mut self) {
-        let roots: Vec<_> = self.surfaces.trees().map(|(root, _)| root.clone()).collect();
-        roots.iter().for_each(|root| self.tell_feedback(root));
+        let asked: Vec<_> = self.protocols.buffers.asked.iter().filter_map(|surface| surface.upgrade().ok()).collect();
+        for surface in &asked {
+            let Some(feedback) = self.feedback_for(&root_of(surface)) else { continue };
+            with_states(surface, |states| {
+                if let Some(told) = SurfaceDmabufFeedbackState::from_states(states) {
+                    told.set_feedback(&feedback);
+                }
+            });
+        }
     }
 
     /// A window can have become fullscreen, or a game.
@@ -267,7 +349,7 @@ impl DmabufHandler for State {
         let is_unnamed = dmabuf.node().is_none();
         if is_unnamed
             && buffers.gpus.len() > 1
-            && let Some(gpu) = maker(&buffers.gpus, buffers.games == Some(*global), dmabuf.format())
+            && let Some(gpu) = maker(&buffers.gpus, buffers.is_for_games(global), dmabuf.format())
         {
             dmabuf.set_node(DrmNode::from_dev_id(gpu.node).ok());
             readers.sort_by_key(|device| *device != gpu.device);
@@ -292,6 +374,9 @@ impl DmabufHandler for State {
     }
 
     fn new_surface_feedback(&mut self, surface: &WlSurface, _: &DmabufGlobal) -> Option<DmabufFeedback> {
+        let asked = &mut self.protocols.buffers.asked;
+        asked.retain(Weak::is_alive);
+        asked.push(surface.downgrade());
         self.feedback_for(&root_of(surface))
     }
 }
@@ -354,15 +439,16 @@ mod tests {
     fn a_window_on_the_screen_of_the_other_gpu_gets_the_layouts_that_both_read() {
         let apps = gpu(0, true, &[TILED, Modifier::Linear]);
         let other = gpu(1, false, &[BLOCKS, Modifier::Linear]);
-        let plane = Plane { node: 226 << 8, formats: formats(&[TILED, BLOCKS]) };
+        let plane = Plane { formats: formats(&[TILED, BLOCKS]) };
         let (here, direct) = layouts(&apps, Some(&apps), Some(&plane), false);
         assert_eq!(modifiers(&here), [TILED, Modifier::Linear]);
-        assert_eq!(direct.map(|(node, formats)| (node, modifiers(&formats))), Some((226 << 8, vec![TILED])));
+        let direct = direct.map(|(node, flags, formats)| (node, flags, modifiers(&formats)));
+        assert_eq!(direct, Some((apps.node, TrancheFlags::Scanout, vec![TILED])), "Xwayland reads no other device's");
         let any = |named: &[Modifier]| {
             let gpu = gpu(0, true, &[TILED, BLOCKS, Modifier::Invalid]);
             let all: Vec<_> = named.iter().copied().chain([Modifier::Invalid]).collect();
-            let plane = Plane { node: 226 << 8, formats: formats(&all) };
-            layouts(&gpu, Some(&gpu), Some(&plane), false).1.map(|(_, formats)| modifiers(&formats))
+            let plane = Plane { formats: formats(&all) };
+            layouts(&gpu, Some(&gpu), Some(&plane), false).1.map(|(.., formats)| modifiers(&formats))
         };
         assert_eq!(any(&[TILED]), Some(vec![TILED]), "the GPU would take blocks, which the plane does not show");
         assert_eq!(any(&[]), Some(vec![Modifier::Invalid]));
@@ -374,16 +460,96 @@ mod tests {
         assert_eq!(modifiers(&layouts(&apps, Some(&strange), None, false).0), [TILED], "at least it can draw");
     }
 
+    type Kind = (Fourcc, Modifier);
+
+    /// What a window is told that one GPU draws and another one shows: what comes first, and everything.
+    fn offered(own: &Gpu, shows: &Gpu) -> (Vec<Kind>, HashSet<Kind>) {
+        offered_to(false, own, shows)
+    }
+
+    fn offered_to(x11: bool, own: &Gpu, shows: &Gpu) -> (Vec<Kind>, HashSet<Kind>) {
+        let pair = |format: &Format| (format.code, format.modifier);
+        let (all, first) = layouts(own, Some(shows), None, x11);
+        let first = first.map(|(node, flags, first)| {
+            assert_eq!((node, flags), (own.node, TrancheFlags::Sampling));
+            first.iter().map(pair).collect()
+        });
+        (first.unwrap_or_default(), all.iter().map(pair).collect())
+    }
+
+    /// A GPU that reads these and draws into those.
+    fn that(number: u32, reads: &[Kind], draws: &[Kind]) -> Gpu {
+        let all = |pairs: &[Kind]| -> FormatSet {
+            pairs.iter().map(|(code, modifier)| Format { code: *code, modifier: *modifier }).collect()
+        };
+        Gpu { formats: all(reads), drawn: all(draws), ..gpu(number, number == 0, &[]) }
+    }
+
+    const PLAIN: Fourcc = Fourcc::Argb8888;
+    const FILM: Fourcc = Fourcc::Nv12;
+    const ROWS: Modifier = Modifier::Linear;
+    const SILENT: Modifier = Modifier::Invalid;
+
     #[test]
-    fn an_x11_window_on_the_screen_of_the_other_gpu_gets_layouts_with_a_name_that_its_own_draws_into() {
-        let other = gpu(0, true, &[TILED, Modifier::Linear, Modifier::Invalid]);
-        let mut own = gpu(1, false, &[BLOCKS, Modifier::Linear, Modifier::Invalid]);
-        let offered = |own: &Gpu, x11| modifiers(&layouts(own, Some(&other), None, x11).0);
-        assert_eq!(offered(&own, true), [Modifier::Linear]);
-        own.drawn = formats(&[BLOCKS, Modifier::Invalid]);
-        assert_eq!(offered(&own, true), [BLOCKS, Modifier::Linear], "NVIDIA");
-        assert_eq!(offered(&own, false), [Modifier::Linear], "a driver's own buffers can be linear");
-        let silent = gpu(1, false, &[Modifier::Invalid]);
-        assert_eq!(offered(&silent, true), [Modifier::Invalid], "a driver without explicit layouts");
+    fn a_window_on_the_screen_of_the_other_gpu_gets_layouts_with_a_name_that_its_own_draws_into() {
+        let other = that(0, &[(PLAIN, TILED), (PLAIN, ROWS), (PLAIN, SILENT)], &[(PLAIN, TILED), (PLAIN, ROWS)]);
+        let reads = [(PLAIN, BLOCKS), (PLAIN, ROWS), (PLAIN, SILENT)];
+        let all = that(1, &reads, &reads);
+        assert_eq!(offered(&all, &other), (vec![], [(PLAIN, ROWS)].into()));
+        let nvidia = that(1, &reads, &[(PLAIN, BLOCKS), (PLAIN, SILENT)]);
+        assert_eq!(offered(&nvidia, &other), (vec![(PLAIN, BLOCKS)], [(PLAIN, BLOCKS), (PLAIN, ROWS)].into()));
+        let silent = that(1, &[(PLAIN, SILENT)], &[(PLAIN, SILENT)]);
+        assert_eq!(offered(&silent, &other), (vec![], [(PLAIN, SILENT)].into()), "without explicit layouts");
+        assert_eq!(offered(&other, &silent).1, [(PLAIN, TILED), (PLAIN, ROWS)].into(), "nor the one that shows it");
+    }
+
+    #[test]
+    fn pixels_that_only_their_own_gpu_reads_are_offered_when_it_draws_them() {
+        let other = that(0, &[(PLAIN, TILED), (FILM, ROWS)], &[(PLAIN, TILED)]);
+        let own = that(1, &[(PLAIN, BLOCKS), (FILM, BLOCKS), (FILM, ROWS)], &[(PLAIN, BLOCKS)]);
+        assert_eq!(offered(&own, &other), (vec![], [(PLAIN, BLOCKS), (FILM, ROWS)].into()));
+        assert_eq!(offered(&other, &own), (vec![], [(PLAIN, TILED), (FILM, ROWS)].into()), "the other way round");
+        for gpu in [&own, &other] {
+            let (all, first) = layouts(gpu, Some(gpu), None, false);
+            let set = |formats: &FormatSet| formats.iter().copied().collect::<HashSet<_>>();
+            assert_eq!(set(&all), set(&gpu.formats), "back on its own");
+            assert!(first.is_none());
+        }
+    }
+
+    /// What a program makes its buffers in may be a layout that nobody here draws into, as of a film.
+    #[test]
+    fn xwayland_keeps_all_layouts_of_its_gpu_behind_the_best_ones_when_it_draws_into_no_shared_one() {
+        let other = that(0, &[(PLAIN, TILED), (FILM, ROWS)], &[(PLAIN, TILED)]);
+        let reads = [(PLAIN, BLOCKS), (PLAIN, SILENT), (FILM, BLOCKS), (FILM, ROWS)];
+        let own = that(1, &reads, &[(PLAIN, BLOCKS)]);
+        let (first, all) = offered_to(true, &own, &other);
+        assert_eq!(first.into_iter().collect::<HashSet<_>>(), [(PLAIN, BLOCKS), (FILM, ROWS)].into());
+        assert_eq!(all, [(PLAIN, BLOCKS), (FILM, BLOCKS), (FILM, ROWS)].into());
+        let both = [(PLAIN, ROWS), (PLAIN, BLOCKS), (FILM, ROWS)];
+        let shared = offered_to(true, &that(1, &both, &[(PLAIN, ROWS)]), &that(0, &[(PLAIN, ROWS)], &[]));
+        assert_eq!(shared, (vec![], [(PLAIN, ROWS)].into()), "one that it draws into is enough");
+    }
+
+    #[test]
+    fn a_shared_layout_that_a_gpu_does_not_draw_into_stays_behind_one_that_it_does() {
+        let both = [(PLAIN, ROWS), (PLAIN, TILED), (FILM, ROWS)];
+        let (other, own) = (that(0, &both, &both), that(1, &both, &[(PLAIN, TILED)]));
+        assert_eq!(offered(&own, &other), (vec![(PLAIN, TILED)], both.into()));
+        assert_eq!(offered(&other, &own), (vec![], both.into()));
+    }
+
+    #[test]
+    fn a_plane_gets_no_kind_of_pixels_first_that_the_gpu_draws_in_none_of_its_layouts() {
+        let own = that(1, &[(PLAIN, BLOCKS), (PLAIN, ROWS), (FILM, ROWS)], &[(PLAIN, BLOCKS)]);
+        let first = |plane: &[Kind]| {
+            let plane = Plane { formats: that(1, plane, &[]).formats };
+            let (_, first) = layouts(&own, Some(&own), Some(&plane), false);
+            first.map(|(.., first)| first.iter().map(|it| (it.code, it.modifier)).collect::<HashSet<_>>())
+        };
+        assert_eq!(first(&[(PLAIN, ROWS), (FILM, ROWS)]), Some([(FILM, ROWS)].into()));
+        assert_eq!(first(&[(PLAIN, ROWS)]), None);
+        let all = [(PLAIN, BLOCKS), (PLAIN, ROWS), (FILM, ROWS)];
+        assert_eq!(first(&all), Some(all.into()));
     }
 }

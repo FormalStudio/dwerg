@@ -65,6 +65,8 @@ Every workspace and monitor can have its own layout, so the laptop can scroll wh
 In Scrolling, swipe sideways through windows and vertically between workspaces. You can pick the direction
 for each layout in Settings.
 
+Open the overview and the dock appears on both screens. Pick an app on the screen where you want it to open.
+
 ## Catch a gesture halfway
 
 Start an area capture while you're swiping. The picture freezes the moment you press the shortcut,
@@ -83,6 +85,9 @@ You can also open the picker with the camera button in Quick Settings.
 
 Mark an app as private and its windows stay visible on your desk while Dwerg covers them in the screen share.
 Dwerg covers 1Password, Bitwarden and KeePassXC by default.
+
+In **Settings → Privacy**, choose which remote desktop apps can show the lock screen so you can unlock from another computer.
+Until you unlock, those apps see only the lock screen.
 
 ## Forgot what it's called?
 
@@ -196,6 +201,7 @@ shares space evenly between your windows in Split, alternating columns and rows.
 The compositor is built on [Smithay](https://github.com/Smithay/smithay) and the shell on [GPUI](https://www.gpui.rs).
 The apps are [NativeDesktop](https://github.com/FormalStudio/NativeDesktop) apps, starting with
 [Trove](https://github.com/FormalStudio/trove), the file manager.
+[Store](https://github.com/FormalStudio/store) lets you compare versions of an app from different sources before you install it.
 
 Curious where it's going? Read the [vision](docs/VISION.md), the [architecture](docs/ARCHITECTURE.md) or the
 [roadmap](docs/ROADMAP.md).

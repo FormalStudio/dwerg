@@ -472,6 +472,7 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `session.confirm-logout` | switch | true | a | G | never |
 | `privacy.allowed-programs` | list of paths | none | s | O | never |
 | `privacy.allowed-at-lock` | list of paths, of allowed programs that are also given [the lock screen](../ARCHITECTURE.md#who-may-use-it) | none | s | O | never |
+| `privacy.hide-now-playing` | switch, for what plays in the bar and its panel, in recordings and shared screens | true | s | S | never |
 | `privacy.show-at-login` | switch, for the wallpaper and the picture from the home folder on the login screen | true, false for a home folder that is encrypted by itself | s | S | never |
 
 Under `session.restore` is Forget Saved Session. It removes the file, and with it the places of windows that are closed. Those that are open at the logout are kept again.

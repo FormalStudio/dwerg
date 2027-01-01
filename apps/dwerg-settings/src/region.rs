@@ -20,7 +20,7 @@ mod surface;
 pub(super) use surface::register;
 use toml::Value;
 
-use super::{Shown, View, dot, focus, prefs, trouble};
+use super::{Shown, View, dot, prefs, trouble};
 
 const ZONE: &str = "Time Zone";
 const LANGUAGE: &str = "Language";
@@ -28,6 +28,14 @@ const FORMATS: &str = "Formats";
 const ADD: &str = "Add World Clock";
 pub(super) const WORLD: &str = "clock.world-clocks";
 static ZONES: LazyLock<Option<Zones>> = LazyLock::new(|| Zones::read().ok());
+
+pub(super) fn form_fields(title: &str) -> &'static [&'static str] {
+    match title {
+        LANGUAGE | FORMATS => &["locale-search"],
+        ZONE | ADD => &["city-search"],
+        _ => &[],
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = settings, no_json)]
@@ -342,7 +350,6 @@ impl View {
                 state.selection.clone_from(&locale.formats);
             }
         }
-        focus(if matches!(title, ZONE | ADD) { "city-search" } else { "locale-search" }, window);
         cx.notify();
     }
 
@@ -788,6 +795,42 @@ mod tests {
     use nd::test::{TestApp, click};
 
     #[nd::test]
+    fn returning_to_a_disabled_opener_waits_unless_focus_moves(cx: &mut TestApp) {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, _news) = crate::Model::open(&dir.path().join("settings.toml"), None);
+        let model = cx.new(|_| model);
+        let window = crate::open(cx, model, dwerg_settings::Page::Region);
+        let root = window.root();
+        let id = window.id();
+        root.update(cx, |this, cx| {
+            this.region.loaded = true;
+            this.region.time =
+                Some(TimeSettings { zone: "Europe/Madrid".into(), ntp: false, can_ntp: true, is_synchronized: false });
+            cx.notify();
+        });
+        cx.run_until_idle();
+        for target in ["time-zone", "clock.format"] {
+            assert!(cx.focus_id(id, "time-zone"));
+            click(cx, id, "time-zone");
+            root.update(cx, |this, _| this.region.pending = true);
+            assert!(cx.dispatch_action(id, &super::super::Back));
+            cx.run_until_idle();
+            let zone = cx.node_with_id(id, "time-zone").unwrap().0;
+            assert!(!cx.focus_order(id).contains(&zone));
+            assert_ne!(cx.focused(id), Some(zone));
+            if target != "time-zone" {
+                assert!(cx.focus_id(id, target));
+            }
+            root.update(cx, |this, cx| {
+                this.region.pending = false;
+                cx.notify();
+            });
+            cx.run_until_idle();
+            assert_eq!(cx.focused(id), Some(cx.node_with_id(id, target).unwrap().0));
+        }
+    }
+
+    #[nd::test]
     fn tab_reaches_the_controls_and_typing_on_the_map_searches(cx: &mut TestApp) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.toml");
@@ -902,7 +945,8 @@ mod tests {
         assert_eq!(cx.focused(id), Some(cx.node_with_id(id, "time-zone").unwrap().0));
         click(cx, id, "formats");
         cx.run_until_idle();
-        reachable(cx, &["locale-search", "locales-results"]);
+        reachable(cx, &["locale-search"]);
+        assert_eq!(cx.focused(id), Some(cx.node_with_id(id, "locale-search").unwrap().0));
         assert!(cx.node_with_id(id, "formats-preview").is_some());
         assert!(cx.focus_id(id, "locales-results"));
         cx.dispatch_keystroke(id, &gpui::Keystroke::parse("down").unwrap());

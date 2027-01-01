@@ -116,6 +116,43 @@ fn a_login_screen_whose_program_always_ends_or_is_not_there_ends_with_a_failure(
     }
 }
 
+/// A display that takes no frame after its first picture, which has what the login screen shows or is black.
+fn lit_with(mode: &str) -> Desk {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("mode"), mode).unwrap();
+    // It shows something on the displays that are there when it connects.
+    let line = "until [ -e \"$1/go\" ]; do sleep 0.01; done; exec \"$0\" \"$1\"";
+    let program = vec!["sh".into(), "-c".into(), line.into(), program("dwerg-lock").into(), dir.path().into()];
+    let desk = Desk::greeter(&["640x480"], ClockKind::Virtual, program, &dir.path().join("curtain"));
+    desk.until("it runs", |report| report.lock.is_some());
+    desk.control(&Command::Come { output: "640x480+fails=1x20".into() });
+    fs::write(dir.path().join("go"), "").unwrap();
+    let begin = Instant::now();
+    while mode == "works" && !dir.path().join("keys").exists() {
+        assert!(begin.elapsed() < Duration::from_secs(60), "it shows nothing");
+        // Slower than the time there is, for the display waits half a second for it and no longer.
+        desk.advance(ms(1));
+        std::thread::sleep(ms(5));
+    }
+    desk.advance(ms(if mode == "works" { 100 } else { 600 }));
+    assert!(desk.report().first_pictures.contains(&(2, true)));
+    desk.control(&Command::Lit { output: 2 });
+    desk.advance(ms(1100));
+    desk
+}
+
+#[test]
+fn a_display_lit_with_the_login_screen_does_not_owe_a_second_lock_frame() {
+    let desk = lit_with("works");
+    assert!(desk.report().outputs.iter().all(|output| output.on));
+    assert!(!desk.log().contains("a display does not show the lock"));
+}
+
+#[test]
+fn a_display_that_stays_black_is_lit_again_for_the_login_screen() {
+    assert!(lit_with("silent").log().contains("a display does not show the lock"));
+}
+
 /// Each has twice as long as the one before, so the third ends more than a minute after the first.
 #[test]
 fn a_login_screen_that_never_shows_anything_is_given_up() {
@@ -158,20 +195,27 @@ fn a_login_screen_ends_with_whoever_has_started_it() {
 /// greetd as far as the login screen needs it: `right` lets anybody in.
 struct Greetd {
     asked: Arc<Mutex<Vec<serde_json::Value>>>,
+    /// How long it takes until the next login is asked for a password.
+    late: Arc<Mutex<Duration>>,
 }
 
 impl Greetd {
     fn at(path: &Path) -> Self {
         let listener = UnixListener::bind(path).unwrap();
         let asked = Arc::<Mutex<Vec<_>>>::default();
-        let heard = asked.clone();
+        let late = Arc::<Mutex<_>>::default();
+        let (heard, waits) = (asked.clone(), late.clone());
         std::thread::spawn(move || {
             for login in listener.incoming() {
-                let (login, heard) = (login.unwrap(), heard.clone());
-                std::thread::spawn(move || answer(login, &heard));
+                let (login, heard, waits) = (login.unwrap(), heard.clone(), waits.clone());
+                std::thread::spawn(move || answer(login, &heard, &waits));
             }
         });
-        Self { asked }
+        Self { asked, late }
+    }
+
+    fn is_late_once(&self, by: Duration) {
+        *self.late.lock().unwrap() = by;
     }
 
     fn asked(&self, what: &str) -> Vec<serde_json::Value> {
@@ -234,7 +278,7 @@ fn tells(answer: &str) -> Vec<String> {
 }
 
 /// Until the login screen closes its end.
-fn answer(mut login: UnixStream, heard: &Mutex<Vec<serde_json::Value>>) {
+fn answer(mut login: UnixStream, heard: &Mutex<Vec<serde_json::Value>>, late: &Mutex<Duration>) {
     let (mut length, mut told, mut next) = ([0; 4], 0, Vec::new().into_iter());
     while login.read_exact(&mut length).is_ok() {
         let mut request = vec![0; u32::from_ne_bytes(length) as usize];
@@ -255,7 +299,12 @@ fn answer(mut login: UnixStream, heard: &Mutex<Vec<serde_json::Value>>) {
             }
             _ => r#"{"type":"success"}"#,
         };
+        let is_login = kind == "create_session";
         heard.lock().unwrap().push(request);
+        if is_login {
+            let late = std::mem::take(&mut *late.lock().unwrap());
+            std::thread::sleep(late);
+        }
         let length = (reply.len() as u32).to_ne_bytes();
         if login.write_all(&[&length, reply.as_bytes()].concat()).is_err() {
             return;
@@ -1220,6 +1269,11 @@ fn whoever_has_a_session_open_gets_back_to_it() {
 /// A key begins another try once the first one is over.
 fn tries_again(desk: &Desk, greetd: &Greetd) {
     let begin = Instant::now();
+    // One that is written before the password was asked for takes back the Enter.
+    while greetd.asked("post_auth_message_response").is_empty() {
+        assert!(begin.elapsed() < Duration::from_secs(60), "the password is not sent");
+        std::thread::sleep(ms(5));
+    }
     while greetd.asked("create_session").len() < 2 {
         assert!(greetd.asked("start_session").is_empty(), "there are two");
         assert!(begin.elapsed() < Duration::from_secs(60), "it waits for logind for ever");
@@ -1236,6 +1290,7 @@ fn whoever_logs_in_while_logind_goes_gets_no_second_session() {
     let (_dir, greetd, mut desk) = shipped_after(Some((ines("dwerg"), true)), &environment, &["dwerg"], &PEOPLE);
     tap(&desk, ENTER);
     rest(&desk);
+    greetd.is_late_once(ms(1000));
     choose(&desk, "i");
     asks(&greetd, 1);
     logind.goes_after_the_list();

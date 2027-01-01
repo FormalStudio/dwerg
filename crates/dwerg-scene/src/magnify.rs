@@ -27,11 +27,7 @@ impl Lens {
 
     fn quad(&self, quad: Quad) -> Quad {
         let zoom = self.zoom;
-        let clip = |clip: Clip| Clip {
-            rect: self.rect(clip.rect),
-            radius: clip.radius.map(|radius| radius * zoom),
-            open: clip.open,
-        };
+        let clip = |clip: Clip| Clip { rect: self.rect(clip.rect), radius: clip.radius.map(|radius| radius * zoom) };
         let paint = match quad.paint {
             Paint::Shadow(Shadow { offset, blur, spread, color }) => {
                 Paint::Shadow(Shadow { offset: offset * zoom, blur: blur * zoom, spread: spread * zoom, color })
@@ -63,7 +59,7 @@ impl Frame {
         let lens = Lens { zoom, place, past: (past(from.x), past(from.y)) };
         self.quads = self.quads.into_iter().map(|quad| lens.quad(quad)).collect();
         if place != Rect::new(0., 0., self.size.0.into(), self.size.1.into()) {
-            let edge = Clip { rect: place, radius: 0.0.into(), open: false };
+            let edge = Clip { rect: place, radius: 0.0.into() };
             self.quads.iter_mut().filter(|quad| !quad.is_within(place)).for_each(|quad| quad.clips.insert(0, edge));
         }
         self.quads.retain(|quad| quad.is_on(self.size));
@@ -135,7 +131,7 @@ mod tests {
         let plain = scene.sample_onto(output, Time::default(), None, (mirror, size), audience).unwrap();
         let large = plain.magnified(4., Point::new(8., 9.), place);
         for quad in &large.quads {
-            let within = quad.is_within(place) || quad.clips.iter().any(|clip| clip.rect == place && !clip.open);
+            let within = quad.is_within(place) || quad.clips.iter().any(|clip| clip.rect == place);
             assert!(within, "{quad:?}");
         }
         assert_eq!(Size::new(place.width, place.height), Size::new(300., 150.));

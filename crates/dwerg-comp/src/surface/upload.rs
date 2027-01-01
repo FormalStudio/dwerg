@@ -22,6 +22,7 @@ use smithay::{
         renderer::{
             Renderer as _,
             gles::{GlesError, GlesRenderer, GlesTexture},
+            utils::{Buffer, with_renderer_surface_state},
         },
     },
     reexports::{
@@ -37,7 +38,7 @@ use smithay::{
     },
     utils::{Buffer as Pixels, IsAlive as _, Rectangle, Size},
     wayland::{
-        compositor::{Cacheable, Damage, SurfaceAttributes, with_states},
+        compositor::{Cacheable, Damage, SurfaceAttributes, get_parent, is_sync_subsurface, with_states},
         shm::{BufferAccessError, BufferData, BufferMemory, buffer_memory},
     },
 };
@@ -151,9 +152,9 @@ pub(super) enum Order {
     Close(DeviceId),
     Read(Job),
     Copy(Copying),
-    /// To let go of what clients have let go of, which it does after each order.
+    /// To let go of textures and of what clients have let go of, which it does after each order.
     Rest,
-    /// Textures were let go of, which their context has to do on its own thread.
+    /// A picture is on another GPU no more, so what is between the two may be there for nobody.
     Clean,
 }
 
@@ -182,6 +183,15 @@ pub(super) struct UnderWay {
     pub number: u64,
     pub surface: WlSurface,
     pub client: Client,
+    /// It is a picture for another GPU and counts only with the next commit of what the surface is a part of, or not at all
+    /// when another one of its own comes before that.
+    is_part: bool,
+}
+
+impl UnderWay {
+    pub(super) fn new(number: u64, surface: &WlSurface, client: Client, is_part: bool) -> Self {
+        Self { thread: 0, number, surface: surface.clone(), client, is_part }
+    }
 }
 
 /// What a thread is at.
@@ -265,6 +275,16 @@ pub(super) struct Worker {
 }
 
 impl Worker {
+    /// The commit it was at has all that it was to get, and nobody has to wait for it here.
+    fn is_done(&self) {
+        let mut state = self.queue.state();
+        if state.thread == self.thread
+            && let Some(at) = &mut state.at
+        {
+            at.number = None;
+        }
+    }
+
     /// It goes on with this GPU.
     pub(super) fn reach(&self, device: DeviceId, is_reading: bool) {
         let mut state = self.queue.state();
@@ -292,6 +312,24 @@ enum Hangs {
     Gone,
 }
 
+/// A thread that hangs.
+struct Hung {
+    why: Hangs,
+    reads: Option<Reads>,
+}
+
+/// The client's buffer that it may still read. The client would draw into it, so it gets it back when the thread has ended.
+struct Reads {
+    number: u64,
+    surface: WlSurface,
+    is_part: bool,
+    /// From when its commit counts.
+    buffer: Option<Buffer>,
+    /// The commits that wait for the end of the thread. Of two that count with the same one of their parent the first gives
+    /// its buffer back unseen.
+    wait: Vec<u64>,
+}
+
 /// The way to the thread, which is there from the first large picture on.
 #[derive(Default)]
 pub(crate) struct Uploads {
@@ -305,9 +343,9 @@ pub(crate) struct Uploads {
     newest: u32,
     is_watched: bool,
     /// The threads that hang. One for each GPU at most, for nothing goes there while it does, and one for all clients.
-    hung: BTreeMap<u32, Hangs>,
+    hung: BTreeMap<u32, Hung>,
     /// What it is to take to other GPUs once the buffer can be read, by the number of the commit.
-    pub(super) later: HashMap<u64, Copying>,
+    pub(super) later: HashMap<u64, (UnderWay, Copying)>,
     /// What the threads have found of the ways between the GPUs.
     pub(super) found: All,
     /// There can be none, so everything is done on the main thread.
@@ -320,12 +358,20 @@ pub(crate) struct Uploads {
 impl Uploads {
     /// Nothing is taken to such a GPU or from it.
     pub(super) fn is_hung(&self, device: DeviceId) -> bool {
-        self.hung.values().any(|it| *it == Hangs::Gpu(device))
+        self.hung.values().any(|it| it.why == Hangs::Gpu(device))
     }
 
     #[cfg(feature = "test-control")]
     pub(crate) fn hang(&self, device: Option<DeviceId>) {
         if let Some(queue) = &self.thread {
+            // With what comes next, and not with the rest of what there was.
+            let is_busy = || {
+                let state = queue.state();
+                state.at.is_some() || !state.orders.is_empty()
+            };
+            while device.is_some() && is_busy() {
+                std::thread::yield_now();
+            }
             *queue.hangs.0.lock().unwrap_or_else(PoisonError::into_inner) = device;
             queue.hangs.1.notify_all();
         }
@@ -425,20 +471,32 @@ impl State {
             breaks: self.surfaces.uploads.breaks,
         };
         thread.push(Order::Read(job));
-        self.goes_with_thread(number, surface, client);
+        self.goes_with_thread(UnderWay::new(number, surface, client, false));
         Some(number)
     }
 
     /// A commit waits for the thread from now on.
-    pub(super) fn goes_with_thread(&mut self, number: u64, surface: &WlSurface, client: Client) {
+    pub(super) fn goes_with_thread(&mut self, commit: UnderWay) {
         let uploads = &mut self.surfaces.uploads;
-        uploads.under_way.push(UnderWay { thread: uploads.newest, number, surface: surface.clone(), client });
+        uploads.under_way.push(UnderWay { thread: uploads.newest, ..commit });
         if !uploads.is_watched {
             let look = |_: Instant, (): &mut (), state: &mut Self| match state.look_after_thread() {
                 Some(wait) => TimeoutAction::ToDuration(wait),
                 None => TimeoutAction::Drop,
             };
             self.surfaces.uploads.is_watched = self.handle.insert_source(Timer::from_duration(HANGS), look).is_ok();
+        }
+    }
+
+    /// A surface is about to commit, and the last picture of each of its parts counts with that. One that was replaced before
+    /// is never seen, and its buffer would go back while a thread that hangs reads it.
+    pub(crate) fn take_parts_along(&mut self, surface: &WlSurface) {
+        let uploads = &mut self.surfaces.uploads;
+        let commits = uploads.under_way.iter_mut().chain(uploads.later.values_mut().map(|(commit, _)| commit));
+        let is_last = |it: &UnderWay| it.surface.alive() && across::commits(&it.surface).1 == Some(it.number);
+        for commit in commits.filter(|commit| commit.is_part && is_last(commit)) {
+            let mut line = std::iter::successors(Some(commit.surface.clone()), get_parent);
+            commit.is_part = line.find(|above| !is_sync_subsurface(above)).as_ref() != Some(surface);
         }
     }
 
@@ -458,7 +516,7 @@ impl State {
             Some(device) => Hangs::Gpu(device),
             None => return Some(HANGS),
         };
-        if hangs == Hangs::Memory && uploads.hung.values().any(|it| *it == hangs) {
+        if hangs == Hangs::Memory && uploads.hung.values().any(|it| it.why == hangs) {
             // A client could have any number of files that do not answer. The others wait until one of them does.
             return Some(HANGS);
         }
@@ -466,13 +524,13 @@ impl State {
         uploads.newest += 1;
         (state.thread, state.at) = (uploads.newest, None);
         drop(state);
-        uploads.hung.insert(thread, hangs);
-        self.go_on_with_another(at);
+        uploads.hung.insert(thread, Hung { why: hangs, reads: None });
+        self.go_on_with_another(thread, at);
         Some(HANGS)
     }
 
     /// The thread hangs, and does nothing more when it comes back. Another one goes on with what there is to do.
-    fn go_on_with_another(&mut self, at: At) {
+    fn go_on_with_another(&mut self, hung: u32, at: At) {
         tracing::error!(device = ?at.device, is_reading = at.is_reading, "the thread for large pictures hangs");
         let uploads = &mut self.surfaces.uploads;
         let mut gives_up = None;
@@ -480,12 +538,12 @@ impl State {
             if Some(it.number) != at.number {
                 it.thread = uploads.newest;
             } else if !at.is_reading {
-                gives_up = Some((it.number, it.surface.clone()));
+                gives_up = Some((it.number, it.surface.clone(), it.is_part));
             }
             // A client whose memory does not come waits for it alone.
         }
         let known = std::mem::take(&mut uploads.contexts);
-        uploads.under_way.retain(|it| gives_up.as_ref().is_none_or(|(number, _)| it.number != *number));
+        uploads.under_way.retain(|it| gives_up.as_ref().is_none_or(|(number, ..)| it.number != *number));
         // Those that are there already come after them.
         for device in known.into_iter().filter_map(|(device, is_lent)| is_lent.then_some(device)) {
             if !self.surfaces.uploads.is_hung(device) {
@@ -496,14 +554,51 @@ impl State {
             tracing::warn!(error, "large pictures are read on the main thread");
             self.no_thread(self.surfaces.uploads.newest);
         }
-        if let Some((number, surface)) = gives_up {
-            // The client may draw into that buffer from the next commit on, so what comes of it is not to be built on.
+        if let Some((number, surface, is_part)) = gives_up {
+            let mut is_last = true;
             if surface.alive() {
+                // Nobody knows what comes of it, so it is not to be built on.
                 across::start_afresh(&surface);
                 start_afresh(&surface);
+                is_last = !is_part || across::commits(&surface).1 == Some(number);
             }
-            self.buffer_ready(number);
+            if let Some(hung) = self.surfaces.uploads.hung.get_mut(&hung) {
+                let wait = if is_last { Vec::new() } else { vec![number] };
+                hung.reads = Some(Reads { number, surface, is_part, buffer: None, wait });
+            }
+            if is_last {
+                self.buffer_ready(number);
+            }
         }
+    }
+
+    /// Keeps the buffers of commits that count now from their clients, if a thread that hangs may still read them. Called with
+    /// each commit, after the surfaces have their new buffers: a part of a window gets its own with that of its parent.
+    pub(super) fn keep_from_clients(&mut self, surface: &WlSurface) {
+        if self.surfaces.uploads.hung.is_empty() || is_sync_subsurface(surface) {
+            return;
+        }
+        for reads in self.surfaces.uploads.hung.values_mut().filter_map(|hung| hung.reads.as_mut()) {
+            let of = &reads.surface;
+            let mut line = std::iter::successors(Some(of.clone()), get_parent);
+            if reads.buffer.is_none()
+                && line.any(|above| above == *surface)
+                && across::commits(of).0 == Some(reads.number)
+            {
+                reads.buffer = with_renderer_surface_state(of, |state| state.buffer().cloned()).flatten();
+            }
+        }
+    }
+
+    /// The next commit of a surface has another buffer, or none. Gives the number under which it is to be held back if the one
+    /// before it would give its buffer back with it while a thread that hangs may read that.
+    pub(crate) fn wait_for_hung(&mut self, surface: &WlSurface, number: impl FnOnce(&mut Self) -> u64) -> Option<u64> {
+        let is_kept = |reads: &Reads| reads.surface == *surface && reads.is_part && reads.buffer.is_none();
+        let (thread, _) =
+            self.surfaces.uploads.hung.iter().find(|(_, hung)| hung.reads.as_ref().is_some_and(is_kept))?;
+        let (thread, number) = (*thread, number(self));
+        self.surfaces.uploads.hung.get_mut(&thread)?.reads.as_mut()?.wait.push(number);
+        Some(number)
     }
 
     /// There is none any more. What this one still had is read on the main thread, when each commit counts.
@@ -518,7 +613,11 @@ impl State {
 
     /// A thread that hung has ended.
     fn no_longer_hung(&mut self, thread: u32) {
-        if let Some(Hangs::Gpu(_)) = self.surfaces.uploads.hung.remove(&thread) {
+        let Some(Hung { why, reads }) = self.surfaces.uploads.hung.remove(&thread) else { return };
+        for number in reads.into_iter().flat_map(|reads| reads.wait) {
+            self.buffer_ready(number);
+        }
+        if matches!(why, Hangs::Gpu(_)) {
             // That GPU has the pictures from before.
             self.surfaces.trees.iter_mut().for_each(|tree| tree.committed = true);
             self.lay_committed();
@@ -564,7 +663,7 @@ impl State {
     /// A GPU is closed, which waits for nobody else to have it.
     pub(super) fn end_context(&mut self, device: DeviceId) {
         let uploads = &mut self.surfaces.uploads;
-        uploads.hung.values_mut().filter(|it| **it == Hangs::Gpu(device)).for_each(|it| *it = Hangs::Gone);
+        uploads.hung.values_mut().filter(|it| it.why == Hangs::Gpu(device)).for_each(|it| it.why = Hangs::Gone);
         if uploads.contexts.remove(&device) == Some(true)
             && let Some(thread) = &uploads.thread
         {
@@ -606,7 +705,7 @@ impl State {
             own.is_some_and(|own| own.lock().unwrap_or_else(PoisonError::into_inner).trim()) | across::trim(states)
         });
         if trimmed && let Some(thread) = &self.surfaces.uploads.thread {
-            thread.push(Order::Clean);
+            thread.push(Order::Rest);
         }
     }
 
@@ -673,6 +772,7 @@ fn read_all(worker: &Worker, tell: &Sender<Told>, found: All) {
         };
         ways.rest();
         // The main thread looks whether anybody else has a texture, so nothing of the job is here any more.
+        worker.is_done();
         if told.is_some_and(|told| tell.send(told).is_err()) {
             return;
         }
@@ -688,8 +788,8 @@ impl Job {
         #[cfg(feature = "test-control")]
         assert!(!self.breaks, "a test wants to see this");
         let Self { number, device, memory, texture, pieces, cell, .. } = self;
-        worker.reach(device, true);
         let read = renderers.get_mut(&device).map(|gles| {
+            worker.reach(device, true);
             let texture = read(gles, &memory, texture, &pieces)?;
             worker.reach(device, false);
             finish(gles)?;

@@ -16,7 +16,7 @@ use crate::{
     stage::{ALT, ENTER, ESCAPE, Scene, Stage, TAB},
 };
 
-const HANDLER: &str = "org.gtk.MountOperationHandler";
+pub(super) const HANDLER: &str = "org.gtk.MountOperationHandler";
 const LONG: Duration = Duration::from_secs(30);
 const F2: u32 = 60;
 /// The keys of `asdf`.
@@ -28,7 +28,7 @@ fn is_open(report: &Report, name: &str) -> bool {
     report.surfaces.iter().any(|surface| surface.name == name && surface.picture.is_some() && surface.open)
 }
 
-fn wait(stage: &Stage, name: &str, open: bool) {
+pub(super) fn wait(stage: &Stage, name: &str, open: bool) {
     stage.rest(|report| is_open(report, name) == open);
     stage.settle();
     // As long as nothing has to be pressed before the dialog takes anything.
@@ -36,7 +36,7 @@ fn wait(stage: &Stage, name: &str, open: bool) {
 }
 
 /// Asks as an app of GTK does.
-fn asks<B>(bus: &Bus, method: &'static str, body: B) -> Receiver<Said>
+pub(super) fn asks<B>(bus: &Bus, method: &'static str, body: B) -> Receiver<Said>
 where
     B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType + Send + 'static,
 {
@@ -308,3 +308,27 @@ both!(
     unlock, wrong, new, confirm, wifi, enterprise, vpn, mount, busy, choose, file, service, display, code, pin, number,
     allow
 );
+
+#[test]
+fn the_queue_still_asks_after_the_login_display_goes_away() {
+    let bus = Bus::start();
+    let address = format!("DBUS_SESSION_BUS_ADDRESS={}", bus.address);
+    let system = format!("DBUS_SYSTEM_BUS_ADDRESS={}", bus.address);
+    let environment = &[&*address, &*system, "STAGE_AGENTS=1"];
+    let stage = Scene { outputs: &["1000x800"], environment, ..Scene::default() }.open();
+    let names = block_on(async { DBusProxy::new(&bus.connect().await).await.unwrap() });
+    stage.desk.until(HANDLER, |_| block_on(names.name_has_owner(HANDLER.try_into().unwrap())).unwrap());
+    let shell = stage.desk.report().shell.unwrap();
+    stage.desk.control(&Command::Disconnect { output: 1 });
+    stage.desk.control(&Command::Connect { output: "1000x800".into() });
+    stage.rest(|report| report.surfaces.iter().any(|s| s.picture.is_some()));
+    assert_eq!(stage.desk.report().shell, Some(shell));
+    let answer = asks(&bus, "AskPassword", ("one", "Unlock", "", "", "", 1u32));
+    stage.desk.until("the password dialog", |report| {
+        assert!(answer.try_recv().is_err(), "the queue refused the request");
+        is_open(report, "ask")
+    });
+    wait(&stage, "ask", true);
+    stage.key(ESCAPE);
+    assert_eq!(answer.recv_timeout(LONG).unwrap().0, 1);
+}

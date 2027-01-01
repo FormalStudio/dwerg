@@ -35,17 +35,23 @@ pub struct PrintState {
 }
 
 impl PrintRequest {
-    async fn run(self) -> Result<PrintState, Error> {
+    async fn run(&mut self, server: Option<Server>) -> Result<PrintState, Error> {
         let cups = Cups::default();
-        match self {
-            Self::Read => {}
-            Self::Add(found) => drop(cups.add(&found).await?),
-            Self::Default(name) => cups.set_default(&name).await?,
-            Self::Test(name) => {
-                cups.print_test_page(&name).await?;
+        match (&*self, &server) {
+            (Self::Read, _) => {}
+            (request, Some(send)) => drop(send(request.clone())?),
+            (Self::Add(found), None) => drop(cups.add(found).await?),
+            (Self::Default(name), None) => cups.set_default(name).await?,
+            (Self::Test(name), None) => {
+                cups.print_test_page(name).await?;
             }
-            Self::Cancel(id) => cups.cancel(id).await?,
-            Self::Remove(name) => cups.remove(&name).await?,
+            (Self::Cancel(id), None) => cups.cancel(*id).await?,
+            (Self::Remove(name), None) => cups.remove(name).await?,
+        }
+        // A failed refresh must not repeat a successful Add or print a second test page.
+        *self = Self::Read;
+        if let Some(send) = server {
+            return send(self.clone());
         }
         let printers = cups.printers().await?;
         let jobs = if printers.is_empty() { Vec::new() } else { cups.queue(None).await? };
@@ -59,7 +65,7 @@ type Server = Arc<dyn Fn(PrintRequest) -> Result<PrintState, Error> + Send + Syn
 pub(super) struct Printing {
     server: Option<Server>,
     state: Option<PrintState>,
-    error: Option<Error>,
+    error: Option<(Error, PrintRequest)>,
     busy: bool,
     visible: bool,
     visit: u64,
@@ -68,6 +74,42 @@ pub(super) struct Printing {
     discovering: Option<Sender<()>>,
     nearby: Vec<Found>,
     discovery_failed: bool,
+}
+
+impl Printing {
+    pub(super) fn retry_address(&self) -> Option<&str> {
+        match &self.error {
+            Some((_, PrintRequest::Add(found))) if Found::at(&found.uri).is_some() => Some(&found.uri),
+            _ => None,
+        }
+    }
+
+    fn missing(&self) -> bool {
+        matches!(self.error, Some((Error::Missing, _)))
+    }
+
+    fn failed_action(&self) -> bool {
+        self.error.as_ref().is_some_and(|(_, request)| *request != PrintRequest::Read)
+    }
+
+    fn retry_here(&self, shown: &Shown) -> bool {
+        let Some((error, request)) = &self.error else { return false };
+        if *error == Error::AlreadyAdded {
+            return *shown == Shown::AddPrinter;
+        }
+        match (request, shown) {
+            (PrintRequest::Read, _) | (PrintRequest::Add(_), Shown::AddPrinter | Shown::Page(_)) => true,
+            (
+                PrintRequest::Default(id) | PrintRequest::Test(id) | PrintRequest::Remove(id),
+                Shown::Printer(name, _),
+            ) => id == name,
+            (PrintRequest::Cancel(id), Shown::Printer(name, _)) => self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.jobs.iter().any(|job| job.id == *id && job.printer == *name)),
+            _ => false,
+        }
+    }
 }
 
 fn status(printer: &Printer) -> String {
@@ -126,6 +168,9 @@ impl View {
         let printing = &mut self.printing;
         let here = visible && self.shown.page() == Some(Page::Printers.id());
         let adding = here && self.shown == Shown::AddPrinter;
+        if !here || (!printing.missing() && !printing.retry_here(&self.shown)) {
+            printing.error = None;
+        }
         if !adding && printing.discovering.take().is_some() {
             printing.nearby.clear();
             printing.discovery_failed = false;
@@ -172,7 +217,7 @@ impl View {
         }
     }
 
-    fn print_request(&mut self, request: PrintRequest, cx: &mut Context<Self>) {
+    fn print_request(&mut self, mut request: PrintRequest, cx: &mut Context<Self>) {
         let read = request == PrintRequest::Read;
         if self.printing.busy {
             return;
@@ -190,7 +235,7 @@ impl View {
         self.printing.request += 1;
         let sequence = self.printing.request;
         nd::system::spawn(
-            async move { if let Some(server) = server { server(request) } else { request.run().await } },
+            async move { request.run(server).await.map_err(|error| (error, request)) },
             move |result, cx| {
                 let _ = view.update(cx, |view, cx| {
                     let printing = &mut view.printing;
@@ -204,17 +249,18 @@ impl View {
                         return;
                     }
                     let mut changed = !read;
+                    if back && view.shown == shown && matches!(result, Ok(_) | Err((_, PrintRequest::Read))) {
+                        view.shown = Shown::Page(Page::Printers.id());
+                    }
                     match result {
                         Ok(state) => {
                             changed |= printing.state.as_ref() != Some(&state);
                             printing.state = Some(state);
-                            if !read || matches!(printing.error, Some(Error::Missing)) {
+                            if !printing.failed_action() || printing.missing() {
                                 changed |= printing.error.take().is_some();
                             }
-                            if back && view.shown == shown {
-                                view.shown = Shown::Page(Page::Printers.id());
-                            }
                         }
+                        Err(_) if read && printing.failed_action() => {}
                         Err(error) => {
                             changed |= printing.error.as_ref() != Some(&error);
                             printing.error = Some(error);
@@ -223,7 +269,7 @@ impl View {
                     if changed {
                         cx.notify();
                     }
-                    if printing.server.is_none() && !matches!(printing.error, Some(Error::Missing)) {
+                    if printing.server.is_none() && !printing.missing() {
                         let weak = cx.weak_entity();
                         nd::system::spawn(async_io::Timer::after(Duration::from_secs(5)), move |_, cx| {
                             let _ = weak.update(cx, |view, cx| {
@@ -242,20 +288,34 @@ impl View {
     }
 
     fn print_error(&self, cx: &Context<Self>) -> Vec<prefs::Group> {
-        let Some(error) = &self.printing.error else { return Vec::new() };
+        let Some((error, request)) = &self.printing.error else { return Vec::new() };
         let row = if *error == Error::Missing {
             prefs::row("cups-missing".into(), "CUPS is not installed or running.")
+        } else if *error == Error::AlreadyAdded {
+            prefs::row("print-error".into(), error.to_string())
         } else {
             let retry = button("retry-printing", "Try Again").focusable().on_click(cx.listener(
                 |view, _: &ClickEvent, _, cx| {
-                    view.printing.error = None;
-                    view.print_request(PrintRequest::Read, cx);
-                    cx.notify();
+                    if let Some((_, request)) = view.printing.error.take() {
+                        view.print_request(request, cx);
+                        cx.notify();
+                    }
                 },
             ));
             let row = match error {
                 Error::Refused => prefs::row("print-error".into(), "Printer access denied."),
+                Error::NoReply if matches!(request, PrintRequest::Test(_)) => {
+                    prefs::row("print-error".into(), "The test page may already have been sent.")
+                        .help([error.to_string()])
+                }
+                _ if *request == PrintRequest::Read => {
+                    prefs::row("print-error".into(), "Couldn’t Refresh Printers").help([error.to_string()])
+                }
                 _ => prefs::row("print-error".into(), "Couldn’t Complete Printer Request").help([error.to_string()]),
+            };
+            let row = match request {
+                PrintRequest::Add(found) => row.help([format!("Try again with {}", found.uri)]),
+                _ => row,
             };
             row.control(retry)
         };
@@ -267,7 +327,7 @@ impl View {
             prefs::page("printers".into(), self.is_narrow, groups.into_iter().map(|group| group.build(cx)).collect())
         };
         let mut groups = self.print_error(cx);
-        if self.printing.error == Some(Error::Missing) {
+        if self.printing.missing() {
             return page(groups);
         }
         let Some(state) = &self.printing.state else {
@@ -320,7 +380,7 @@ impl View {
 
     pub(super) fn add_printer(&self, cx: &Context<Self>) -> Vec<prefs::Group> {
         let mut groups = self.print_error(cx);
-        if self.printing.error == Some(Error::Missing) {
+        if self.printing.missing() {
             return groups;
         }
         let input = self.address.read(cx).text();
@@ -371,7 +431,7 @@ impl View {
 
     pub(super) fn queue(&self, name: &str, cx: &Context<Self>) -> Vec<prefs::Group> {
         let mut groups = self.print_error(cx);
-        if self.printing.error == Some(Error::Missing) {
+        if self.printing.missing() {
             return groups;
         }
         let Some(state) = &self.printing.state else { return groups };

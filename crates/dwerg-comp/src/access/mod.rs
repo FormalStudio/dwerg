@@ -26,6 +26,7 @@ use smithay::{
     },
 };
 
+pub(crate) use game::X11Games;
 pub(crate) use question::{About, Who};
 
 use crate::{State, state::ClientState};
@@ -60,7 +61,7 @@ pub struct Program {
     /// The systemd unit from its cgroup. Any program of the user can start one under a name that is free, so it tells
     /// something only together with the file.
     pub unit: Option<String>,
-    /// Whether its file is Wine's or in a library of Steam's.
+    /// Whether its file is Wine's or in a library of Steam's, or that of the program it emulates.
     pub game: bool,
 }
 
@@ -141,7 +142,7 @@ impl Kind {
     }
 
     /// The portal, for a test that is not at its path.
-    #[cfg(feature = "test-control")]
+    #[cfg(any(test, feature = "test-control"))]
     pub(crate) fn portal() -> Self {
         let (executable, unit) = (Some(PORTAL.0.into()), Some(PORTAL.1.into()));
         Self::App(Program { executable, unit, ..Program::default() })

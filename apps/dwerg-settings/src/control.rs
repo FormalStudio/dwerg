@@ -227,7 +227,8 @@ fn choose(
         entries.iter().map(|entry| entry.label.clone()).chain(others.iter().map(|kind| name(kind))).collect();
     let starts: Vec<_> = others.iter().map(|kind| start(kind, now.record)).collect();
     let (to, title) = (set.clone(), now.record.about.label);
-    let list = select(now.key.to_owned(), labels);
+    let key = now.key.to_owned();
+    let list = select(key.clone(), labels);
     let list =
         list.selected(selected).label(now.name.clone()).tab_stop(!now.disabled).disabled(now.disabled).on_change(
             move |to_: &SelectChanged, window, cx| match entries.get(to_.index) {
@@ -236,7 +237,7 @@ fn choose(
                 None if to_.index == selected => {}
                 None => match starts.get(to_.index - entries.len()) {
                     Some(Some(value)) => to(Ok(Some(value.clone())), cx),
-                    Some(None) => pick(title, window, cx, to.clone()),
+                    Some(None) => pick(&key, title, window, cx, to.clone()),
                     None => {}
                 },
             },
@@ -334,11 +335,12 @@ fn one(now: &Now<'_>, kind: &Kind, id: String, file: &std::path::Path, set: &Set
             } else {
                 path.rsplit('/').next().unwrap_or(path).to_owned()
             };
+            let key = now.key.to_owned();
             button(id, if name.is_empty() { "Choose…".into() } else { name })
                 .tooltip(path.to_owned())
                 .tab_stop(!disabled)
                 .disabled(disabled)
-                .on_click(move |_: &ClickEvent, window, cx| pick(title, window, cx, set.clone()))
+                .on_click(move |_: &ClickEvent, window, cx| pick(&key, title, window, cx, set.clone()))
                 .into_any_element()
         }
         (kind, _) => match written(kind, now.value) {
@@ -382,13 +384,19 @@ pub fn open(file: &std::path::Path) {
     });
 }
 
-fn pick(title: &'static str, window: &mut Window, cx: &mut App, set: Set) {
-    window.open_dialog(cx, OpenDialog::file().prompt(title).extensions(PICTURES), move |paths, cx| {
-        if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
-            let path = path.into_os_string().into_string().map_err(|_| "the path is no text in UTF-8".to_owned());
-            set(path.map(|path| Some(path.into())), cx);
-        }
-    });
+fn pick(key: &str, title: &'static str, window: &mut Window, cx: &mut App, set: Set) {
+    dwerg_setup_ui::chooser::open(
+        key,
+        window,
+        cx,
+        OpenDialog::file().prompt(title).extensions(PICTURES),
+        move |chosen, cx| {
+            if let Some(path) = chosen {
+                let path = path.into_os_string().into_string().map_err(|_| "the path is no text in UTF-8".to_owned());
+                set(path.map(|path| Some(path.into())), cx);
+            }
+        },
+    );
 }
 
 /// Whether a value is of a kind, for those that can be beside others.

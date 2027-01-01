@@ -760,7 +760,7 @@ pub fn draw_on(desk: &Desk, node: u64) {
 /// The same with these layouts.
 pub fn draw_with(desk: &Desk, node: u64, modifiers: Vec<u64>) {
     let codes = [DrmFourcc::Argb8888, DrmFourcc::Xrgb8888].map(|code| code as u32).to_vec();
-    let gpu = Gpu { node, integrated: true, codes, modifiers };
+    let gpu = Gpu { node, integrated: true, codes, drawn: modifiers.clone(), modifiers };
     desk.control(&Command::Gpus { gpus: vec![gpu], plane: None });
 }
 

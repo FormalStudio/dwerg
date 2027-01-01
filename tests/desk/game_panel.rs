@@ -72,6 +72,141 @@ fn the_game_hears_no_shortcut_and_the_graph_counts_only_new_pictures() {
     budget!("3M", "closed", shell.heard.desktop.iter().filter(|e| new_picture(e)).count() as u32);
 }
 
+/// The last that the panel was told of the game.
+fn told(shell: &dwerg_test::ScriptedClient) -> &Event {
+    shell.heard.desktop.iter().rfind(|e| matches!(e, Event::GameFrames { .. })).expect("no game frames")
+}
+
+#[test]
+fn a_steady_rate_has_no_hitches_whatever_the_display_has() {
+    let desk = Desk::start(&["640x480@100"]);
+    let mut shell = desk.connect_as(Client::Shell);
+    let _model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    let popup = shell.surface(Role::Popup, "game", None, (300, 200));
+    shell.fill(&popup, 0xff303030);
+    let mut game = desk.connect();
+    let w = game.window("steam_app_123", (640, 480), 0xff000000);
+    w.toplevel.set_fullscreen(None);
+    game.acknowledge(&w);
+    let mut pictures = |times: &[u64]| {
+        for (n, ms) in (0..).zip(times) {
+            game.commit(&w.surface, (640, 480), 0xff000001 + n * 7919);
+            desk.advance(Duration::from_millis(*ms));
+        }
+    };
+    // Each stays for three refreshes, and then every second one for two.
+    pictures(&[30; 100]);
+    pictures(&[10, 20].repeat(50));
+    toggle(&desk);
+    desk.frame();
+    shell.sync();
+    let sample = told(&shell);
+    let Event::GameFrames { worst, hitches, .. } = sample else { unreachable!() };
+    assert_eq!((*worst, *hitches), (30_000, 0), "{sample:?}");
+}
+
+/// What the game shows while the panel is open, of a display whose pictures tear.
+fn torn(mut picture: impl FnMut(&Desk, &mut dwerg_test::ScriptedClient, &dwerg_test::RoleSurface, u32) -> u64) -> u32 {
+    let desk = Desk::start(&["640x480@100"]);
+    desk.control(&Command::Tears(true));
+    let mut shell = desk.connect_as(Client::Shell);
+    let _model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    let popup = shell.surface(Role::Popup, "game", None, (300, 200));
+    shell.fill(&popup, 0xff303030);
+    let mut game = desk.connect();
+    let w = game.window("steam_app_123", (640, 480), 0xff000000);
+    w.toplevel.set_fullscreen(None);
+    game.acknowledge(&w);
+    toggle(&desk);
+    desk.frame();
+    for n in 0..100 {
+        let stays = picture(&desk, &mut shell, &popup, n);
+        game.commit(&w.surface, (640, 480), 0xff000001 + n * 7919);
+        desk.advance(Duration::from_millis(stays));
+    }
+    desk.advance(Duration::from_millis(200));
+    shell.sync();
+    let Event::GameFrames { hitches, .. } = told(&shell) else { unreachable!() };
+    *hitches
+}
+
+/// It commits for other reasons as well, and a commit without a picture holds up nothing.
+#[test]
+fn only_a_new_picture_of_the_panel_holds_up_a_frame_of_the_game() {
+    for (is_new, hitches) in [(false, 1), (true, 0)] {
+        let found = torn(|_, shell, popup, n| {
+            if n == 50 && is_new {
+                shell.fill(popup, 0xff405060);
+            } else if n == 50 {
+                popup.surface.commit();
+                shell.sync();
+            }
+            if n == 50 { 20 } else { 10 }
+        });
+        assert_eq!(found, hitches, "a new picture: {is_new}");
+    }
+}
+
+#[test]
+fn a_game_that_tears_has_no_beat_of_the_display() {
+    assert_eq!(torn(|_, _, _, n| if n % 20 == 7 { 20 } else { 10 }), 5);
+}
+
+#[test]
+fn a_frame_counts_as_it_was_seen_when_the_game_goes_on_otherwise() {
+    for tears_first in [true, false] {
+        let found = torn(|desk, _, _, n| {
+            if n % 50 == 0 {
+                desk.control(&Command::Tears((n == 0) == tears_first));
+            }
+            if n % 10 == 7 { 20 } else { 10 }
+        });
+        assert_eq!(found, 5, "those that tore, which were the first ones: {tears_first}");
+    }
+}
+
+/// What a game draws on one GPU can be seen on the display of another one.
+#[test]
+fn the_panel_names_the_gpu_that_draws_the_game() {
+    let desk = Desk::start(&["640x480"]);
+    let gpu = |node: u64, integrated| dwerg_comp::control::Gpu {
+        node: 226 << 8 | node,
+        integrated,
+        codes: vec![u32::from_le_bytes(*b"AR24")],
+        modifiers: vec![0],
+        drawn: vec![0],
+    };
+    // The one that games are to draw on comes first here, as the only one that the desk really has.
+    desk.control(&Command::Gpus { gpus: vec![gpu(129, false), gpu(128, true)], plane: None });
+    let mut shell = desk.connect_as(Client::Shell);
+    let _model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    let popup = shell.surface(Role::Popup, "game", None, (300, 200));
+    shell.fill(&popup, 0xff303030);
+    let mut game = desk.connect();
+    let w = game.window("steam_app_123", (640, 480), 0xff000000);
+    w.toplevel.set_fullscreen(None);
+    game.acknowledge(&w);
+    game.commit(&w.surface, (640, 480), 0xff001122);
+    toggle(&desk);
+    desk.frame();
+    shell.sync();
+    let card = |shell: &dwerg_test::ScriptedClient| match told(shell) {
+        Event::GameFrames { card, .. } => card.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(card(&shell), "", "nobody knows who has drawn into ordinary memory");
+    let memory = rustix::fs::memfd_create("dwerg-test", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+    rustix::fs::ftruncate(&memory, 640 * 480 * 4).unwrap();
+    let buffer = game.gpu_buffer(std::os::fd::AsFd::as_fd(&memory), (640, 480), 640 * 4, *b"AR24");
+    w.surface.attach(Some(&buffer), 0, 0);
+    w.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+    w.surface.commit();
+    game.sync();
+    desk.advance(Duration::from_millis(200));
+    shell.sync();
+    assert_eq!(card(&shell), "software0");
+}
+
 #[test]
 fn profile_and_picture() {
     for scheme in ["dark", "light"] {

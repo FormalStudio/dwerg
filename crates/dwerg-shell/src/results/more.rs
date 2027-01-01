@@ -272,6 +272,7 @@ impl Results {
                 .role(Role::Button)
                 .aria_label(row.label.clone())
                 .aria_selected(selected)
+                .when(selected && self.navigating, |row| row.aria_focused())
                 .w_full()
                 .h(height)
                 .px(style.em(16.))

@@ -295,7 +295,7 @@ fn dragging_the_wallpaper_follows_the_configured_vertical_axis() {
     };
     drag(200., 700.);
     assert_eq!(in_front(&mut shell, &model), 0);
-    drag(1100., 100.);
+    drag(1100., 450.);
     assert_eq!(in_front(&mut shell, &model), 1);
     assert!(!told(&mut shell, &model).iter().any(|event| event.contains("Closed")));
 }

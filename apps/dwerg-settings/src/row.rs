@@ -57,6 +57,7 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
     let mut row = prefs::row(format!("{key}-row"), said.label)
         .before(said.picture)
         .help(words::under(record, state.trouble(key), state))
+        .help(dwerg_setup_ui::chooser::error(key, cx))
         .dimmed(is_idle)
         .marked(said.is_marked)
         .note(said.of);
@@ -102,18 +103,24 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
         let choose = button(key.to_owned(), "Choose…").tab_stop(!now.disabled).disabled(now.disabled).on_click(
             move |_: &ClickEvent, window, cx| {
                 let set = set.clone();
-                window.open_dialog(cx, OpenDialog::directory().prompt("Choose Wallpaper Folder"), move |paths, cx| {
-                    if let Some(folder) = paths.and_then(|paths| paths.into_iter().next()) {
-                        set(
-                            folder
-                                .into_os_string()
-                                .into_string()
-                                .map(|path| Some(path.into()))
-                                .map_err(|_| "The folder name isn’t UTF-8.".to_owned()),
-                            cx,
-                        );
-                    }
-                });
+                dwerg_setup_ui::chooser::open(
+                    crate::gallery::FOLDER,
+                    window,
+                    cx,
+                    OpenDialog::directory().prompt("Choose Wallpaper Folder"),
+                    move |chosen, cx| {
+                        if let Some(folder) = chosen {
+                            set(
+                                folder
+                                    .into_os_string()
+                                    .into_string()
+                                    .map(|path| Some(path.into()))
+                                    .map_err(|_| "The folder name isn’t UTF-8.".to_owned()),
+                                cx,
+                            );
+                        }
+                    },
+                );
             },
         );
         return row.control(with_retry(choose, key, model, cx)).build(cx);

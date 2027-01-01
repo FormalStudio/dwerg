@@ -104,6 +104,22 @@ impl<'a> Settings<'a> {
         fs::read_to_string(&self.file).unwrap()
     }
 
+    fn snapshot(&self) -> News {
+        let started = Instant::now();
+        let (settings, mistakes) = dwerg_settings::read_settings(&self.file, None);
+        News::Read { started, settings: Box::new(settings), mistakes, read_only: false }
+    }
+
+    fn reply(&mut self) -> News {
+        loop {
+            let news = self.news.recv_blocking().unwrap();
+            if matches!(news, News::Written { .. } | News::Arranged(_)) {
+                return news;
+            }
+            self.model.update(self.cx, |model, cx| model.hear(news, cx));
+        }
+    }
+
     fn wait_for(&mut self, text: &str) {
         self.wait(text, |this| this.file().contains(text));
     }
@@ -415,27 +431,99 @@ fn a_rule_names_a_display_by_what_it_is(cx: &mut TestApp) {
 }
 
 #[nd::test]
-fn a_late_read_of_the_previous_profile_cannot_change_the_new_selection(cx: &mut TestApp) {
+fn the_profile_chooser_reports_a_missing_helper(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "", two(), LONG);
+    app.cx.set_global(dwerg_setup_ui::chooser::Helper(Box::new(|| std::process::Command::new("false"))));
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable).unwrap();
+    app.choose("display-profile", 2);
+    app.wait("profile error", |app| {
+        nd::system::run_pending(app.cx);
+        app.node("display-profile-row").unwrap().subtree_text().contains("Couldn’t open the file chooser")
+    });
+}
+
+#[nd::test]
+fn a_private_colour_profile_uses_the_helper(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "", two(), LONG);
+    let opened = Rc::new(std::cell::Cell::new(false));
+    let called = opened.clone();
+    app.cx.set_global(dwerg_setup_ui::chooser::Helper(Box::new(move || {
+        called.set(true);
+        std::process::Command::new("true")
+    })));
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable).unwrap();
+    // Before the list of installed profiles returns, Add follows Automatic and None.
+    app.choose("display-profile", 2);
+    app.wait("the profile chooser", |app| {
+        nd::system::run_pending(app.cx);
+        opened.get()
+    });
+}
+
+#[nd::test]
+fn the_first_display_read_cannot_cover_a_second_choice(cx: &mut TestApp) {
     let mut app = Settings::open(cx, &format!("{MINE}profile = \"/calibrated/Mine.icc\"\n"), two(), LONG);
     app.choose("display-profile", 1);
-    // Hold the first snapshot until the second choice is on screen.
-    let start = Instant::now();
-    let previous = loop {
-        assert!(start.elapsed() < Duration::from_secs(5), "the watcher did not see None");
-        match app.news.try_recv() {
-            Ok(read @ News::Read { .. }) => break read,
-            Ok(news) => app.model.update(app.cx, |model, cx| model.hear(news, cx)),
-            Err(_) => std::thread::sleep(Duration::from_millis(10)),
-        }
-    };
+    let first = app.reply();
+    assert!(matches!(first, News::Arranged(None)));
+    let snapshot = app.snapshot();
     app.choose("display-profile", 0);
-    assert_eq!(app.value("display-profile"), "Automatic");
-    app.model.update(app.cx, |model, cx| model.hear(previous, cx));
+    app.model.update(app.cx, |model, cx| {
+        model.hear(first, cx);
+        model.hear(snapshot, cx);
+    });
     app.cx.run_until_idle();
     assert_eq!(app.value("display-profile"), "Automatic");
-    app.wait("the profile override is removed", |app| !app.file().contains("profile"));
+    assert!(matches!(app.reply(), News::Arranged(None)));
+}
+
+#[nd::test]
+fn a_late_read_of_the_previous_profile_cannot_change_the_new_selection(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, &format!("{MINE}profile = \"/calibrated/Mine.icc\"\n"), two(), LONG);
+    let previous = app.snapshot();
+    app.choose("display-profile", 1);
+    let first = app.reply();
+    app.model.update(app.cx, |model, cx| {
+        model.hear(first, cx);
+        model.hear(previous, cx);
+    });
+    app.cx.run_until_idle();
+    assert_eq!(app.value("display-profile"), "None");
+}
+
+#[nd::test]
+fn a_later_edit_read_before_the_write_reply_is_visible(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, &format!("{MINE}profile = \"/calibrated/Mine.icc\"\n"), two(), LONG);
+    let previous = app.snapshot();
+    app.choose("display-profile", 0);
+    let reply = app.reply();
     fs::write(&app.file, format!("{MINE}profile = \"/calibrated/Other.icc\"\n")).unwrap();
-    app.wait("a later edit is visible", |app| app.value("display-profile") == "Other");
+    let later = app.snapshot();
+    app.model.update(app.cx, |model, cx| {
+        model.hear(later, cx);
+        model.hear(reply, cx);
+        model.hear(previous, cx);
+    });
+    app.cx.run_until_idle();
+    assert_eq!(app.value("display-profile"), "Other");
+}
+
+#[nd::test]
+fn a_key_read_before_the_write_reply_keeps_the_later_edit(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[tiling]\ngap = 4.0\n", two(), LONG);
+    let key = "tiling.gap";
+    let previous = app.snapshot();
+    app.model.update(app.cx, |model, cx| model.set(key, Some(8.0.into()), cx));
+    let reply = app.reply();
+    fs::write(&app.file, "[tiling]\ngap = 9.0\n").unwrap();
+    let later = app.snapshot();
+    app.model.update(app.cx, |model, cx| {
+        model.hear(later, cx);
+        model.hear(reply, cx);
+        assert_eq!(model.now(key), Some(&9.0.into()));
+        model.hear(previous, cx);
+        assert_eq!(model.now(key), Some(&9.0.into()));
+    });
 }
 
 #[nd::test]

@@ -356,7 +356,7 @@ fn a_screen_reader_hears_of_keys_until_it_leaves_and_nobody_else_does() {
     // Nothing that is typed at the lock is told, whatever it has asked for.
     call(&reader, MONITOR, "GrabKeyboard", &()).unwrap();
     call(&reader, MONITOR, "WatchKeyboard", &()).unwrap();
-    machine.compositor.state().lock();
+    machine.compositor.state().lock(dwerg_comp::lock::Why::Key);
     assert!(machine.compositor.state().is_locked());
     pressed(&mut machine);
     let begin = Instant::now();

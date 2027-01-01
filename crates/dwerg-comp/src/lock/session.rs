@@ -136,8 +136,14 @@ impl State {
     /// The clock may still be opening its display if the wait for it ran out.
     fn finish_now(&mut self) {
         if let Some(end) = &mut self.lock.ending {
-            end.is_over = false;
+            end.is_over = true;
+            let timer = end.timer;
+            self.cancel(timer);
         }
+        self.end_shell();
+    }
+
+    pub(crate) fn finish_after_shell(&mut self) {
         self.end_lock_process();
         // Who kept it to themselves only after the logout began has their own wallpaper in it.
         let may_be_seen = self.is_login_screen() || self.shows_at_login() || self.has_usual_paper();

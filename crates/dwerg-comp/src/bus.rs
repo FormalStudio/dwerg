@@ -10,6 +10,7 @@ use crate::{
     Error, State,
     a11y::keys::{KeyEvent, Wants},
     idle::Asked,
+    lock::Why,
 };
 
 /// How many facts wait at most. More of them hold up the thread that brings them and nothing else.
@@ -19,7 +20,7 @@ const WAIT: usize = 16;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum News {
     /// The session has to be locked.
-    Lock,
+    Lock(Why),
     /// The machine is about to sleep, and waits for [`Bus::may_sleep`] with this number for a few seconds. Also the answer to
     /// [`Bus::is_asleep`] while that is so.
     Sleeps(u64),
@@ -27,6 +28,8 @@ pub enum News {
     Woke,
     /// These are all the programs that ask for something on the buses now.
     Asked(Vec<Asked>),
+    /// Somebody, of any user, has an inhibitor of logind's against `idle`, or nobody has one any more.
+    IdleHeld(bool),
     /// logind refused to end the session.
     EndRefused,
     /// A screen reader, by its name on the bus, wants this of the keys.
@@ -117,10 +120,11 @@ impl State {
     pub(crate) fn connect_bus(&mut self, bus: impl FnOnce(Teller) -> io::Result<Box<dyn Bus>>) -> Result<(), Error> {
         let (teller, news) = channel::sync_channel(WAIT);
         let heard = |event, (): &mut (), state: &mut Self| match event {
-            channel::Event::Msg(News::Lock) => state.lock(),
+            channel::Event::Msg(News::Lock(why)) => state.lock(why),
             channel::Event::Msg(News::Sleeps(night)) => state.goes_to_sleep(night),
             channel::Event::Msg(News::Woke) => state.woke(),
             channel::Event::Msg(News::Asked(asked)) => state.asked_on_bus(asked),
+            channel::Event::Msg(News::IdleHeld(held)) => state.held_by_logind(held),
             channel::Event::Msg(News::EndRefused) => state.end_refused(),
             channel::Event::Msg(News::Keys(who, wants)) => state.wants_keys(who, wants),
             channel::Event::Closed => {}

@@ -2,18 +2,23 @@
 
 use dwerg_comp::control::Command;
 use dwerg_portal::picture::Want;
-use dwerg_test::{Desk, Image};
+use dwerg_protocol::client::dwerg_surface_v1::{Attach, Driver, DwergSurfaceV1, Kind};
+use dwerg_test::{Desk, Image, Role};
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::Options;
 
 use crate::{
-    protocols::capture::{Stream, screencopy},
+    protocols::capture::{Stream, opaque, screencopy},
     sharing::picture,
-    windows::{BLUE, GREEN, app, ms, rgba, window_at},
+    windows::{
+        BLUE, GREEN, RED, app,
+        client::{App, Part},
+        ms, rgba, shell, window_at,
+    },
 };
 
 pub(crate) const VAULT: &str = "org.keepassxc.KeePassXC";
 pub(crate) const INK: u32 = 0xfff3_09d7;
-const MENU: u32 = 0xff19_fce7;
+pub(crate) const MENU: u32 = 0xff19_fce7;
 const PAINT: &str = "appearance.style = 'dark'\nwindows.round-corners = false\n";
 const COVER: u32 = 0xff22_2226;
 const SIZE: (u32, u32) = (320, 240);
@@ -371,4 +376,158 @@ fn a_nested_desktop_file_covers_the_app_by_its_launcher_id() {
     assert_eq!(image.at(200, 50), rgba(GREEN));
     assert_eq!(desk.capture(1).at(50, 50), rgba(INK));
     absent(&image, INK);
+}
+
+/// What Dwerg's own recorder is given of the first display.
+pub(crate) fn recorder(desk: &Desk) -> Stream {
+    let app = shell(desk);
+    let desktop = app.shell.as_ref().unwrap().get_desktop(&app.handle, ());
+    let source = desktop.recording_source(1, 0, &app.handle, ());
+    Stream::new(app, &source, Options::empty())
+}
+
+/// A bar as the shell makes it, with a song in it: the background is green, and what is drawn on it, the lit button of the
+/// song too, is red.
+pub(crate) struct Bar {
+    shell: App,
+    /// The display it is on, counted from zero.
+    output: usize,
+    panel: Part,
+    song: Vec<Part>,
+}
+
+impl Bar {
+    /// Where the button is, from the cover and the bars in it.
+    pub(crate) const BUTTON: std::ops::Range<u32> = 88..176;
+    const SIZE: (i32, i32) = (320, 32);
+
+    pub(crate) fn new(desk: &Desk) -> Self {
+        Self::on(desk, 0)
+    }
+
+    pub(crate) fn on(desk: &Desk, output: usize) -> Self {
+        let mut shell = shell(desk);
+        let panel = shell.part(Role::Panel, "", Some(output), (0, 32));
+        let whole = (0., 0., 320., 32.);
+        solid(&panel.role, whole, GREEN);
+        panel.role.add_part(Kind::Picture, Attach::Surface, 0, Driver::Overview, 0, 320., 32.);
+        panel.role.add_stop(0, 0., 0., 0., 0., 320., 32., 0., 0., 0., 1., 0);
+        shell.fill(&panel, Self::SIZE, RED);
+        desk.frame();
+        Self { shell, output, panel, song: Vec::new() }
+    }
+
+    /// A song begins: its title, its cover and its bars come into the bar.
+    pub(crate) fn plays(&mut self, desk: &Desk) {
+        for (name, x, width) in
+            [("now-playing", 120, 24), ("now-playing-cover", 100, 16), ("now-playing-spectrum", 150, 14)]
+        {
+            let item = self.shell.part(Role::BarItem, name, Some(self.output), (width, 16));
+            item.role.set_anchor(&self.panel.role, f64::from(x), 8., f64::from(width), 16.);
+            if name == "now-playing-spectrum" {
+                solid(&item.role, (0., 0., f64::from(width), 16.), INK);
+            }
+            self.shell.fill(&item, (width, 16), INK);
+            self.song.push(item);
+        }
+        desk.frame();
+    }
+
+    /// Opens the panel of the song.
+    pub(crate) fn opens(&mut self, desk: &Desk) {
+        let sheet = self.shell.part(Role::Popup, "now-playing", None, (120, 80));
+        sheet.role.set_anchor(&self.panel.role, 100., 0., 64., 32.);
+        self.shell.fill(&sheet, (120, 80), MENU);
+        desk.control(&Command::Toggle { name: "now-playing".into() });
+        self.shell.sync();
+        desk.advance(ms(500));
+        self.song.push(sheet);
+    }
+}
+
+fn solid(part: &DwergSurfaceV1, (x, y, width, height): (f64, f64, f64, f64), color: u32) {
+    part.add_part(Kind::Solid, Attach::Surface, 0, Driver::Overview, 0, 0., 0.);
+    part.add_stop(0, 0., 0., x, y, width, height, 0., 0., 0., 1., color);
+}
+
+/// Whether a picture has the bar without the song: its background where the button is, and all of the rest.
+#[track_caller]
+pub(crate) fn has_no_song(image: &Image) {
+    absent(image, INK);
+    absent(image, MENU);
+    for (x, y) in (0..320).flat_map(|x| (0..32).map(move |y| (x, y))) {
+        let is = rgba(if Bar::BUTTON.contains(&x) { GREEN } else { RED });
+        assert_eq!(image.at(x, y)[..3], is[..3], "at {x}, {y}");
+    }
+}
+
+#[test]
+fn what_plays_is_in_no_video_and_in_every_still() {
+    let desk = Desk::start(&["320x240"]);
+    settings(&desk, "");
+    let mut bar = Bar::new(&desk);
+    let mut film = recorder(&desk);
+    let print = || Stream::output(&desk, Options::empty()).next(&desk);
+    let bare = opaque(film.next(&desk));
+    assert!(bare == opaque(desk.capture(1)), "nothing is hidden while nothing plays");
+    film.ask(None);
+    bar.plays(&desk);
+    assert!(film.comes(&desk));
+    has_no_song(&film.image());
+
+    // The panel opens, and nothing of that reaches the recording.
+    film.ask(None);
+    bar.opens(&desk);
+    assert!(!film.comes(&desk), "a recording is told of the panel");
+    let local = desk.capture(1);
+    assert!(local.bounds(rgba(INK)).is_some() && local.bounds(rgba(MENU)).is_some());
+    has_no_song(&recorder(&desk).next(&desk));
+    has_no_song(&screencopy(&desk, SIZE));
+    for still in [print(), portal(&desk)] {
+        assert!(opaque(still) == opaque(local.clone()), "a still is what the display shows");
+    }
+
+    settings(&desk, "privacy.hide-now-playing = false");
+    for image in [recorder(&desk).next(&desk), screencopy(&desk, SIZE), print(), portal(&desk)] {
+        assert!(opaque(image) == opaque(local.clone()), "turned off, all have it");
+    }
+    settings(&desk, "");
+    has_no_song(&recorder(&desk).next(&desk));
+    assert!(opaque(desk.capture(1)) == opaque(local));
+}
+
+#[test]
+fn a_recording_goes_on_without_the_song_that_is_hidden_during_a_copy() {
+    let desk = Desk::start(&["320x240"]);
+    settings(&desk, "privacy.hide-now-playing = false");
+    let mut bar = Bar::new(&desk);
+    bar.plays(&desk);
+    bar.opens(&desk);
+    let local = opaque(desk.capture(1));
+    assert!(local.bounds(rgba(INK)).is_some() && local.bounds(rgba(MENU)).is_some());
+
+    let mut film = recorder(&desk);
+    let mut print = Stream::output(&desk, Options::empty());
+    desk.control(&Command::HoldCopies(true));
+    desk.control(&Command::Reset);
+    film.ask(None);
+    print.ask(None);
+    assert!((0..20).any(|_| {
+        desk.frame();
+        desk.report().frames.iter().any(|frame| frame.captured > 0)
+    }));
+    settings(&desk, "");
+    desk.control(&Command::HoldCopies(false));
+    assert!(!film.is_answered(), "the picture with the song is given");
+    assert!(print.comes(&desk));
+    assert!(opaque(print.image()) == local, "a still keeps the song");
+    assert!(film.comes(&desk));
+    has_no_song(&film.image());
+
+    // It is told of nothing twice, and of what comes after.
+    film.ask(None);
+    assert!(!film.comes(&desk));
+    settings(&desk, "privacy.hide-now-playing = false");
+    assert!(film.comes(&desk));
+    assert!(opaque(film.image()) == local);
 }

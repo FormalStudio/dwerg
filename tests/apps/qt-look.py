@@ -2,21 +2,30 @@
 
 import sys
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEvent
 from PyQt6.QtGui import QPalette
 from PyQt6.QtWidgets import QApplication, QWidget
 
 app = QApplication(sys.argv)
 
 
-def colour(role):
-    return ",".join(str(part) for part in app.palette().color(role).getRgb()[:3])
+class Window(QWidget):
+    def report(self):
+        roles = QPalette.ColorRole
+        colours = []
+        for role in (roles.Window, roles.WindowText, roles.Base, roles.Highlight):
+            rgb = self.palette().color(role).getRgb()[:3]
+            colours.append(",".join(map(str, rgb)))
+        self.setWindowTitle(" ".join(["look:", *colours, app.font().family().replace(" ", "-")]))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange:
+            self.report()
 
 
-roles = QPalette.ColorRole
-colours = [colour(role) for role in (roles.Window, roles.WindowText, roles.Base, roles.Highlight)]
-window = QWidget()
-window.setWindowTitle(" ".join(["look:", *colours, app.font().family().replace(" ", "-")]))
+window = Window()
+window.report()
 window.resize(600, 300)
 window.show()
 sys.exit(app.exec())

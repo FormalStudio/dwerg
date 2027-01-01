@@ -37,6 +37,8 @@ pub(super) struct Coming {
     pub(super) told: bool,
     /// Its panel was in that.
     whole: bool,
+    /// What the lock's process draws was in that.
+    has_lock: bool,
     /// Its first picture is drawn right after the next frame of another display.
     behind: bool,
     /// It is looked at in this turn of the event loop.
@@ -217,10 +219,11 @@ impl State {
         }
         let there = self.shell_has(Role::Panel, output) && self.other_mode(output).is_none();
         let whole = !self.has_shell() || there;
+        let has_lock = self.has_lock_picture(output);
         // The timer of one that was locked meanwhile may go on.
         let entry = self.outputs.entries.get_mut(&output);
         let Some(coming) = entry.and_then(|entry| entry.coming.as_mut()) else { return };
-        (coming.told, coming.whole, coming.behind) = (true, whole, false);
+        (coming.told, coming.whole, coming.has_lock, coming.behind) = (true, whole, has_lock, false);
         if let Some(timer) = coming.timer.take() {
             self.cancel(timer);
         }
@@ -287,6 +290,10 @@ impl State {
     pub(super) fn is_lit(&mut self, output: OutputId, coming: Coming) {
         if let Some(timer) = coming.timer {
             self.cancel(timer);
+        }
+        // The greeter is locked for its whole lifetime. Black is not enough: the display may take no frame after it.
+        if coming.has_lock && self.is_login_screen() {
+            self.lock_shown(output);
         }
         self.want_wallpaper();
         if self.ready.at_login()

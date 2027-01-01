@@ -405,8 +405,20 @@ fn a_game_at_240_loses_nothing_to_a_cast_at_60() {
 /// which the least of many frames is hardly touched by what else the machine does.
 #[test]
 fn a_cast_of_a_whole_display_costs_little_beside_drawing_it() {
+    // What plays is hidden from the cast, so each of its frames is a scene of its own.
+    let [without, with] = [false, true].map(cast_beside_drawing);
+    budget!("3B", "cast-processor", without.max(with));
+}
+
+fn cast_beside_drawing(plays: bool) -> f64 {
     let desk = Desk::start(&["1280x800@60"]);
     let _pipewire = PipeWire::start(desk.dir());
+    let _bar = plays.then(|| {
+        let mut bar = crate::private::Bar::new(&desk);
+        bar.plays(&desk);
+        bar.opens(&desk);
+        bar
+    });
     let mut app = app(&desk);
     let size = (1280, 800);
     let window = window_at(&desk, &mut app, "app", (0., 0.), size, RED);
@@ -429,8 +441,8 @@ fn a_cast_of_a_whole_display_costs_little_beside_drawing_it() {
     let reader = Reader::start(casting.nodes[0].id, Some(1000));
     reader.next(frames(&desk));
     let cast = frame(&|| drop(reader.next(frames(&desk))));
-    eprintln!("{alone} ns for a frame, {cast} ns with a cast");
-    budget!("3B", "cast-processor", cast / alone);
+    eprintln!("{alone} ns for a frame, {cast} ns with a cast, with a song: {plays}");
+    cast / alone
 }
 
 /// A piece of the picture has the colours of the app, and a window needs no screen that shows it.
@@ -795,6 +807,81 @@ fn private_pixels_never_enter_a_pipewire_buffer() {
     assert!(!screen.comes(&desk));
     assert_eq!(desk.capture(1).at(50, 50), rgba(RED));
     assert!(reader.rest().is_empty());
+}
+
+#[test]
+fn what_plays_never_enters_a_pipewire_buffer() {
+    use crate::{
+        private::{Bar, has_no_song},
+        protocols::capture::{Stream, opaque},
+        sharing::picture,
+    };
+    use dwerg_portal::picture::Want;
+    use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::Options;
+
+    let desk = Desk::start(&["320x240@60"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let mut bar = Bar::new(&desk);
+    let casting = Casting::start(&desk, Choice::Display(1), Pointer::Hidden);
+    let reader = casting.reader();
+    reader.next(frames(&desk));
+    bar.plays(&desk);
+    bar.opens(&desk);
+    let last = reader.until(frames(&desk), |picture| {
+        let Some(image) = &picture.image else { return false };
+        // The song comes surface by surface, and its button is in the bar before all of them are there.
+        assert_eq!(image.bounds(rgba(crate::private::INK)), None);
+        image.at(Bar::BUTTON.start, 16) == rgba(GREEN)
+    });
+    has_no_song(&last.image.unwrap());
+    let local = opaque(desk.capture(1));
+    assert!(local.bounds(rgba(crate::private::INK)).is_some());
+
+    // A screenshot during the cast has it.
+    let mut print = Stream::output(&desk, Options::empty());
+    for still in [print.next(&desk), picture(&desk, Want::All, || {}).unwrap().unwrap()] {
+        assert!(opaque(still) == local);
+    }
+    for hides in [false, true] {
+        desk.control(&Command::Settings { toml: format!("privacy.hide-now-playing = {hides}") });
+        let image = reader.next(frames(&desk)).image.unwrap();
+        if hides { has_no_song(&image) } else { assert!(opaque(image) == opaque(desk.capture(1))) }
+    }
+}
+
+/// The song and its panel are there before the cast, on the second display.
+#[test]
+fn the_first_picture_of_a_cast_has_nothing_of_what_plays() {
+    use crate::private::{Bar, INK, MENU, has_no_song};
+    use dwerg_portal::cast::Device;
+
+    let desk = Desk::start(&["320x240@60", "320x240@60"]);
+    let _pipewire = PipeWire::start(desk.dir());
+    desk.control(&Command::Settings { toml: "bar.displays = 'all'".into() });
+    let mut bar = Bar::on(&desk, 1);
+    // A panel opens on the display with the pointer.
+    desk.control(&Command::Pointer { x: 400., y: 200. });
+    bar.plays(&desk);
+    bar.opens(&desk);
+    let first = |devices| {
+        let mut user = User::new(&desk);
+        let mut casting = Casting::ask(&desk, Wish { devices, ..wish(Pointer::Hidden) });
+        user.answers(&[Choice::Display(2)], Answer::Allow);
+        if !devices.is_empty() {
+            assert!(matches!(casting.next(), Event::Controls(_)));
+        }
+        casting.begins();
+        casting.reader().next(frames(&desk)).image.unwrap()
+    };
+    let ways = [Device::empty(), Device::Pointer | Device::Keyboard];
+    let local = desk.capture(2);
+    assert!([INK, MENU].into_iter().all(|color| local.bounds(rgba(color)).is_some()));
+    ways.into_iter().for_each(|devices| has_no_song(&first(devices)));
+
+    desk.control(&Command::Overview { view: 1 });
+    desk.advance(Duration::from_millis(1500));
+    assert!(desk.capture(2).bounds(rgba(INK)).is_some());
+    ways.into_iter().for_each(|devices| has_no_song(&first(devices)));
 }
 
 #[test]

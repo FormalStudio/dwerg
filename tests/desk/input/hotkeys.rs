@@ -289,6 +289,7 @@ fn what_writes_with_ctrl_or_shift_goes_to_the_focused_app_as_well() {
 #[test]
 fn a_program_shares_four_combinations_however_it_asks() {
     let desk = Desk::start(&["640x480"]);
+    desk.control(&Command::Settings { toml: "power.screensaver-style = 'blank'".into() });
     let boxed = || App::new(desk.connect_as(Client::Sandboxed).connection.clone());
     let mut discord = boxed();
     let manager = discord.bind::<Manager>();

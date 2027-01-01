@@ -101,7 +101,7 @@ pub fn open(
         })
         .detach();
         cx.observe(&field, |_, _, cx| cx.notify()).detach();
-        let mut open = false;
+        let mut previous = Overview::Closed;
         let launchers = apps.clone();
         let screen = desktop.read(cx).output(display, cx).map(|(_, output)| output.size);
         cx.observe(&desktop, move |search, desktop, cx| {
@@ -112,19 +112,25 @@ pub fn open(
             if std::mem::replace(&mut search.screen, size) != size {
                 cx.notify();
             }
-            if !open && overview != Overview::Closed {
+            if previous == Overview::Closed && overview != Overview::Closed {
                 search.results.ask_capabilities(cx);
                 search.results.meet(cx);
                 launchers.update(cx, |apps, cx| apps.look_for_games(cx));
             }
-            open = overview != Overview::Closed;
+            if search.grid.is_some() && (previous == Overview::Apps) != (overview == Overview::Apps) {
+                cx.notify();
+            }
+            previous = overview;
             if overview == Overview::Apps && search.grid.is_none() {
                 let weak = cx.weak_entity();
                 cx.defer(move |cx| {
                     let _ = weak.update(cx, |search, cx| {
                         if search.grid.is_none() && search.desktop.read(cx).overview == Overview::Apps {
                             match grid::open(search.display, cx.weak_entity(), search.results.items().to_vec(), cx) {
-                                Ok(grid) => search.grid = Some(grid),
+                                Ok(grid) => {
+                                    cx.observe(&grid, |_, _, cx| cx.notify()).detach();
+                                    search.grid = Some(grid);
+                                }
                                 Err(error) => tracing::error!("no grid: {error:#}"),
                             }
                         }
@@ -301,6 +307,24 @@ impl Render for Search {
                     .child(line)
                     .when(written, |entry| entry.child(clear)),
             );
+        // The icons are on another surface. Only the search surface has keyboard focus in AT-SPI.
+        if window.is_a11y_active()
+            && !written
+            && self.desktop.read(cx).overview == Overview::Apps
+            && let Some(app) = self.grid.as_ref().and_then(|grid| grid.read(cx).chosen())
+        {
+            let id = app.id.clone();
+            let choice = div()
+                .id(id.clone())
+                .role(Name::Button)
+                .aria_label(app.name.clone())
+                .aria_selected(true)
+                .aria_focused()
+                .absolute()
+                .size_0()
+                .on_click(cx.listener(move |search, _, _, cx| search.results.start(&id, false, cx)));
+            return root.child(choice);
+        }
         root.when(written, |root| root.child(self.results.draw(entry.height + px(27.), &style, window, cx)))
     }
 }

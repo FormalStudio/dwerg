@@ -145,6 +145,24 @@ pub enum Shown {
 }
 
 impl Shown {
+    fn form_fields(&self) -> &'static [&'static str] {
+        match self {
+            Self::AddPrinter => &["printer-address"],
+            Self::FileTypes => &["filter-types"],
+            Self::AddStartup => &["filter-startup"],
+            Self::Shortcuts => &["search-shortcuts"],
+            Self::Command(_) => &["command-name"],
+            Self::Rule(_) => &["rule-app"],
+            Self::Choice(key) if appearance::is_font(key) => &["search-fonts"],
+            Self::Choice(key) if key.starts_with(KEYS) => &["typed-shortcut"],
+            Self::Choice(LAYOUTS | OPTIONS | PINNED) => &["search-names"],
+            Self::Choice(workspaces::NAMES) => &["workspace-name-0"],
+            Self::Region(title) => region::form_fields(title),
+            Self::User(title) => users::form_fields(title),
+            _ => &[],
+        }
+    }
+
     fn title(&self, model: &Model) -> SharedString {
         match self {
             Self::Page(id) => page(id).map_or("Settings", |page| title(page, model)).into(),
@@ -271,10 +289,28 @@ enum Part {
     Finding,
 }
 
-struct Opener {
+struct PageFocus {
     page: Shown,
     query: String,
     control: Option<String>,
+    initial: std::cell::OnceCell<Option<nd::core::NodeId>>,
+}
+
+impl PageFocus {
+    fn new(page: Shown, query: String) -> Self {
+        Self { page, query, control: None, initial: Default::default() }
+    }
+
+    fn waiting(&self, id: nd::core::WindowId, cx: &mut App) -> bool {
+        let focused = cx.focused(id);
+        if *self.initial.get_or_init(|| focused) != focused {
+            return false;
+        }
+        match self.control.as_deref() {
+            Some(control) => !prefs::focus_first(id, &[control], cx),
+            None => !prefs::focus_first(id, self.page.form_fields(), cx),
+        }
+    }
 }
 
 /// The window.
@@ -289,7 +325,8 @@ pub struct View {
     is_narrow: bool,
     /// Whether the field to search in gets the focus once it is there.
     is_to_find: bool,
-    openers: Vec<Opener>,
+    opening: Option<PageFocus>,
+    openers: Vec<PageFocus>,
     /// What there is to choose from, once it has been read.
     installed: Option<Rc<Installed>>,
     engines: dwerg_services::engines::Engines,
@@ -412,6 +449,9 @@ impl View {
         let draft = Draft { name, command, shortcut: field("Super+Shift+A"), was: None };
         let rule = RuleDraft { app: field("Name or ID"), title: field("Any Title"), does: Table::new(), was: None };
         cx.observe(&joining.password, |this, field, cx| {
+            if !field.read(cx).text().is_empty() {
+                cx.set_global(dwerg_setup_ui::user_form::PasswordEntered);
+            }
             this.joining.submitted = field.read(cx).last_event() == Some(nd::components::TextEvent::Submitted);
         })
         .detach();
@@ -467,6 +507,7 @@ impl View {
             part: Part::Page,
             is_narrow: false,
             is_to_find: false,
+            opening: None,
             openers: Vec::new(),
             installed: None,
             engines: Default::default(),
@@ -590,6 +631,7 @@ impl View {
 
     /// Brings a row into view and marks it for a while.
     fn mark(&mut self, wanted: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.opening = None;
         self.asked = Some(wanted.to_owned());
         window.scroll_into_view(cx, &format!("{wanted}-row"));
         let mark = self.marked.1 + 1;
@@ -621,7 +663,7 @@ impl View {
             let page = if searching { parent } else { self.shown.clone() };
             let query = self.searched.read(cx).text().to_string();
             let index = self.openers.len();
-            self.openers.push(Opener { page, query, control: None });
+            self.openers.push(PageFocus::new(page, query));
             let view = cx.weak_entity();
             let id = window.id();
             // The dispatch tree is borrowed until the action returns, before the next page mounts.
@@ -656,8 +698,8 @@ impl View {
             self.keys.update(cx, |keys, cx| keys.set_text("", window, cx));
         }
         if shown == Shown::AddPrinter {
-            self.address.update(cx, |address, cx| address.set_text("", window, cx));
-            window.focus("printer-address");
+            let uri = self.printing.retry_address().unwrap_or_default();
+            self.address.update(cx, |address, cx| address.set_text(uri.to_owned(), window, cx));
         }
         if matches!(shown, Shown::FileTypes | Shown::AddStartup) {
             self.filter_apps.update(cx, |filter, cx| filter.set_text("", window, cx));
@@ -672,10 +714,15 @@ impl View {
         if matches!(&shown, Shown::Choice(key) if appearance::is_wallpaper(key)) {
             self.model.update(cx, |model, _| model.scan_wallpapers(true));
         }
+        if matches!(self.shown, Shown::Plugin(..)) {
+            self.plugins.update(cx, |plugins, cx| plugins.clear_passwords(window, cx));
+        }
         if matches!(self.shown, Shown::User(_)) {
-            self.leave_editor();
+            self.leave_editor(cx);
         }
         self.paired = None;
+        self.opening =
+            (!returning && !shown.form_fields().is_empty()).then(|| PageFocus::new(shown.clone(), String::new()));
         self.shown = shown;
         self.gesture = None;
         self.hovers += 1;
@@ -712,6 +759,12 @@ impl View {
         self.shown == Shown::Page(page.id()) && !is_list && !self.is_searching(cx)
     }
 
+    fn clear_code(&mut self, cx: &mut Context<Self>) {
+        self.code = cx.new(|_| TextFieldState::default());
+        cx.observe(&self.code, |_, _, cx| cx.notify()).detach();
+        cx.notify();
+    }
+
     /// Has Bluetooth devices looked for while their page can be seen, and ends what nobody can see any more.
     fn follow_bluetooth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown == Shown::Device && self.paired_device(cx).is_none() {
@@ -735,7 +788,7 @@ impl View {
         }
         let asks_code = wants.as_ref().is_some_and(bluetooth::asks_code);
         if self.pairs.hear(wants, Instant::now()) {
-            self.code.update(cx, |code, cx| code.set_text("", window, cx));
+            self.clear_code(cx);
             if asks_code {
                 focus(bluetooth::CODE, window);
             }
@@ -749,8 +802,8 @@ impl View {
         let is_private = self.joining.to.is_some()
             || self.joining.details.is_some()
             || self.joining.visit.as_ref().is_some_and(|visit| visit.read(cx).private(cx))
-            // The desktop portal opens no file dialog for a process it cannot read, and a profile takes a picture and no password.
-            || matches!(self.shown, Shown::User(title) if title != users::PROFILE)
+            || matches!(self.shown, Shown::User(_) | Shown::Plugin(..) | Shown::AddPrinter)
+            || cx.try_global::<dwerg_setup_ui::user_form::PasswordEntered>().is_some()
             || machine.wants_password().is_some()
             || machine.known().bluetooth.pairing.is_some()
             || self.had_token
@@ -794,7 +847,7 @@ impl View {
             bluetooth::Wish::Send => Answer::Code(Zeroizing::new(self.code.read(cx).text().to_string())),
             bluetooth::Wish::No => Answer::No,
         };
-        self.code.update(cx, |code, cx| code.set_text("", window, cx));
+        self.clear_code(cx);
         self.model.update(cx, |model, cx| model.ask(Ask::Answer(answer), cx));
     }
 
@@ -1081,7 +1134,7 @@ impl View {
     fn finish_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let parent = self.openers.last().map(|opener| opener.page.clone()).or_else(|| self.shown.above());
         if let Some(above) = parent {
-            let left = self.openers.last_mut().map(|opener| std::mem::take(&mut opener.query)).unwrap_or_default();
+            let left = self.openers.last().map(|opener| opener.query.clone()).unwrap_or_default();
             if let Shown::Choice(key) = &self.shown
                 && above == Shown::Shortcuts
             {
@@ -2252,6 +2305,9 @@ impl Render for View {
         self.visit_network(is_list || is_searching, window, cx);
         self.visit_printing(!is_list && !is_searching, cx);
         self.visit_apps(!is_list && !is_searching, cx);
+        if self.shown != Shown::AddPrinter && !self.address.read(cx).text().is_empty() {
+            self.address.update(cx, |address, cx| address.set_text("", window, cx));
+        }
         self.keep_private(cx);
         // A password that is typed goes when its page can not be seen.
         let is_typed = self.joining.to.is_some() || !self.joining.password.read(cx).text().is_empty();
@@ -2267,14 +2323,31 @@ impl Render for View {
             shown => shown.title(self.model.read(cx)),
         };
         if let Some(opener) = self.openers.pop_if(|opener| opener.page == self.shown)
-            && let Some(control) = opener.control
+            && let Some(control) = &opener.control
+            && self.marked().is_none()
+            && opener.query.trim() == text
         {
             window.scroll_into_view(cx, &format!("{control}-row"));
-            window.scroll_into_view(cx, &control);
-            window.focus(control);
+            self.opening = Some(opener);
         }
-        if std::mem::take(&mut self.is_to_find) {
+        let find = std::mem::take(&mut self.is_to_find);
+        if is_list || find || self.opening.as_ref().is_some_and(|opening| opening.query.trim() != text) {
+            self.opening = None;
+        }
+        if find {
             focus("search", window);
+        } else if self.opening.is_some() {
+            let view = cx.weak_entity();
+            let id = window.id();
+            // A field may still be loading, or its opener disabled until a save completes.
+            cx.defer(move |cx| {
+                let _ = view.update(cx, |view, cx| {
+                    let Some(opening) = view.opening.take() else { return };
+                    if opening.page == view.shown && opening.waiting(id, cx) {
+                        view.opening = Some(opening);
+                    }
+                });
+            });
         }
         let ground = if is_list { cx.theme().surface.sidebar } else { cx.theme().surface.base };
         let mut column = v_flex().size_full().bg(ground);
@@ -2299,6 +2372,7 @@ impl Render for View {
         let window_ref = &*window;
         let window = dwerg_setup_ui::navigation::follow_tab(scaffold())
             .key_context("Settings")
+            .on_action(prefs::measure)
             .on_action(cx.listener(|this, change: &region::ChangeClock, _, cx| this.change_clock(change, cx)))
             .on_action(cx.listener(|this, UseDefault(key): &UseDefault, _, cx| {
                 this.model.update(cx, |model, cx| model.set(key, None, cx));

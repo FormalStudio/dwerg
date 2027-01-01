@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use dwerg_layout::{OutputId, Point, WindowId};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
+use dwerg_render::DeviceId;
 use smithay::{
     input::pointer::{MotionEvent, PointerTarget},
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
@@ -20,6 +21,7 @@ pub(crate) struct Panel {
     pointer: Option<Point>,
     over: Option<WlSurface>,
     next: Option<TimerId>,
+    updates: history::Updates,
 }
 
 impl Panel {
@@ -63,6 +65,8 @@ impl State {
             self.pointer_put(at);
             self.place_cursor();
         }
+        // The frames that they held are still in what the next one tells.
+        self.game_panel.updates = panel.updates;
     }
 
     pub(crate) fn game_focus_changed(&mut self) {
@@ -107,6 +111,22 @@ impl State {
         }
     }
 
+    /// Notes a new picture of the panel, when it holds up the game: a flip that changes another plane cannot tear.
+    pub(crate) fn note_panel(&mut self, root: &WlSurface) {
+        if !self.game_panel.active() || self.shell_popup() != Some(root) {
+            return;
+        }
+        if self.shell_output(root).is_some_and(|output| self.game_display(output, None).2) {
+            let now = nanos(self.now());
+            self.game_panel.updates.push(now);
+        }
+    }
+
+    fn game_display(&self, output: OutputId, drawn_on: Option<DeviceId>) -> (String, String, bool) {
+        let (driver, card, tears) = self.backend.game_display(output, drawn_on);
+        (driver, card, tears || self.surfaces.faults.tears)
+    }
+
     pub(crate) fn waits_for_game(&self, root: &WlSurface) -> bool {
         self.game_panel.active()
             && self.shell_popup() == Some(root)
@@ -120,11 +140,12 @@ impl State {
         let Some(output) = self.window_output(id) else { return };
         let now = nanos(self.now());
         let Some(root) = self.xdg.surface(id) else { return };
+        let refresh = self.backend.refresh(output);
+        let (driver, card, tearing) = self.game_display(output, self.drawn_on(root));
         let (records, since) = self.frames.game_history(output, root);
-        let sample = history::summarize(records, since, now);
-        let variable = matches!(self.backend.refresh(output), Refresh::Variable(_));
+        let sample = history::summarize(records, since, now, &self.game_panel.updates, refresh);
+        let variable = matches!(refresh, Refresh::Variable(_));
         let can_vary = variable || self.backend.offers().iter().any(|o| o.id == output && o.can_vary == Some(true));
-        let (driver, card, tearing) = self.backend.game_display(output);
         let flags = u32::from(can_vary)
             | u32::from(variable) << 1
             | u32::from(tearing) << 2

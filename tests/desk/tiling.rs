@@ -464,11 +464,20 @@ fn the_overview_has_every_column_and_they_fly_in_from_their_sides() {
     let before = place(&tiles.desk, 3);
     tiles.desk.control(&Command::Overview { view: 1 });
     let (_, frames) = tiles.frames(1, 800);
-    // The view had 3 and 4. The others are seen first at the edge they come over.
-    let first = |number| frames.iter().find_map(|frame| across(frame, number)).unwrap();
-    assert!([1, 2].iter().all(|number| first(*number).0 < 0.), "{:?}", [1, 2].map(first));
-    assert!([5, 6].iter().all(|number| first(*number).1 > 1280.), "{:?}", [5, 6].map(first));
+    // The view had 3 and 4. The others are seen first at the edge of their workspace, beside where the row ends.
+    let first = |number| frames.iter().find(|frame| across(frame, number).is_some()).unwrap();
     let last = frames.last().unwrap();
+    let edges = |frame, number| across(frame, number).unwrap();
+    let (left, right) = (edges(last, 1).0, edges(last, 6).1);
+    for (number, shown) in [(1, 3), (2, 3), (5, 4), (6, 4)] {
+        let from = edges(first(number), number);
+        assert!(if number < 3 { from.0 < left } else { from.1 > right }, "{number}: {from:?}");
+        // The workspace gets smaller, which moves all of them, so how it moves shows beside one that was in view.
+        let apart = |frame| (edges(frame, number).0 - edges(frame, shown).0).abs();
+        let (begins, ends) = (apart(first(number)), apart(last));
+        let width = edges(last, number).1 - edges(last, number).0;
+        assert!(begins - ends >= width / 2., "{number} comes from {begins} to {ends} beside {shown}");
+    }
     for (number, [x, y, width, height]) in &last.places {
         assert!(*x >= 0. && x + width <= 1280. && *y >= 0. && y + height <= 800., "{number} is not in the picture");
     }

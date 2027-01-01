@@ -53,12 +53,24 @@ impl Typing {
             Kind::Accounts => 3,
             _ => return None,
         };
-        let field = |_| {
+        let field = |index| {
             let field = cx.new(|_| TextFieldState::default());
-            cx.observe(&field, |_, _, cx| cx.notify()).detach();
+            cx.observe(&field, move |_, field, cx| {
+                if index == 2 && !field.read(cx).text().is_empty() {
+                    cx.set_global(dwerg_setup_ui::user_form::PasswordEntered);
+                }
+                cx.notify();
+            })
+            .detach();
             field
         };
         Some(Self((0..count).map(field).collect()))
+    }
+
+    pub(super) fn clear_password(&self, window: &mut Window, cx: &mut App) {
+        if let Some(password) = self.0.get(2) {
+            password.update(cx, |field, cx| field.set_text("", window, cx));
+        }
     }
 
     fn text(&self, at: usize, cx: &App) -> String {
@@ -163,21 +175,33 @@ impl Page<'_> {
             Kind::Files => {
                 let change = self.change(setting);
                 let title = "Choose a Calendar File";
+                let key = format!("{}-{id}", self.manifest.id);
+                let error = dwerg_setup_ui::chooser::error(&key, cx);
                 let choose =
                     button(id.clone(), "Choose File…").tab_stop(true).on_click(move |_: &ClickEvent, window, cx| {
                         let (change, entries) = (change.clone(), entries.clone());
-                        window.open_dialog(cx, OpenDialog::file().title(title).prompt("Add"), move |paths, cx| {
-                            let path = paths.and_then(|paths| paths.into_iter().next());
-                            let Some(path) = path.and_then(|path| path.into_os_string().into_string().ok()) else {
-                                return;
-                            };
-                            let path = Value::String(path);
-                            if !entries.contains(&path) {
-                                change(entries.iter().cloned().chain([path]).collect::<Vec<_>>().into(), cx);
-                            }
-                        });
+                        dwerg_setup_ui::chooser::open(
+                            &key,
+                            window,
+                            cx,
+                            OpenDialog::file().title(title).prompt("Add"),
+                            move |chosen, cx| {
+                                let Some(path) = chosen.and_then(|path| path.into_os_string().into_string().ok())
+                                else {
+                                    return;
+                                };
+                                let path = Value::String(path);
+                                if !entries.contains(&path) {
+                                    change(entries.iter().cloned().chain([path]).collect::<Vec<_>>().into(), cx);
+                                }
+                            },
+                        );
                     });
-                prefs::row(format!("{id}-row"), "Add a File").help(setting.help.clone()).control(choose).build(cx)
+                prefs::row(format!("{id}-row"), "Add a File")
+                    .help(setting.help.clone())
+                    .help(error)
+                    .control(choose)
+                    .build(cx)
             }
             Kind::Links => self.new_link(setting, entries, &id, cx),
             _ => self.new_account(setting, &id, cx),

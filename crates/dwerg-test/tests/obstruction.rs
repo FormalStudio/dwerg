@@ -363,7 +363,7 @@ fn the_real_shell_leaves_install_usable() {
 mod barred {
     use dwerg_protocol::obstruction::client::{
         dwerg_obstruction_manager_v1::{DwergObstructionManagerV1, Error},
-        dwerg_obstruction_v1::DwergObstructionV1,
+        dwerg_obstruction_v1::{self, DwergObstructionV1},
     };
     use std::{fs::File, io::Write, os::fd::AsFd, os::unix::net::UnixStream, path::Path};
     use wayland_client::{
@@ -390,7 +390,8 @@ mod barred {
         },
     };
 
-    struct Heard;
+    #[derive(Default)]
+    struct Heard(Vec<u32>);
 
     pub struct Barred {
         connection: Connection,
@@ -425,7 +426,20 @@ mod barred {
         }
     }
     delegate_noop!(Heard: ignore DwergObstructionManagerV1);
-    delegate_noop!(Heard: ignore DwergObstructionV1);
+    impl Dispatch<DwergObstructionV1, ()> for Heard {
+        fn event(
+            state: &mut Self,
+            _: &DwergObstructionV1,
+            event: dwerg_obstruction_v1::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let dwerg_obstruction_v1::Event::Status { obstructed } = event {
+                state.0.push(obstructed);
+            }
+        }
+    }
     delegate_noop!(Heard: ignore WlCompositor);
     delegate_noop!(Heard: ignore WlSurface);
     delegate_noop!(Heard: ignore WlShm);
@@ -452,7 +466,8 @@ mod barred {
             toplevel.set_title(app.into());
             bars.get_toplevel_decoration(&toplevel, &handle, ()).set_mode(Mode::ServerSide);
             surface.commit();
-            queue.roundtrip(&mut Heard).unwrap();
+            let mut heard = Heard::default();
+            queue.roundtrip(&mut heard).unwrap();
             let mut file: File = tempfile::tempfile().unwrap();
             let pixels: Vec<u8> = (0..width * height).flat_map(|_| color.to_le_bytes()).collect();
             file.write_all(&pixels).unwrap();
@@ -461,24 +476,55 @@ mod barred {
             surface.attach(Some(&buffer), 0, 0);
             surface.damage(0, 0, i32::MAX, i32::MAX);
             surface.commit();
-            queue.roundtrip(&mut Heard).unwrap();
-            queue.roundtrip(&mut Heard).unwrap();
+            queue.roundtrip(&mut heard).unwrap();
+            queue.roundtrip(&mut heard).unwrap();
             let manager = globals.bind(&handle, 1..=1, ()).unwrap();
             Self { connection, queue, manager, surface }
         }
 
+        pub fn watch(&mut self) {
+            let _ = self.manager.watch(&self.surface, &self.queue.handle(), ());
+        }
+
+        pub fn statuses(&mut self) -> Vec<u32> {
+            let mut heard = Heard::default();
+            self.queue.roundtrip(&mut heard).unwrap();
+            heard.0
+        }
+
         pub fn check_duplicate(&mut self) {
+            let mut heard = Heard::default();
             let handle = self.queue.handle();
             let first = self.manager.watch(&self.surface, &handle, ());
-            self.queue.roundtrip(&mut Heard).unwrap();
+            self.queue.roundtrip(&mut heard).unwrap();
             first.destroy();
             let _ = self.manager.watch(&self.surface, &handle, ());
-            self.queue.roundtrip(&mut Heard).unwrap();
+            self.queue.roundtrip(&mut heard).unwrap();
             let _ = self.manager.watch(&self.surface, &handle, ());
-            assert!(self.queue.roundtrip(&mut Heard).is_err());
+            assert!(self.queue.roundtrip(&mut heard).is_err());
             assert_eq!(self.connection.protocol_error().unwrap().code, Error::AlreadyWatched as u32);
         }
     }
+}
+
+#[test]
+fn an_unpowered_mirror_alone_blocks_clearance() {
+    let desk = Desk::start(&["1040x760", "1040x760"]);
+    desk.control(&Command::Settings { toml: "[[display]]\nmodel = 'Headless 2'\nuse = 'mirror'\n".into() });
+    let mut app = barred::Barred::new(&desk.socket(), "org.example.Mirror", (300, 160), COVER);
+    desk.advance(ms(1000));
+    app.watch();
+    assert_eq!(app.statuses(), [1]);
+    desk.advance(ms(100));
+    assert_eq!(app.statuses(), [0]);
+    desk.control(&Command::Power { output: 2, on: false });
+    desk.control(&Command::Pointer { x: 100., y: 100. });
+    desk.advance(ms(100));
+    assert!(desk.capture(1).bounds([224, 27, 36, 255]).is_some());
+    assert_eq!(app.statuses(), [1]);
+    desk.control(&Command::Power { output: 2, on: true });
+    desk.advance(ms(100));
+    assert_eq!(app.statuses(), [0]);
 }
 
 #[test]

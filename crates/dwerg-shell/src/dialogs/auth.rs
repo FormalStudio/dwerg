@@ -19,19 +19,19 @@ use dwerg_ui::{
     gpui::{
         App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
         ParentElement, Pixels, Render, Role as Name, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
-        Styled, Task, Window, div, point, prelude::FluentBuilder, px, size,
+        Styled, Task, Window, div, point, prelude::FluentBuilder, px,
     },
     style::{Style, Type},
 };
 
 use crate::{
-    dialog::{self, PADDING, RADIUS, SPACING, WIDTH},
+    dialog::{self, PADDING, SPACING, WIDTH},
     face, focus,
     lock::{self, Private, Secret},
     look::Look,
     model::Desktop,
     reader::{Reader, Reading},
-    surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
+    surface::{State, Surface, SurfaceEvent},
     words,
 };
 
@@ -126,7 +126,7 @@ pub struct Auth {
 
 /// Makes the dialog, closed, and has polkit ask through it for as long as the shell is there. The shell has to have
 /// started, since that sets the [`Look`].
-pub fn start(desktop: Entity<Desktop>, places: Places, cx: &mut App) -> anyhow::Result<Entity<Auth>> {
+pub fn start(desktop: Entity<Desktop>, places: Places, cx: &mut App) -> Entity<Auth> {
     let auth = cx.new(|cx| Auth {
         desktop,
         places: places.clone(),
@@ -158,24 +158,8 @@ pub fn start(desktop: Entity<Desktop>, places: Places, cx: &mut App) -> anyhow::
         seen: None,
         shaken: None,
     });
-    let options =
-        SurfaceOptions { role: Role::Dialog, name: "authentication".into(), display: None, size: size(WIDTH, px(1.)) };
-    let (view, heard) = (auth.clone(), auth.downgrade());
-    let listener = move |event, cx: &mut App| {
-        let hears = |auth: &mut Auth, cx: &mut Context<Auth>| match event {
-            SurfaceEvent::Settled(State::Closed) => {
-                auth.door = Door::Closed;
-                // The next one, or the same when something else had closed it.
-                auth.show(cx);
-            }
-            SurfaceEvent::Seen(seen) => auth.set_seen(seen, cx),
-            _ => {}
-        };
-        heard.update(cx, hears).ok();
-    };
-    let surface = open_surface(cx, options, listener, move |_, _| view)?;
-    surface.role().set_radius(RADIUS.into());
-    auth.update(cx, |auth, _| auth.surface = Some(surface));
+    let desktop = auth.read(cx).desktop.clone();
+    super::keep(&auth, &desktop, cx);
 
     let hears = auth.downgrade();
     cx.spawn(async move |cx| {
@@ -216,7 +200,7 @@ pub fn start(desktop: Entity<Desktop>, places: Places, cx: &mut App) -> anyhow::
         }
     })
     .detach();
-    Ok(auth)
+    auth
 }
 
 /// Who of these the user is asked to be: themselves when they may, else root, else the first.
@@ -233,6 +217,44 @@ impl Who {
         let picture = face::picture(&login, id == own);
         let shown = if id == 0 { words::ADMINISTRATOR.into() } else { shown.into() };
         Some(Self { is_own: id == own, login, shown, picture })
+    }
+}
+
+impl super::AgentDialog for Auth {
+    const NAME: &'static str = "authentication";
+
+    fn surface(&self) -> Option<&Surface> {
+        self.surface.as_ref()
+    }
+
+    fn set_surface(&mut self, surface: Option<Surface>, cx: &mut Context<Self>) {
+        self.surface = surface;
+        self.door = Door::Closed;
+        self.seen = None;
+        self.looks = None;
+        self.start_over();
+        if self.surface.is_some() {
+            self.show(cx);
+        }
+    }
+
+    fn event(&mut self, event: SurfaceEvent, cx: &mut Context<Self>) {
+        match event {
+            SurfaceEvent::Settled(State::Closed) => {
+                self.door = Door::Closed;
+                // The next one, or the same when something else had closed it.
+                self.show(cx);
+            }
+            SurfaceEvent::Seen(seen) => self.set_seen(seen, cx),
+            _ => {}
+        }
+    }
+
+    /// A question of polkit's goes before all others, which would wait for as long as nobody can answer it.
+    fn cannot_open(&mut self, cx: &mut Context<Self>) {
+        while !self.requests.is_empty() {
+            self.dismiss(cx);
+        }
     }
 }
 
@@ -305,6 +327,10 @@ impl Auth {
     /// Opens the dialog for the first request.
     fn show(&mut self, cx: &mut Context<Self>) {
         let Some(request) = self.requests.front() else { return };
+        self.desktop.update(cx, |desktop, cx| desktop.set_proves(true, cx));
+        if self.surface.is_none() {
+            return;
+        }
         let Some(who) = Who::of(request) else {
             tracing::error!("polkit asks for nobody that is known here");
             return self.dismiss(cx);
@@ -315,7 +341,6 @@ impl Auth {
         self.who = Some(who);
         self.scroll = ScrollHandle::new();
         self.private.get_or_insert_with(Private::begin);
-        self.desktop.update(cx, |desktop, cx| desktop.set_proves(true, cx));
         self.start_over();
         if !is_own {
             self.has_reader = false;

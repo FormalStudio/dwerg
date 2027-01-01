@@ -538,6 +538,40 @@ fn an_editor_and_the_app_lose_nothing_of_each_other(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn reset_keeps_the_first_refusal_after_a_different_key_succeeds(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "tiling.gap = 4.0\ntiling.outer-gap = 2.0\n");
+    app.page(Page::Windows);
+    app.cx.set_global(Chrome(Rc::new(Yes)));
+    app.click("reset");
+    let written = || loop {
+        if let News::Written { key, number, .. } = app.news.recv_blocking().unwrap() {
+            break (key, number);
+        }
+    };
+    let (key, number) = written();
+    let (second, next) = written();
+    let first = if key == "tiling.gap" { "tiling.gap = 4.0" } else { "tiling.outer-gap = 2.0" };
+    // Replay the two answers with the first write refused and only the second reset in the file.
+    let file = app.file.clone();
+    let snapshot = |text: &str| {
+        let started = std::time::Instant::now();
+        fs::write(&file, text).unwrap();
+        let (settings, mistakes) = dwerg_settings::read_settings(&file, None);
+        News::Read { started, settings: Box::new(settings), mistakes, read_only: false }
+    };
+    app.model.update(app.cx, |model, cx| {
+        let failed = News::Written { key: key.clone(), number, result: Err("refused".into()), read_only: false };
+        model.hear(failed, cx);
+        model.hear(snapshot(first), cx);
+        model.hear(News::Written { key: second, number: next, result: Ok(()), read_only: false }, cx);
+    });
+    app.cx.run_until_idle();
+    assert!(app.said(&key).contains("refused") && app.need(&format!("{key}-retry")).enabled);
+    app.model.update(app.cx, |model, cx| model.hear(snapshot(""), cx));
+    assert!(!app.model.read(app.cx).can_retry(&key));
+}
+
+#[nd::test]
 fn a_broken_file_is_told_and_left_alone(cx: &mut TestApp) {
     let broken = "[tiling]\ngap = 4.0\ntogether = \n";
     let mut app = Settings::open(cx, broken);
@@ -813,10 +847,115 @@ fn what_was_searched_for_is_there_again_after_a_choice(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn opening_a_shortcut_keeps_its_row_in_view(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.go_to("keys.lock");
+    let row = app.need("keys.lock-row").id;
+    let search = app.need("search-shortcuts").id;
+    assert_eq!(app.marked().as_deref(), Some("keys.lock"));
+    let actions = app.cx.backend().performed();
+    assert!(actions.contains(&(row, SemanticAction::ScrollIntoView)));
+    assert!(!actions.contains(&(search, SemanticAction::ScrollIntoView)));
+    assert_ne!(app.cx.focused(app.window.id()), Some(search));
+}
+
+#[nd::test]
+fn opening_a_picker_focuses_its_own_field(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    let id = app.window.id();
+    app.go_to("workspace-names");
+    assert_eq!(app.cx.focused(id), Some(app.need("workspace-name-0").id));
+    app.go_to("keys.lock");
+    app.click("keys.lock");
+    assert_eq!(app.cx.focused(id), Some(app.need("typed-shortcut").id));
+    app.page(Page::Keyboard);
+    app.click("keyboard.layouts");
+    assert_eq!(app.cx.focused(id), Some(app.need("search-names").id));
+}
+
+#[nd::test]
+fn only_the_selected_font_is_a_tab_stop(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "[fonts]\ninterface = 'Other Mono 12'\n");
+    app.choose("fonts.interface");
+    let id = app.window.id();
+    assert_eq!(app.cx.focused(id), Some(app.need("search-fonts").id));
+    let order = app.cx.focus_order(id);
+    let selected = app.need("families-choice-Other Mono").id;
+    assert!(order.contains(&selected));
+    assert!(!order.contains(&app.need("families-choice-Adwaita Sans").id));
+    assert!(!order.contains(&app.need("families-choice-Other Black").id));
+}
+
+#[nd::test]
+fn editors_focus_the_first_field_once(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    let id = app.window.id();
+    for (page, add, first, second) in [
+        ("keys.command", "add-command", "command-name", "command-program"),
+        ("windows.rule", "add-rule", "rule-app", "rule-title"),
+    ] {
+        app.go_to(page);
+        assert!(app.cx.focus_id(id, add));
+        app.click(add);
+        assert_eq!(app.cx.focused(id), Some(app.need(first).id), "{page}");
+        assert!(app.cx.focus_id(id, second));
+        app.type_in(second, "Example");
+        assert_eq!(app.cx.focused(id), Some(app.need(second).id), "{page}");
+    }
+}
+
+fn overflowing_page_is_a_stop(app: &mut Settings<'_>, child: &str) -> bool {
+    let control = app.need(child).id;
+    let tree = app.tree();
+    let area = tree.iter().find(|n| n.role == Role::ScrollArea && n.find(control).is_some()).unwrap();
+    let content = app.need(&format!("{}-contents", area.test_id.as_ref().unwrap()));
+    for (node, height) in [(area.id, 400.), (content.id, 900.)] {
+        let bounds = Some(nd_ui::Rect::new(0., 0., 600., height));
+        app.cx.backend_mut().set_probe(node, nd_ui::semantics::Probe { bounds, ..Default::default() });
+    }
+    app.cx.emit(area.id, nd_ui::Resized { width: 600., height: 400. });
+    app.cx.run_until_idle();
+    app.cx.focus_order(app.window.id()).contains(&area.id)
+}
+
+#[nd::test]
+fn an_overflowing_page_with_controls_skips_the_scroll_area(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.offer_maintenance();
+    app.page(Page::Power);
+    assert!(!overflowing_page_is_a_stop(&mut app, "power.charge-limit"));
+}
+
+#[nd::test]
+fn one_tab_from_the_sidebar_reaches_power_controls(cx: &mut TestApp) {
+    let mut app = Settings::open(cx, "");
+    app.offer_maintenance();
+    app.page(Page::Power);
+    let id = app.window.id();
+    app.cx.blur(id);
+    let mut press = |key: &'static str, expected: &str| {
+        app.cx.dispatch_keystroke(id, &gpui::Keystroke::parse(key).unwrap());
+        app.cx.run_until_idle();
+        assert_eq!(app.cx.focused(id), Some(app.need(expected).id), "{key} to {expected}");
+    };
+    press("tab", "find");
+    press("tab", "toggle-sidebar");
+    press("tab", "pages-choice-power");
+    press("down", &format!("pages-choice-{}", Page::Pointing.id()));
+    press("tab", "power.charge-limit");
+    press("shift-tab", "pages-choice-power");
+    press("up", "pages-choice-printers");
+    press("enter", "pages-choice-printers");
+    press("down", "pages-choice-power");
+    press("space", "pages-choice-power");
+    press("tab", "power.charge-limit");
+}
+
+#[nd::test]
 fn sidebar_activates_with_space_and_return_and_escape_closes_a_subpage(cx: &mut TestApp) {
     let mut app = Settings::open(cx, "");
     let id = app.window.id();
-    assert!(app.cx.focus_id(id, "pages-results"));
+    assert!(app.cx.focus_id(id, "toggle-sidebar"));
     app.cx.dispatch_keystroke(id, &gpui::Keystroke::parse("tab").unwrap());
     app.cx.run_until_idle();
     app.need("keyboard-focus-ring");
@@ -839,7 +978,7 @@ fn sidebar_activates_with_space_and_return_and_escape_closes_a_subpage(cx: &mut 
     app.page(Page::Keyboard);
     assert!(app.cx.focus_id(id, "shortcuts"));
     app.click("shortcuts");
-    app.need("search-shortcuts");
+    assert_eq!(app.cx.focused(id), Some(app.need("search-shortcuts").id));
     app.cx.dispatch_keystroke(id, &gpui::Keystroke::parse("escape").unwrap());
     app.cx.run_until_idle();
     assert_eq!(app.cx.focused(id), Some(app.need("shortcuts").id));
@@ -882,8 +1021,12 @@ fn walk_tabs(app: &mut Settings<'_>, page: Page) {
     let root = app.tree();
     let order = app.cx.focus_order(id);
     let mut last = None;
+    let sidebar = app.need("pages-results");
+    let choices = sidebar.iter().filter(|n| order.contains(&n.id)).map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(choices, [app.need(&format!("pages-choice-{}", page.id())).id], "{page:?}");
     for node in root.iter().filter(|n| {
         n.enabled
+            && sidebar.find(n.id).is_none()
             && nd_ui::semantics::part_owner(n.id).is_none()
             && matches!(
                 n.role,
@@ -910,8 +1053,6 @@ fn walk_tabs(app: &mut Settings<'_>, page: Page) {
         assert!(last.is_none_or(|before| before < at), "{page:?} out of order at {node:?}");
         last = Some(at);
     }
-    let row = app.need(&format!("pages-choice-{}", page.id()));
-    assert!(order.contains(&row.id), "{page:?}");
     app.cx.blur(id);
     let key = |name| gpui::Keystroke::parse(name).unwrap();
     for &expected in &order {
@@ -1008,6 +1149,7 @@ fn pinned_apps_are_added_ordered_and_removed(cx: &mut TestApp) {
     let programs = vec![program("a.Files", "Files"), program("a.Mail", "Mail"), program("a.Web", "Web")];
     app.window.root().update(app.cx, |view, cx| view.offer_programs(programs, cx));
     app.cx.run_until_idle();
+    assert_eq!(app.cx.focused(app.window.id()), Some(app.need("search-names").id));
     assert!(app.said("pin-0").contains("Files"), "{}", app.text());
     assert!(app.said("pin-1").contains("Not Installed"), "{}", app.text());
     assert!(app.node("add-pin-a.Files").is_none(), "it is pinned");

@@ -444,7 +444,20 @@ impl State {
                 let (changed, fresh) = (since.unwrap_or(began), fresh && progress.window.is_some());
                 let [handed, drawn, seen] = [began; 3];
                 let panel = self.game_panel.active();
-                Record { changed, began, handed, drawn, planned, seen, since_input, scanout, fresh, panel, click_us: 0 }
+                Record {
+                    changed,
+                    began,
+                    handed,
+                    drawn,
+                    planned,
+                    seen,
+                    since_input,
+                    scanout,
+                    fresh,
+                    panel,
+                    tore: false,
+                    click_us: 0,
+                }
             });
         }
         if self.frames.log.is_some() {
@@ -832,7 +845,10 @@ impl State {
                 {
                     click_us = ((presented.at - at).as_micros().min(u32::MAX as u128) as u32).max(1);
                 }
-                progress.ring.push(Record { handed, drawn, seen: nanos(presented.at), click_us, ..record });
+                // A host's window has no count of refreshes, and its flags say nothing of tearing.
+                let is_known = presented.sequence > 0;
+                let tore = self.surfaces.faults.tears || is_known && !presented.kind.contains(Kind::Vsync);
+                progress.ring.push(Record { handed, drawn, seen: nanos(presented.at), click_us, tore, ..record });
             }
         }
         if presented.sequence > 0 {

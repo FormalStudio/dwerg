@@ -36,7 +36,8 @@ fn group(app: &mut App) -> String {
 #[test]
 fn space_that_wakes_the_lock_is_not_typed_or_released_into_the_password() {
     let desk = Desk::start(&["640x480"]);
-    desk.control(&Command::Settings { toml: "power.screensaver = 4\npower.screen-off = 60".into() });
+    let toml = "power.screensaver = 4\npower.screensaver-style = 'blank'\npower.screen-off = 60";
+    desk.control(&Command::Settings { toml: toml.into() });
     lock(&desk);
     let mut screen = App::new(desk.connect_as(Client::Lock).connection.clone());
     let part = screen.part(Role::Lock, "", Some(0), (0, 0));

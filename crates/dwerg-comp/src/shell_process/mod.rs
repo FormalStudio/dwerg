@@ -13,8 +13,12 @@ use std::{
 };
 
 use dwerg_anim::Time;
-use rustix::process::{Pid, PidfdFlags, pidfd_open};
-use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
+use rustix::process::{Pid, PidfdFlags, Signal, kill_process, pidfd_open};
+use smithay::reexports::calloop::{
+    Interest, Mode, PostAction,
+    generic::Generic,
+    timer::{TimeoutAction, Timer},
+};
 
 pub(crate) use self::scope::in_a_scope;
 use self::scope::{Runs, has_systemd};
@@ -27,6 +31,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 const WAIT: Duration = Duration::from_secs(5);
 /// One that is not connected by then never will be.
 pub(crate) const COMES: Duration = Duration::from_secs(10);
+const LEAVES: Duration = Duration::from_millis(250);
 /// The shell's last argument then.
 const WITHOUT_PLUGINS: &str = "--no-plugins";
 const WORDS: &str = "The desktop's panel stopped three times within a minute.\nIt runs without its plugins now.";
@@ -35,6 +40,7 @@ const WORDS: &str = "The desktop's panel stopped three times within a minute.\nI
 #[derive(Debug, Default)]
 pub struct ShellProcess {
     child: Option<Child>,
+    stopping: bool,
     /// Until it runs, when it is to be in a scope.
     ran: Option<Runs>,
     /// When it is ended for not having the desktop's own protocol yet, or a scope.
@@ -204,17 +210,58 @@ impl State {
         watched.map(drop).map_err(|error| io::Error::other(error.to_string()))
     }
 
+    // A renderer can still be presenting a frame. Keep serving Wayland until the shell has left.
+    pub(crate) fn end_shell(&mut self) {
+        if std::mem::replace(&mut self.shell_process.stopping, true) {
+            return;
+        }
+        let Some(child) = &self.shell_process.child else { return self.finish_after_shell() };
+        if let Err(error) = kill_process(Pid::from_child(child), Signal::TERM) {
+            tracing::debug!(%error, "the shell may have left already");
+        }
+        self.stop_waiting_for_the_shell();
+        // Like the shell's ping, this has a deadline even while the frame clock stands still.
+        let timer = Timer::from_duration(LEAVES);
+        if let Err(error) = self.handle.insert_source(timer, |_, _, state| {
+            state.shell_stayed();
+            TimeoutAction::Drop
+        }) {
+            tracing::warn!(%error, "cannot wait for the shell to leave");
+            self.shell_stayed();
+        }
+    }
+
+    fn shell_stayed(&mut self) {
+        if let Some(mut child) = self.shell_process.child.take() {
+            tracing::warn!("the shell did not leave in {LEAVES:?}");
+            if let Err(error) = child.kill() {
+                tracing::error!(%error, "it cannot be ended");
+            }
+            self.finish_after_shell();
+        }
+    }
+
     fn shell_ended(&mut self) {
-        let status = self.shell_process.child.take().map(|mut child| child.wait());
-        tracing::error!(?status, "the shell ended");
+        let Some(mut child) = self.shell_process.child.take() else { return };
+        let status = child.wait();
+        if self.shell_process.stopping {
+            return self.finish_after_shell();
+        }
         self.shell_is_gone();
+        if self.is_ending() {
+            tracing::info!(?status, "the shell ended with the session");
+            self.stop_waiting_for_the_shell();
+            self.no_shell_draws();
+            return;
+        }
+        tracing::error!(?status, "the shell ended");
         self.scope_answers();
         let never_ran = self.shell_process.ran.is_some();
         let too_late = self.shell_process.patience.is_none();
         self.stop_waiting_for_the_shell();
         let now = self.now();
         let shell = &mut self.shell_process;
-        let by_itself = status.and_then(Result::ok).is_some_and(|status| status.code().is_some());
+        let by_itself = status.is_ok_and(|status| status.code().is_some());
         if never_ran && (by_itself || too_late) {
             shell.has_no_scopes(&"it ended before the shell ran");
             self.at(now, State::start_shell_again);

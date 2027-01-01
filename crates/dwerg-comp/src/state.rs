@@ -23,7 +23,7 @@ use smithay::{
 };
 
 use crate::{
-    access::{self, Access, Kind},
+    access::{self, Access, Kind, X11Games},
     backend::{Backend, BackendError},
     bar::Hiding,
     bus::{Bus, Buses, Teller},
@@ -160,6 +160,7 @@ pub struct State {
     pub(crate) game_panel: crate::game_panel::Panel,
     pub(crate) scene: Scene,
     pub(crate) access: Access,
+    pub(crate) x11_games: X11Games,
     pub(crate) surfaces: Surfaces,
     pub(crate) sync: Sync,
     pub(crate) fifo: Fifo,
@@ -345,6 +346,9 @@ impl Compositor {
         backend: impl FnOnce(&LoopHandle<'static, State>) -> Result<Box<dyn Backend>, BackendError>,
     ) -> Result<Self, Error> {
         process::use_small_pages()?;
+        if let Err(error) = crate::memory::give_large_pieces_back() {
+            tracing::warn!(%error, "freed pictures stay in this process");
+        }
         if options.greeter {
             // greetd ends the process that started this one when it does not go by itself.
             process::end_with_parent()?;
@@ -395,6 +399,7 @@ impl Compositor {
             timers: Timers::new(options.clock, handle.clone()),
             frames: Frames::default(),
             game_panel: crate::game_panel::Panel::default(),
+            x11_games: X11Games::default(),
             scene,
             surfaces: Surfaces::new(&dh),
             sync: Sync::default(),

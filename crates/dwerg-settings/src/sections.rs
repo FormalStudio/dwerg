@@ -464,6 +464,10 @@ table! {
             note: "These of the allowed programs can also show the lock screen, to unlock from elsewhere.",
             words: "record screen remote desktop unlock permission", plugin: Plugin::Never, opens: true,
         },
+        /// Whether what plays, in the bar and in its panel, stays out of recordings and shared screens. A screenshot has it.
+        pub hide_now_playing: bool = true => Privacy / Shown: "Hide Now Playing in Recordings" {
+            words: "screen sharing cast private music song media bar", plugin: Plugin::Never, opens: true,
+        },
         /// Whether the login screen shows the user's wallpaper, and their picture from the home folder, to whoever stands in
         /// front of it. Without it that is so unless the home folder is encrypted by itself: nothing may leave it then.
         pub show_at_login: Option<bool> = None => Privacy / Shown: "Wallpaper on the Login Screen" {

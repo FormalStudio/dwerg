@@ -232,6 +232,7 @@ fn about_counts_only_installable_updates_and_never_prints_program_errors(cx: &mu
     let store = dwerg_store::fake::store(Default::default());
     block_on(store.load());
     let mut update = store.updates().pop().unwrap();
+    update.together = false;
     update.from = Some("8.39.3".into());
     update.to.clone_from(&update.from);
     let diagnostic = "unrecognized subcommand 'managed'";
@@ -250,7 +251,9 @@ fn about_counts_only_installable_updates_and_never_prints_program_errors(cx: &mu
     app.need("updates.check");
     assert!(app.node("update-all").is_none());
     app.click("update-details");
-    assert!(app.need("software-0").subtree_text().contains("FormalSpec didn’t approve"));
+    let row = app.need("software-0");
+    let help = row.iter().filter(|n| n.role == Role::Text).map(|n| n.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(&help[1..], ["App · Version 8.39.3", "FormalSpec didn’t approve this change."]);
     assert!(!app.text().contains(diagnostic));
     found.refused[0].1 = dwerg_store::Error::OldFormalSpec;
     found.failed.push(("Software".into(), error));
@@ -301,6 +304,7 @@ fn check_notes_install_and_reopen_while_updating(cx: &mut TestApp) {
     assert!(app.text().contains("Improves charging."));
     assert!(app.text().contains("Faster wake."));
     assert!(!app.text().contains("<em>"));
+    assert!(overflowing_page_is_a_stop(&mut app, "release-notes"));
     app.go_to("about");
     app.pick("updates.check", 1);
     app.settle();
@@ -392,12 +396,23 @@ fn review_a_source_that_failed_shows_beside_the_updates_of_the_others(cx: &mut T
     app.page(Page::About);
     let closed = app.text().contains("Couldn’t check") || app.text().contains("No network");
     assert!(app.text().contains("Flathub") && app.text().contains("no connection"));
+    let firmware = "The firmware service (fwupd) couldn’t check for updates.";
+    assert_eq!(app.need("install-row").iter().filter(|n| n.name == firmware).count(), 1);
     assert_eq!(app.text().matches("fwupd").count(), 1);
     assert!(!app.text().contains("no route") && !app.text().contains("exit 1"));
     app.click("update-details");
     assert!(app.text().contains("Flathub"), "nobody says which source failed");
     assert!(closed, "the closed summary says nothing of it");
     walk_tabs(&mut app, Page::About);
+}
+
+#[test]
+fn show_at_login_belongs_only_to_login() {
+    let groups = homes(Page::Privacy);
+    let titles = groups
+        .iter()
+        .filter_map(|(title, rows)| rows.iter().any(|row| row.key == "privacy.show-at-login").then_some(*title));
+    assert_eq!(titles.collect::<Vec<_>>(), ["Login"]);
 }
 
 #[nd::test]

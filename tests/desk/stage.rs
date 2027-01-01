@@ -433,3 +433,76 @@ fn surfaces_at(output: &str) {
     stage.press(115);
     stage.sized(&[(Role::Osd, "")]);
 }
+
+#[test]
+fn the_window_does_not_inherit_the_shells_keys() {
+    use wayland_client::protocol::wl_keyboard::Event;
+
+    const SHIFT: u32 = 42;
+    let stage = Scene::default().open();
+    let key = |code, pressed| stage.desk.control(&Command::Key { code, pressed });
+    for held in [ESCAPE, 30] {
+        stage.key(125);
+        stage.app.borrow_mut().heard.keyboard.clear();
+        key(SHIFT, true);
+        key(held, true);
+        if held != ESCAPE {
+            stage.overview(0);
+        }
+        stage.settle();
+        key(held, false);
+        key(SHIFT, false);
+        stage.key(held);
+        let app = stage.app.borrow();
+        let events = &app.heard.keyboard;
+        let entered = events.iter().find_map(|e| match e {
+            Event::Enter { keys, .. } => Some(keys),
+            _ => None,
+        });
+        assert_eq!(entered.map(Vec::as_slice), Some(SHIFT.to_ne_bytes().as_slice()), "{events:?}");
+        let keys = events.iter().filter_map(|e| match e {
+            Event::Key { key, .. } => Some(*key),
+            _ => None,
+        });
+        assert_eq!(keys.collect::<Vec<_>>(), [SHIFT, held, held], "{events:?}");
+        let modifiers = events.iter().filter_map(|e| match e {
+            Event::Modifiers { mods_depressed, .. } => Some(mods_depressed & 1),
+            _ => None,
+        });
+        assert_eq!(modifiers.collect::<Vec<_>>(), [1, 0], "{events:?}");
+    }
+}
+
+#[test]
+fn the_window_does_not_inherit_a_search_key_with_an_input_method() {
+    use wayland_client::protocol::wl_keyboard::Event;
+
+    use crate::input::typed::{method, told, types};
+
+    for answers in [true, false] {
+        let stage = Scene::default().open();
+        stage.overview(1);
+        let mut program = crate::windows::shell(&stage.desk);
+        let (_method, grab, keyboard) = method(&mut program);
+        stage.app.borrow_mut().heard.keyboard.clear();
+        stage.desk.control(&Command::Key { code: ESCAPE, pressed: true });
+        if answers {
+            assert!(told(&mut program, &grab).iter().any(|e| e == "Key 1 down"));
+            types(&mut program, &keyboard, ESCAPE);
+        } else {
+            stage.desk.advance(Duration::from_millis(1010));
+        }
+        stage.settle();
+        if answers {
+            assert!(!told(&mut program, &grab).iter().any(|e| e == "Key 1 up"));
+        }
+        stage.desk.control(&Command::Key { code: ESCAPE, pressed: false });
+        stage.app.borrow_mut().sync();
+        let app = stage.app.borrow();
+        let events = &app.heard.keyboard;
+        assert!(events.iter().any(|e| matches!(e, Event::Enter { keys, .. } if keys.is_empty())), "{events:?}");
+        assert!(!events.iter().any(|e| matches!(e, Event::Key { .. })), "{events:?}");
+        let heard = told(&mut program, &grab);
+        assert_eq!(heard.iter().any(|e| e == "Key 1 up"), answers, "{heard:?}");
+    }
+}

@@ -21,6 +21,7 @@ use crate::stage::{Scene, Stage, TAB};
 
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+const FOCUSED: usize = 12;
 const CHECKED: usize = 4;
 const SHOWING: usize = 25;
 const VISIBLE: usize = 30;
@@ -334,5 +335,134 @@ fn checks_radios_and_buttons_report_their_current_state() {
             assert!(!find(&changed, 44, "Never").checked());
             assert!(find(&changed, 44, "Until Logout").checked());
         }
+    }
+}
+
+fn choices(windows: &[&str]) -> (Stage, Reader, Place) {
+    let (reader, address) = Reader::start();
+    let environment = [
+        format!("DBUS_SESSION_BUS_ADDRESS={address}"),
+        format!("AT_SPI_BUS_ADDRESS={address}"),
+        "XDG_DATA_DIRS=/nonexistent".into(),
+    ];
+    let stage = Scene {
+        outputs: &["1280x800"],
+        environment: &environment.each_ref().map(String::as_str),
+        apps: &[("Files", "folder"), ("Notes", "text-editor")],
+        windows,
+        ..Scene::default()
+    }
+    .open();
+    let shell = reader.programs.recv_timeout(Duration::from_secs(30)).unwrap();
+    (stage, reader, shell)
+}
+
+fn focus_events(reader: &Reader) -> zbus::MessageStream {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.a11y.atspi.Event.Object")
+        .unwrap()
+        .member("StateChanged")
+        .unwrap()
+        .arg(0, "focused")
+        .unwrap()
+        .build();
+    block_on(zbus::MessageStream::for_match_rule(rule, &reader.bus, None)).unwrap()
+}
+
+fn focused(reader: &Reader, shell: &Place, events: &mut zbus::MessageStream, role: u32, name: &str) {
+    use futures_lite::{StreamExt, future::poll_once};
+
+    const SELECTED: usize = 23;
+    type Change = (String, i32, i32, OwnedValue, std::collections::HashMap<String, OwnedValue>);
+    let mut heard = Vec::new();
+    while let Some(Some(event)) = block_on(poll_once(events.next())) {
+        let event = event.unwrap();
+        if event.body().deserialize::<Change>().unwrap().1 == 1 {
+            let path = OwnedObjectPath::try_from(event.header().path().unwrap().as_str()).unwrap();
+            heard.push(path);
+        }
+    }
+    assert_eq!(heard.len(), 1, "{name}: {heard:?}");
+    let controls = reader.controls(&(shell.0.clone(), heard.pop().unwrap()));
+    let control = find(&controls, role, name);
+    assert!(control.state(FOCUSED), "{control:?}");
+    assert_eq!(control.state(SELECTED), role == 43, "{control:?}");
+}
+
+#[test]
+fn the_reader_follows_the_grid_selection() {
+    let (stage, reader, shell) = choices(&["Notes: Shopping", "Files: Pictures"]);
+    stage.overview(2);
+    let mut events = focus_events(&reader);
+    for name in ["Files", "Notes"] {
+        stage.key(crate::stage::RIGHT);
+        focused(&reader, &shell, &mut events, 43, name);
+    }
+    stage.key(30);
+    focused(&reader, &shell, &mut events, 79, "Type to search");
+}
+
+#[test]
+fn the_reader_follows_the_search_results() {
+    let (stage, reader, shell) = choices(&["Notes: Shopping", "Files: Pictures"]);
+    stage.overview(1);
+    let mut events = focus_events(&reader);
+    stage.key(18); // E, which both names have
+    stage.settle();
+    while block_on(futures_lite::future::poll_once(futures_lite::StreamExt::next(&mut events))).is_some() {}
+    let chosen = |name: &str| reader.controls(&shell).iter().any(|c| c.name == name && c.state(FOCUSED));
+    assert!(!chosen("Files") && !chosen("Notes"), "the entry keeps the focus while somebody writes");
+    stage.key(crate::stage::DOWN);
+    let controls = reader.controls(&shell);
+    let found: Vec<_> = controls.iter().filter(|c| c.state(FOCUSED)).collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].role == 43 && ["Files", "Notes"].contains(&found[0].name.as_str()), "{found:?}");
+    let name = found[0].name.clone();
+    focused(&reader, &shell, &mut events, 43, &name);
+    stage.key(30);
+    focused(&reader, &shell, &mut events, 79, "Type to search");
+}
+
+#[test]
+fn the_reader_returns_to_search_after_the_grid_closes() {
+    let (stage, reader, shell) = choices(&["Notes: Shopping", "Files: Pictures"]);
+    stage.overview(2);
+    let mut events = focus_events(&reader);
+    stage.key(crate::stage::RIGHT);
+    focused(&reader, &shell, &mut events, 43, "Files");
+    stage.overview(1);
+    focused(&reader, &shell, &mut events, 79, "Type to search");
+    stage.overview(0);
+    assert!(!reader.controls(&shell).iter().any(|control| control.state(FOCUSED)));
+}
+
+#[test]
+fn the_reader_follows_the_switcher_selection() {
+    let (stage, reader, shell) = choices(&["Notes: Shopping", "Files: Pictures"]);
+    stage.desk.control(&control::Command::Settings { toml: "switcher.alt-tab = \"windows\"".into() });
+    stage.desk.control(&control::Command::Key { code: crate::stage::ALT, pressed: true });
+    let mut events = focus_events(&reader);
+    for name in ["Shopping", "Pictures"] {
+        stage.press(TAB);
+        stage.rest(|r| r.surfaces.iter().any(|s| s.name == "switcher" && s.open));
+        focused(&reader, &shell, &mut events, 43, name);
+    }
+    stage.desk.control(&control::Command::Key { code: crate::stage::ALT, pressed: false });
+    stage.rest(|r| r.surfaces.iter().all(|s| s.name != "switcher" || !s.open));
+    assert!(!reader.controls(&shell).iter().any(|control| control.state(FOCUSED)));
+}
+
+#[test]
+fn the_reader_follows_the_switcher_into_an_apps_windows() {
+    use crate::stage::{ALT, DOWN, RIGHT, UP};
+
+    let (stage, reader, shell) = choices(&["Notes: Shopping", "Notes: Work", "Files: Pictures"]);
+    stage.desk.control(&control::Command::Key { code: ALT, pressed: true });
+    let mut events = focus_events(&reader);
+    for (key, name) in [(TAB, "Notes, 2 windows"), (DOWN, "Work"), (RIGHT, "Shopping"), (UP, "Notes, 2 windows")] {
+        stage.press(key);
+        stage.rest(|r| r.surfaces.iter().any(|s| s.name == "switcher" && s.open));
+        focused(&reader, &shell, &mut events, 43, name);
     }
 }

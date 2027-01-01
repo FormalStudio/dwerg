@@ -41,7 +41,10 @@ fn two() -> Two {
 }
 
 fn two_on(displays: &[&str]) -> Two {
-    let desk = Desk::start(displays);
+    two_in(Desk::start(displays))
+}
+
+fn two_in(desk: Desk) -> Two {
     let mut shell = shell(&desk);
     let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
     shell.sync();
@@ -218,6 +221,7 @@ const DOWN: u32 = 108;
 const BACKSPACE: u32 = 14;
 const SHIFT: u32 = 42;
 const SUPER: u32 = 125;
+const TWO: u32 = 3;
 const CONTROL: u32 = 29;
 
 fn press_key(two: &Two) {
@@ -945,6 +949,205 @@ fn no_app_opens_the_picker_over_a_popup_that_the_user_asked_for() {
     assert!(!picker.opens_with(&two.desk, &early));
     two.desk.advance(ms(1100));
     assert!(picker.opens_with(&two.desk, &late), "the press has had no popup");
+}
+
+/// Opens a window that a rule has on a workspace nobody sees, if its app id is `mail` or that of a game.
+fn opens_out_of_sight(two: &mut Two, of: &mut App, app_id: &str, token: Option<&str>, more: &str) -> (u32, Vec<u32>) {
+    window_out_of_sight(two, of, app_id, token, more);
+    two.state()
+}
+
+fn window_out_of_sight(two: &Two, of: &mut App, app_id: &str, token: Option<&str>, more: &str) -> Window {
+    let rule = |app: &str| format!("\n[[windows.rule]]\napp = '{app}'\nworkspace = 3");
+    let toml = format!("{more}\nworkspaces.count = 3{}{}", rule("mail"), rule("steam_app_*"));
+    two.desk.control(&Command::Settings { toml });
+    let window = of.bare_window();
+    window.toplevel.set_app_id(app_id.into());
+    if let Some(token) = token {
+        activate(of, token, &window.surface);
+    }
+    of.paint(&window.surface, (100, 100), BLUE);
+    window.surface.commit();
+    of.sync();
+    window
+}
+
+#[test]
+fn a_game_brings_its_workspace_into_view_whoever_started_it() {
+    for (app_id, state) in [("steam_app_284160", (3, vec![])), ("mail", (1, vec![3]))] {
+        let mut two = two();
+        click(&two.desk, 50., 150.);
+        let mut own = app(&two.desk);
+        assert_eq!(opens_out_of_sight(&mut two, &mut own, app_id, None, ""), state, "{app_id}");
+    }
+    let mut two = two();
+    click(&two.desk, 50., 150.);
+    let mut own = app(&two.desk);
+    let state = opens_out_of_sight(&mut two, &mut own, "steam_app_284160", None, "windows.focus-new = 'never'");
+    assert_eq!(state, (1, vec![3]), "the user wants no window to take the focus");
+}
+
+#[test]
+fn what_an_app_was_asked_for_brings_its_workspace_into_view() {
+    let mut two = two();
+    click(&two.desk, 50., 150.);
+    two.first.sync();
+    let serial = Two::press_serial(&two.first);
+    let chosen = token(&mut two.first, Some(serial));
+    let mut own = app(&two.desk);
+    assert_eq!(opens_out_of_sight(&mut two, &mut own, "mail", Some(&chosen), ""), (3, vec![]), "a link in it");
+
+    let mut two = self::two();
+    click(&two.desk, 50., 150.);
+    let mut first = std::mem::replace(&mut two.first, app(&two.desk));
+    assert_eq!(opens_out_of_sight(&mut two, &mut first, "mail", None, ""), (3, vec![]), "its own next window");
+}
+
+#[test]
+fn a_game_that_opens_while_somebody_types_brings_its_workspace_into_view_after_it() {
+    let mut two = two();
+    click(&two.desk, 50., 150.);
+    press(&two, A, 3);
+    let mut own = app(&two.desk);
+    assert_eq!(opens_out_of_sight(&mut two, &mut own, "steam_app_284160", None, ""), (1, vec![]));
+    two.desk.advance(ms(2_000));
+    assert_eq!(two.state(), (3, vec![]));
+}
+
+#[test]
+fn a_game_that_waits_takes_nobody_back_from_another_workspace() {
+    // No rule is for the first, so it was in sight when it opened.
+    for app_id in ["Celeste.exe", "steam_app_284160"] {
+        let mut two = two();
+        click(&two.desk, 50., 150.);
+        press(&two, A, 3);
+        let mut own = app(&two.desk);
+        assert_eq!(opens_out_of_sight(&mut two, &mut own, app_id, None, "").0, 1, "{app_id}");
+        for (code, pressed) in [(SUPER, true), (TWO, true), (TWO, false), (SUPER, false)] {
+            two.desk.control(&Command::Key { code, pressed });
+        }
+        assert_ne!(two.state().0, 1, "{app_id}: the next workspace is empty");
+        two.desk.advance(ms(3_000));
+        assert!(![1, 3].contains(&two.state().0), "{app_id}");
+    }
+}
+
+#[test]
+fn a_game_that_waits_out_of_sight_stays_where_the_user_puts_it() {
+    for (change, state) in [("none", (3, vec![])), ("minimized", (1, vec![3])), ("moved", (1, vec![3]))] {
+        let mut two = two();
+        click(&two.desk, 50., 150.);
+        press(&two, A, 3);
+        let mut own = app(&two.desk);
+        let window = window_out_of_sight(&two, &mut own, "steam_app_284160", None, "");
+        assert_eq!(two.state(), (1, vec![]), "{change}");
+        if change == "minimized" {
+            window.toplevel.set_minimized();
+            own.sync();
+        } else if change == "moved" {
+            let is_second = |told: &&str| told.starts_with("Workspace {") && told.contains("number: 2,");
+            let second = two.shell.told(&two.model).into_iter().rfind(is_second).unwrap();
+            let second = second.split_once("workspace: ").unwrap().1.split(',').next().unwrap().parse().unwrap();
+            two.model.move_window(3, second);
+            two.shell.sync();
+        }
+        two.desk.advance(ms(2_000));
+        assert_eq!(two.state(), state, "{change}");
+    }
+}
+
+/// A token that an app makes for itself is worth nothing while another one is in use.
+#[test]
+fn a_game_that_waits_brings_nobody_back_with_a_token_of_its_own() {
+    for goes in [true, false] {
+        let mut two = two();
+        click(&two.desk, 50., 150.);
+        press(&two, A, 3);
+        let mut own = app(&two.desk);
+        let window = window_out_of_sight(&two, &mut own, "steam_app_284160", None, "");
+        if goes {
+            two.desk.control(&Command::Key { code: SUPER, pressed: true });
+            press(&two, TWO, 1);
+            two.desk.control(&Command::Key { code: SUPER, pressed: false });
+        }
+        let made = token(&mut own, None);
+        activate(&mut own, &made, &window.surface);
+        assert_ne!(two.state().0, 3);
+        two.desk.advance(ms(3_000));
+        assert_eq!(two.state().0 == 3, !goes);
+    }
+}
+
+/// What starts at login can have several processes, and the first of them has the focus without a press.
+#[test]
+fn what_the_app_in_front_starts_brings_its_workspace_into_view_when_the_user_has_used_that() {
+    for is_used in [true, false] {
+        let mut two = two();
+        let toml = "workspaces.count = 3\n[[windows.rule]]\napp = 'dwerg'\nworkspace = 3".into();
+        two.desk.control(&Command::Settings { toml });
+        if is_used {
+            click(&two.desk, 350., 150.);
+        }
+        let _started = Nested::start(&two.desk);
+        assert_eq!(two.state(), if is_used { (3, vec![]) } else { (2, vec![3]) });
+    }
+}
+
+/// A login that waits for a window of `dwerg` on a workspace that nobody sees, with two apps.
+fn login_again(more: &str) -> (tempfile::TempDir, Two) {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("session.json");
+    let rule = "workspaces.count = 3\n[[windows.rule]]\napp = 'dwerg'\nworkspace = 3\n";
+    let login = |more: &str| Desk::with_session(&["640x480"], &format!("{rule}{more}"), &file);
+    let desk = login("");
+    let saved = Nested::start(&desk);
+    desk.advance(ms(3_500));
+    desk.until("it is written", |_| std::fs::read_to_string(&file).is_ok_and(|all| all.contains("dwerg")));
+    drop(desk);
+    drop(saved);
+    (folder, two_in(login(more)))
+}
+
+/// The window of `dwerg`.
+fn nested(two: &Two) -> u32 {
+    two.desk.report().windows.iter().find(|(_, app, _)| app == "dwerg").unwrap().0
+}
+
+#[test]
+fn a_game_that_the_user_starts_again_comes_into_view_while_the_login_waits_for_it() {
+    for (is_used, is_called) in [(true, true), (true, false), (false, true)] {
+        let (_folder, mut two) = login_again("[apps.dwerg]\ngame = true");
+        if is_used {
+            click(&two.desk, 50., 150.);
+        }
+        let used = two.state().0;
+        // A child of the app in front, or what the login brings back. A launcher that nobody has used brings back its own.
+        let _called = is_called.then(|| Nested::start(&two.desk));
+        if !is_called {
+            Nested::start_apart(&two.desk, || ());
+        }
+        let comes = is_used && is_called;
+        assert_eq!(
+            two.state(),
+            (if comes { nested(&two) } else { used }, vec![]),
+            "used: {is_used}, called: {is_called}"
+        );
+    }
+}
+
+/// A window of the last session has its turn on the workspace that it was on, unless it is what the user started.
+#[test]
+fn what_the_user_starts_comes_into_view_while_the_login_waits_for_it() {
+    for is_started in [true, false] {
+        let (_folder, mut two) = login_again("");
+        click(&two.desk, 50., 150.);
+        let used = two.state().0;
+        // It leaves the token in its environment.
+        let token = token(&mut two.shell, None);
+        let variables = [("XDG_ACTIVATION_TOKEN", &*token)];
+        let _started = Nested::start_with(&two.desk, if is_started { &variables } else { &[] });
+        assert_eq!(two.state(), (if is_started { nested(&two) } else { used }, vec![]), "started: {is_started}");
+    }
 }
 
 #[test]

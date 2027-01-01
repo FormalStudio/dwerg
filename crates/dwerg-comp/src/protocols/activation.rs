@@ -1,10 +1,13 @@
 //! `xdg_activation_v1`: an app that asks for the front. It gets there when the user asked for it, which a token shows, and
 //! otherwise it asks for attention.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::Ordering::Relaxed,
+};
 
 use dwerg_anim::Time;
-use dwerg_layout::{Change, Command, View, WindowId};
+use dwerg_layout::{Change, Command, OutputId, View, WindowId};
 use smithay::{
     reexports::wayland_server::{DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface},
     utils::Serial,
@@ -14,7 +17,9 @@ use smithay::{
 use crate::{
     State,
     access::Kind,
+    process,
     state::ClientState,
+    surface::root_of,
     wm::asked::{Moment, STARTS},
 };
 
@@ -57,6 +62,23 @@ impl State {
     /// The token that a window without a picture yet was given.
     pub(crate) fn token_of_opening(&mut self, window: WindowId) -> Option<XdgActivationTokenData> {
         self.protocols.activation.opening.remove(&window)
+    }
+
+    /// The output of the surface that a window without a picture yet was started in, which its token names. The pointer can
+    /// be on another one: a key started it, or it took long.
+    pub(crate) fn output_of_start(&self, window: WindowId) -> Option<OutputId> {
+        let Activation { state, opening, .. } = &self.protocols.activation;
+        // The first window of an app that knows nothing of tokens has the one that the app was started with.
+        let given = || {
+            let client = self.xdg.surface(window)?.client()?;
+            if client.get_data::<ClientState>()?.had_window.load(Relaxed) {
+                return None;
+            }
+            let process = client.get_credentials(&self.display).ok()?.pid;
+            state.data_for_token(&process::variable(process, "XDG_ACTIVATION_TOKEN")?.into())
+        };
+        let from = opening.get(&window).or_else(given)?.surface.as_ref()?;
+        self.output_of(&root_of(from))
     }
 
     pub(crate) fn origin_token(&self, token: &str, surface: &WlSurface) -> bool {

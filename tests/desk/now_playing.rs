@@ -10,6 +10,7 @@ use zbus::{Connection, interface};
 use crate::{
     costs, notices,
     panel::tray::{App, RED, discs},
+    protocols::capture::opaque,
     stage::*,
 };
 
@@ -624,6 +625,50 @@ fn the_item_is_lit_while_the_panel_is_open_also_when_that_is_asked_for_on_anothe
     stage.key(ESCAPE);
     stage.settle();
     assert!(stage.bar(1, 32) == before);
+}
+
+/// The bar of the shell itself, with its button lit and pointed at, in larger text and around a notch.
+#[test]
+fn a_recording_has_the_bar_without_the_item() {
+    let large = format!("{DARK}\naccessibility.large-text = true");
+    for (output, settings, scale) in [(SCREEN[0], DARK, 1), (SCREEN[0], &*large, 1), (NOTCHED, LIGHT, 2)] {
+        let band = Band::new();
+        let stage = band.open(Scene { outputs: &[output], settings, machine: &STILL, ..Scene::default() });
+        let desk = &stage.desk;
+        desk.control(&Command::Settings { toml: settings.into() });
+        stage.settle();
+        let film = || opaque(crate::private::recorder(desk).next(desk));
+        let (bare, local) = (film(), opaque(desk.capture(1)));
+
+        let report = desk.report();
+        let places = ["now-playing-cover", "now-playing-spectrum"]
+            .map(|name| whole(items(&report).into_iter().find(|surface| surface.name == name).unwrap().rect));
+        let larger = if settings == large { 1.25 } else { 1. };
+        let around = (9. * larger + 3.) as i64;
+        let from = places.iter().map(|[x, ..]| x - around).min().unwrap() * scale;
+        let to = places.iter().map(|[x, _, wide, _]| x + wide + around).max().unwrap() * scale;
+        let high = i64::from(local.height);
+        for (x, y) in (0..i64::from(local.width)).flat_map(|x| (0..high).map(move |y| (x, y))) {
+            let [column, row] = [x, y].map(|at| at as u32);
+            if y < 30 * scale && (from + scale..to - scale).contains(&x) {
+                assert_eq!(bare.at(column, row), bare.at(from as u32 + 1, row), "{settings}: {x}, {y}");
+            } else if y > 40 * scale || x < from - scale || x > to + scale {
+                assert_eq!(bare.at(column, row), local.at(column, row), "{settings}: {x}, {y}");
+            }
+        }
+
+        let [x, y, wide, _] = places[1];
+        stage.point((x + wide / 2) as f64, y as f64);
+        stage.settle();
+        assert!(opaque(desk.capture(1)) != local, "{settings}: pointed at");
+        assert!(film() == bare, "{settings}: pointed at in a recording");
+        stage.click(LEFT);
+        stage.settle();
+        stage.point(300., 700.);
+        stage.settle();
+        assert!(is_open(&stage));
+        assert!(opaque(desk.capture(1)) != local && film() == bare, "{settings}: open");
+    }
 }
 
 /// Where something of the item is in the extension's picture of a scene.

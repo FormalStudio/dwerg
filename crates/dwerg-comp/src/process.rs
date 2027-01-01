@@ -57,11 +57,26 @@ pub(crate) fn started_since(process: i32, since: Duration) -> bool {
     stat::<f64>(process, 19).is_some_and(|started| (started + 1.) / ticks > since.as_secs_f64())
 }
 
-/// Whether a process was started by another one, or by one that was. A process whose parent has ended is of nobody.
-pub(crate) fn descends(process: i32, from: i32) -> bool {
+/// The process that started one, the one that started that, and so on. A process whose parent has ended is of nobody.
+fn parents(process: i32) -> impl Iterator<Item = i32> {
     let parents = std::iter::successors(stat(process, 1), |process| stat(*process, 1));
     // One that ends on the way can leave its number to another, so there is no end to be sure of.
-    parents.take(100).take_while(|parent: &i32| *parent > 1).any(|parent| parent == from)
+    parents.take(100).take_while(|parent| *parent > 1)
+}
+
+/// Whether a process was started by another one, or by one that was.
+pub(crate) fn descends(process: i32, from: i32) -> bool {
+    parents(process).any(|parent| parent == from)
+}
+
+/// Whether one process that `counts` started both, or what did. This one never does, nor what it was started by: all apps
+/// can be of those.
+pub(crate) fn have_one_origin(process: i32, other: i32, counts: impl Fn(i32) -> bool) -> bool {
+    let own = std::process::id().cast_signed();
+    let session: Vec<_> = std::iter::once(own).chain(parents(own)).collect();
+    let origins = |process| parents(process).take_while(|parent| !session.contains(parent));
+    let others: Vec<_> = origins(other).collect();
+    origins(process).any(|parent| others.contains(&parent) && counts(parent))
 }
 
 /// A program that one thread waits for and another one can end. That closes what the first one reads from.
@@ -237,7 +252,10 @@ fn keep_files_from(command: &mut Command, given: Option<RawFd>) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {
-    use std::{io::Write, process::Stdio};
+    use std::{
+        io::{BufRead, Write},
+        process::Stdio,
+    };
 
     use super::*;
 
@@ -261,6 +279,28 @@ mod tests {
         assert_eq!((variable(child, "DWERG"), variable(child, "DWERG_TEST_OTHER")), (None, None));
         drop(cat.stdin.take());
         cat.wait().unwrap();
+    }
+
+    #[test]
+    fn two_processes_of_one_program_have_one_origin_and_two_programs_have_none() {
+        let starts = || {
+            let mut command = Command::new("sh");
+            // What runs beside a shell reads nothing unless it is told to.
+            command.args(["-c", "exec 3<&0; cat <&3 & echo $!; cat <&3 & echo $!; wait"]);
+            let mut program = start(command.stdin(Stdio::piped()).stdout(Stdio::piped())).unwrap();
+            let mut said = io::BufReader::new(program.stdout.take().unwrap()).lines();
+            let children = [(); 2].map(|()| said.next().unwrap().unwrap().parse::<i32>().unwrap());
+            (program, children)
+        };
+        let ((mut one, [first, second]), (mut other, [third, _])) = (starts(), starts());
+        let from = one.id() as i32;
+        assert!(have_one_origin(first, second, |origin| origin == from));
+        assert!(!have_one_origin(first, second, |_| false));
+        assert!(!have_one_origin(first, third, |_| true), "this process started both");
+        for program in [&mut one, &mut other] {
+            drop(program.stdin.take());
+            program.wait().unwrap();
+        }
     }
 
     #[test]

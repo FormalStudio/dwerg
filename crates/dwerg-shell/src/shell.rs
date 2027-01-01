@@ -406,7 +406,7 @@ impl Shell {
     /// Does what a key that opens no surface is for.
     fn act(&self, action: &str, output: Option<u32>, cx: &mut App) {
         match action {
-            "screenshot" | "screenshot-screen" | "screenshot-window" => {
+            "screenshot" | "screenshot-screen" | "screenshot-window" | "record" => {
                 use crate::capture::Mode;
                 let mode = Mode::named(action);
                 if let Some(quick) = &self.quick {

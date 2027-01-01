@@ -24,7 +24,7 @@ slack = 5
 
 [compositor-memory-after-compiling]
 limit = 42
-unit = "MB, the same, when Mesa's shader cache does not have every shader yet"
+unit = "MiB, anonymous memory and proportional swap of dwerg with one window after one private shader cache warmup"
 slack = 5
 
 [damage-of-a-cursor-in-memory]

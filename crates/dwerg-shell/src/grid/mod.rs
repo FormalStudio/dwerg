@@ -262,8 +262,9 @@ impl Render for Grid {
         let end = ((position.ceil() as usize + 1) * count).min(self.items.len());
         for i in start..end {
             let at = layout.at(i, position, rtl);
-            let selected = self.keyboard && self.selected == i;
-            let tile = button(&self.items[i], at, layout.icon, selected, &style, window, (self.search.clone(), cx));
+            // The search surface has the focus, and says there which app is chosen.
+            let state = (self.keyboard && self.selected == i, false);
+            let tile = button(&self.items[i], at, layout.icon, state, &style, window, (self.search.clone(), cx));
             let tile = tile.line_clamp(2).text_ellipsis().max_h(at.size.height);
             root = root.child(tile.absolute().left(at.origin.x).top(at.origin.y));
         }

@@ -254,6 +254,7 @@ async fn serve(places: &Places, facts: &Arc<Facts>, teller: &Teller) {
             if ended.is_err() {
                 // Nobody else will say so.
                 teller.tell(News::Woke);
+                teller.tell(News::IdleHeld(false));
             }
             ended
         })
@@ -338,7 +339,10 @@ async fn log_out(place: zbus::Result<Builder<'_>>) -> zbus::Result<()> {
             "org.freedesktop.systemd1.Manager",
         )
         .await?;
-        manager.call_noreply("StopUnit", &("graphical-session.target", "replace")).await
+        // systemd looks up the caller on the bus before it accepts the job.
+        let unit = ("graphical-session.target", "replace");
+        let _: zbus::zvariant::OwnedObjectPath = manager.call("StopUnit", &unit).await?;
+        Ok(())
     })
     .await
 }

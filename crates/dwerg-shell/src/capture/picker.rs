@@ -51,7 +51,7 @@ impl Frozen {
         }
         match self.request.mode {
             Mode::Screen => Some(room),
-            Mode::Select => self.drag(),
+            Mode::Select | Mode::Record => self.drag(),
             Mode::Window => None,
         }
     }

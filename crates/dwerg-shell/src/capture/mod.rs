@@ -23,6 +23,8 @@ pub(crate) enum Mode {
     Select,
     Screen,
     Window,
+    /// Opens as `Select`, with recording already chosen.
+    Record,
 }
 
 impl Mode {
@@ -30,6 +32,7 @@ impl Mode {
         match action {
             "screenshot-screen" => Self::Screen,
             "screenshot-window" => Self::Window,
+            "record" => Self::Record,
             _ => Self::Select,
         }
     }
@@ -149,6 +152,8 @@ impl Tool {
         }
         let Some(display) = on.or_else(|| model.in_use(cx)) else { return };
         let Some((output, info)) = model.output(display, cx) else { return };
+        self.video = mode == Mode::Record;
+        let mode = if self.video { Mode::Select } else { mode };
         self.waiting.push(Request::new(display, output, info, mode, serial));
         if !model.capture_targets(output) {
             self.target(&Target::Ready(output), cx);

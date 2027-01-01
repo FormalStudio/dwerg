@@ -125,6 +125,10 @@ impl fmt::Debug for Surface {
 }
 
 impl Surface {
+    pub(crate) fn wayland(&self) -> &WlSurface {
+        &self.surface
+    }
+
     pub(crate) fn child(
         &self,
         cx: &App,
@@ -460,9 +464,19 @@ pub fn lock(cx: &mut App, listener: impl Fn(LockEvent, &mut App) + 'static) -> a
 /// Asks for what lets the first window of an app that is about to start take the focus, and then calls `then`: at once
 /// and with nothing from a compositor that has no such tokens.
 pub fn activation_token(app_id: &str, cx: &mut App, then: impl FnOnce(Option<String>, &mut App) + 'static) {
+    activation_token_from(app_id, None, cx, then);
+}
+
+/// The same for an app that is started in a surface, on whose display that window is to open.
+pub(crate) fn activation_token_from(
+    app_id: &str,
+    from: Option<&WlSurface>,
+    cx: &mut App,
+    then: impl FnOnce(Option<String>, &mut App) + 'static,
+) {
     let link = cx.default_global::<Link>().clone();
     let mut shared = link.0.borrow_mut();
-    match shared.wayland.as_ref().and_then(|wayland| wayland.ask_token(app_id)) {
+    match shared.wayland.as_ref().and_then(|wayland| wayland.ask_token(app_id, from)) {
         Some(token) => drop(shared.tokens.insert(token, Box::new(then))),
         None => {
             drop(shared);
@@ -557,9 +571,12 @@ struct Wayland {
 
 impl Wayland {
     /// Names no press, for the compositor takes the shell's word that there was one.
-    fn ask_token(&self, app_id: &str) -> Option<ObjectId> {
+    fn ask_token(&self, app_id: &str, from: Option<&WlSurface>) -> Option<ObjectId> {
         let token = self.activation.as_ref()?.get_activation_token(&self.queue, ());
         token.set_app_id(app_id.to_owned());
+        if let Some(from) = from.filter(|from| from.is_alive()) {
+            token.set_surface(from);
+        }
         token.commit();
         wayland_flush(&token);
         Some(token.id())
@@ -1136,7 +1153,7 @@ mod tests {
         let mut wayland = connect(&serve(true)).unwrap();
         let (_, mut queue) = wayland.unread.take().unwrap();
         let mut heard = Heard::default();
-        let asked = ["org.example.Notes", "org.example.Files"].map(|app| (wayland.ask_token(app).unwrap(), app));
+        let asked = ["org.example.Notes", "org.example.Files"].map(|app| (wayland.ask_token(app, None).unwrap(), app));
         queue.roundtrip(&mut heard).unwrap();
         let answers = heard.0.drain(..).map(|event| match event {
             Event::Token(id, token) => (id, token),
@@ -1144,7 +1161,7 @@ mod tests {
         });
         assert_eq!(answers.collect::<Vec<_>>(), asked.map(|(id, app)| (id, format!("for {app}"))));
 
-        assert!(connect(&serve(false)).unwrap().ask_token("org.example.Notes").is_none());
+        assert!(connect(&serve(false)).unwrap().ask_token("org.example.Notes", None).is_none());
     }
 
     /// GPUI's queue, with what has been answered in it.

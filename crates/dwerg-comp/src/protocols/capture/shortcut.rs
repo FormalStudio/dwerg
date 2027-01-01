@@ -52,7 +52,7 @@ impl State {
         if captures.frozen.as_ref().is_some_and(|shot| shot.asked) {
             return;
         }
-        // The shell does not ask for one that is pressed while the tool is open, and that must not cost the next press.
+        // The shell does not ask for the one of a press that ends a recording, and that must not cost the next press.
         let mut replaced = Vec::new();
         if let Some(before) = captures.frozen.take().filter(|before| before.output == output) {
             replaced = before.replaced;
@@ -79,7 +79,7 @@ impl State {
         let windows = self.windows_seen(output);
         let mut frame = self.scene.sample(output, at)?;
         if !local {
-            frame = self.shared_frame(&frame)?.into_owned();
+            frame = self.shared_frame(&frame, true)?.into_owned();
         }
         if let Some(cursor) = self.cursor_node(output) {
             let nodes = self.family(cursor);

@@ -598,21 +598,11 @@ impl State {
         new.state.fullscreen |= borderless;
         let allowed = new.focus && new.standing.takes_focus();
         let token = self.token_of_opening(id);
-        let opens = self.may_open_in_front(&new, token.as_ref());
-        let is_called = token.is_some() && matches!(opens, Opens::InFront | Opens::Follow);
-        // The layout gives it no focus on a workspace that nobody sees, and so it asks for attention.
-        let opens = match new.workspace {
-            _ if self.opens_in_hand(id) => Opens::InFront,
-            Some(on) if opens == Opens::Follow && self.is_out_of_sight(on) => Opens::Follow,
-            _ if opens == Opens::Follow => Opens::InFront,
-            Some(on) if self.is_out_of_sight(on) => Opens::Behind,
-            _ => opens,
-        };
-        // One of the last session has its turn among the others of that.
-        new.focus &= opens == Opens::InFront || before.is_some();
+        let opens = self.opens(&new, token.as_ref(), before.is_some());
+        new.focus &= opens == Opens::InFront;
         // A dialog is seen on its window, if that is.
         let is_seen = |parent| self.xdg.surface(parent).is_some_and(|root| !self.shown_on(root).is_empty());
-        let asks = before.is_none() && allowed && opens == Opens::Behind && !new.parent.is_some_and(is_seen);
+        let asks = allowed && opens == Opens::Behind && !new.parent.is_some_and(is_seen);
         // What its first configure said. One that is maximized for its own size has one to go back to, and so has one that
         // a rule gives a size.
         let told = NewWindow { size: Size::default(), ..new.clone() };
@@ -647,14 +637,14 @@ impl State {
         }
         // Activate the requested window directly. Visiting its workspace first would
         // briefly give input and the selection to an unrelated window.
-        if opens == Opens::Follow || before.is_some() && is_called {
+        if opens == Opens::Follow {
             self.apply(Command::ActivateWindow(id));
         }
         self.window_opens(id);
         self.give_memory_back_soon();
         self.tow_opened(id);
         match opens {
-            Opens::Later(by) if allowed && before.is_none() => self.waits_for_front(id, by),
+            Opens::Later(by, follows) if allowed => self.waits_for_front(id, by, follows),
             _ if asks => self.ask_for_attention(id),
             _ => {}
         }
@@ -691,7 +681,10 @@ impl State {
         let (min_size, max_size) = (bar::with(min_size, bar), max_size.map(|size| bar::with(size, bar)));
         let mut new = NewWindow {
             id,
-            output: output.or_else(|| self.output_at(place?)).or_else(|| self.output_in_use()),
+            output: output
+                .or_else(|| self.output_at(place?))
+                .or_else(|| self.output_of_start(id))
+                .or_else(|| self.output_in_use()),
             workspace: None,
             place,
             parent,

@@ -14,7 +14,7 @@ use std::{borrow::Cow, cell::Cell, os::fd::OwnedFd, rc::Rc};
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Point, Rect, WindowId};
 use dwerg_render::{Counters, DeviceId, Offscreen, Reading};
-use dwerg_scene::{Audience, Color, Corners, Frame, NodeId, Paint, Quad};
+use dwerg_scene::{Audience, Color, Corners, Frame, NodeId, Paint, Quad, Replacement};
 use rustix::fs::Dev;
 use smithay::{
     backend::{
@@ -168,9 +168,14 @@ struct Wanted {
 struct Copying {
     /// This picture can contain private pixels. Sharing may start while the GPU reads it.
     local: bool,
+    /// It is video with what plays in it. That may be hidden while the GPU reads it.
+    has_song: bool,
     number: u64,
     client: ClientId,
     answer: Answer,
+    buffer: WlBuffer,
+    part: Option<Rectangle<i32, Pixels>>,
+    waits: bool,
     /// What the client is told of it.
     changed: Rectangle<i32, Pixels>,
     at: Time,
@@ -503,19 +508,20 @@ impl State {
         let before = self.drawn_for(output);
         let mut begun = Vec::new();
         let mut streams = std::mem::take(&mut self.protocols.captures.streams);
-        let mut shared = None;
+        let mut shared = [None, None];
         for stream in &mut streams {
             if self.captured_with(stream.of) != Some(output) || locked && !self.is_given(stream) {
                 continue;
             }
             // Print uses the shell's own ext session. A portal source is always for others.
-            let local = stream.share.is_none()
+            let prints = stream.share.is_none()
                 && matches!(&stream.owner, Owner::Session(session) if session.source().user_data().get::<Recording>().is_none())
-                && stream.wanted.first().is_some_and(|ask| self.is_shell(&ask.client))
-                && self.can_print_locally();
+                && stream.wanted.first().is_some_and(|ask| self.is_shell(&ask.client));
+            let local = prints && self.can_print_locally();
             if self.copy_snapshot(stream, local, &mut begun) {
                 continue;
             }
+            let mut has_song = false;
             // What others see is sampled from the whole scene, which still has the windows under the lock.
             let picture = if !locked
                 && !local
@@ -523,7 +529,10 @@ impl State {
                 && stream.shows != Shows::PointerOnly
                 && !stream.wanted.is_empty()
             {
-                let picture = shared.get_or_insert_with(|| self.shared_frame(frame));
+                // A client of wlr-screencopy does not say whether it makes one picture or a film.
+                let is_still = prints || stream.share.is_some_and(|share| self.gives_one(share));
+                has_song = !is_still && !self.settings.privacy.hide_now_playing;
+                let picture = shared[usize::from(is_still)].get_or_insert_with(|| self.shared_frame(frame, is_still));
                 let Some(other) = picture.as_deref() else {
                     stream.fail_all();
                     continue;
@@ -532,7 +541,7 @@ impl State {
             } else {
                 frame
             };
-            self.draw_stream(stream, picture, local, &mut begun);
+            self.draw_stream(stream, picture, (local, has_song), &mut begun);
         }
         self.protocols.captures.streams = streams;
         #[cfg(feature = "test-control")]
@@ -546,18 +555,31 @@ impl State {
         self.drawn_for(output) - before
     }
 
-    /// Sample at the display's exact time, once even if several clients ask for this frame.
-    fn shared_frame<'a>(&self, frame: &'a Frame) -> Option<Cow<'a, Frame>> {
+    /// Sample at the display's exact time, once for stills and once for video even if several clients ask for this frame.
+    fn shared_frame<'a>(&self, frame: &'a Frame, is_still: bool) -> Option<Cow<'a, Frame>> {
         // The login frame contains only the wallpaper, even when apps are already mapped.
         if self.ready.at_login() {
             return Some(Cow::Borrowed(frame));
         }
-        let changes = self.replacements();
-        if changes.is_empty() {
+        let mut changes = self.replacements();
+        let mut button = Vec::new();
+        if !is_still && self.settings.privacy.hide_now_playing {
+            changes.extend(self.now_playing_nodes().map(|node| (node, Replacement::Omit)));
+            button = self.now_playing_button(frame.output);
+        }
+        if changes.is_empty() && button.is_empty() {
             return Some(Cow::Borrowed(frame));
         }
         let mut other = self.scene.sample_for(frame.output, frame.time, Audience::Others(&changes))?;
         other.cursor = frame.cursor;
+        for quad in &mut other.quads {
+            if let Some((_, [from, to])) = button.iter().find(|(node, _)| *node == quad.node) {
+                let Rect { x, width, .. } = quad.rect;
+                let ends = [(x, width * from), (x + width * to, width * (1. - to))];
+                let parts = ends.into_iter().filter(|(_, wide)| *wide > 0.);
+                quad.region = Some(parts.map(|(x, width)| Rect { x, width, ..quad.rect }).collect());
+            }
+        }
         Some(Cow::Owned(other))
     }
 
@@ -584,7 +606,14 @@ impl State {
         }
     }
 
-    fn draw_stream(&mut self, stream: &mut Stream, frame: &Frame, local: bool, begun: &mut Vec<Begun>) {
+    /// Draws a stream and begins its copies, which are marked as [`Copying::local`] and [`Copying::has_song`] say.
+    fn draw_stream(
+        &mut self,
+        stream: &mut Stream,
+        frame: &Frame,
+        (local, has_song): (bool, bool),
+        begun: &mut Vec<Begun>,
+    ) {
         let Some(mut picture) = self.stream_frame(stream, frame, local) else { return };
         picture.output = stream.number;
         let upright = Size::from(picture.size);
@@ -634,7 +663,7 @@ impl State {
             let Some((mut copy, ready, reads)) = self.copy(device, target, whole, changed, wanted, picture.time) else {
                 continue;
             };
-            copy.local = local;
+            (copy.local, copy.has_song) = (local, has_song);
             if waits {
                 stream.changes.send(copy.number);
             }
@@ -651,10 +680,10 @@ impl State {
         from: &mut Offscreen,
         whole: Rectangle<i32, Pixels>,
         changed: Option<Rectangle<i32, Pixels>>,
-        Wanted { client, answer, buffer, part, old, waits }: Wanted,
+        Wanted { client, answer, buffer, part: asked, old, waits }: Wanted,
         at: Time,
     ) -> Option<(Copying, SyncPoint, Option<Reads>)> {
-        let part = part.unwrap_or(whole);
+        let part = asked.unwrap_or(whole);
         let Some(kind) = kind(&buffer, part.size).filter(|_| whole.contains_rect(part)) else {
             answer.refuse();
             return None;
@@ -677,13 +706,25 @@ impl State {
             }
             Place::Memory(order) => renderer
                 .begin_read(from, piece, order)
-                .map(|reading| (reading.ready.clone(), Some(Reads { device, reading, to, buffer }))),
+                .map(|reading| (reading.ready.clone(), Some(Reads { device, reading, to, buffer: buffer.clone() }))),
         };
         match begun {
             Ok((ready, reads)) => {
                 let captures = &mut self.protocols.captures;
                 captures.copies += 1;
-                Some((Copying { local: false, number: captures.copies, client, answer, changed, at }, ready, reads))
+                let copy = Copying {
+                    local: false,
+                    has_song: false,
+                    number: captures.copies,
+                    client,
+                    answer,
+                    buffer,
+                    part: asked,
+                    waits,
+                    changed,
+                    at,
+                };
+                Some((copy, ready, reads))
             }
             Err(error) => {
                 complain(&error);
@@ -704,6 +745,18 @@ impl State {
         let Some(at) = copies.iter().position(|copy| copy.number == number) else { return };
         let copy = copies.swap_remove(at);
         let Stream { of, share, .. } = self.protocols.captures.streams[i];
+        // Who films would stop at a failure, so the same ask is drawn again. All of the buffer is old: the GPU may have
+        // written the song into it.
+        if copy.has_song && self.settings.privacy.hide_now_playing {
+            let Copying { client, answer, buffer, part, waits, .. } = copy;
+            let stream = &mut self.protocols.captures.streams[i];
+            stream.changes.end(number, false);
+            stream.wanted.push(Wanted { client, answer, buffer, part, old: None, waits });
+            if let Some(output) = self.captured_with(of) {
+                self.redraw(output);
+            }
+            return;
+        }
         let given = (!copy.local || self.can_print_locally())
             && share.is_none_or(|share| self.may_give(share, of))
             && reads.is_none_or(|reads| self.finish(&reads));

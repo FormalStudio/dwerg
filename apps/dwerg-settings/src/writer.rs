@@ -280,6 +280,14 @@ impl Writer {
                 tracing::error!("the displays do not go back: {error}");
             }
             let tell = |news| _ = to.send_blocking(news);
+            // Another editor can save between the rename and the directory sync. The watcher may already
+            // have sent its only notification while the change still covered that edit.
+            let read_back = || {
+                let started = Instant::now();
+                let (settings, mistakes) = dwerg_settings::read_settings(&file, kept.as_deref());
+                let read_only = dwerg_settings::is_read_only(&file);
+                tell(News::Read { started, settings: Box::new(settings), mistakes, read_only });
+            };
             while let Some(next) = of.next() {
                 match next {
                     Next::Write(change) => {
@@ -289,7 +297,7 @@ impl Writer {
                             tracing::warn!("{key} is not written: {error}");
                         }
                         let read_only = matches!(result, Err(NotWritten::ReadOnly(_)));
-                        let result = result.map_err(|error| error.to_string());
+                        let result = result.map(|_| read_back()).map_err(|error| error.to_string());
                         tell(News::Written { key, number, result, read_only });
                     }
                     Next::Arrange(arranged) => {
@@ -299,6 +307,9 @@ impl Writer {
                             queue.displays_written = Some(Instant::now());
                         }
                         drop(queue);
+                        if result.is_ok() {
+                            read_back();
+                        }
                         let result =
                             result.inspect_err(|error| tracing::warn!("the displays are not written: {error}"));
                         tell(News::Arranged(result.err().map(|error| error.to_string())));
@@ -313,7 +324,7 @@ impl Writer {
                             question.until = Instant::now();
                         }
                     }
-                    Next::Back(question) => back(question, &of),
+                    Next::Back(question) => back(question, &of, read_back),
                 }
             }
         };
@@ -398,7 +409,7 @@ fn is_changed(trial: &Trial) -> bool {
 }
 
 /// Takes displays back. Where that can not be done they wait on, and nothing else is done with them meanwhile.
-fn back(question: Question, of: &Shared) {
+fn back(question: Question, of: &Shared, read_back: impl FnOnce()) {
     let mut result = question.trial.undo();
     if of.lock().done {
         for _ in 0..3 {
@@ -411,6 +422,8 @@ fn back(question: Question, of: &Shared) {
     }
     let Err(error) = result else {
         question.trial.end();
+        // The watcher may never have seen the trial, so restoring the original file need not wake the page.
+        read_back();
         return of.tell(None);
     };
     tracing::error!("the displays do not go back: {error}");
