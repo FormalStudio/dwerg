@@ -112,6 +112,8 @@ struct Asked {
     stop_reply: Arc<Mutex<StopReply>>,
     /// What the inhibitors of all users hold off.
     blocks: Arc<Mutex<&'static str>>,
+    /// Whose they are, by how much the number is over our own.
+    of: Arc<Mutex<u32>>,
 }
 
 impl Asked {
@@ -239,6 +241,15 @@ impl Manager {
     #[zbus(property)]
     fn block_inhibited(&self) -> &str {
         *self.0.blocks.lock().unwrap()
+    }
+
+    fn list_inhibitors(&self) -> Vec<(String, String, String, String, u32, u32)> {
+        let (me, by) = (rustix::process::geteuid().as_raw(), *self.0.of.lock().unwrap());
+        let held = |what: &str, how: &str, user| (what.into(), "Somebody".into(), "a test".into(), how.into(), user, 1);
+        let blocks = *self.0.blocks.lock().unwrap();
+        let blocks = (!blocks.is_empty()).then(|| held(blocks, "block", me + by));
+        // One that only delays holds nothing off.
+        blocks.into_iter().chain([held("idle", "delay", me)]).collect()
     }
 
     #[zbus(property(emits_changed_signal = "false"))]
@@ -912,6 +923,26 @@ fn the_idle_inhibitors_of_a_logind_end_with_it_and_those_of_the_next_one_count()
     stays_unlocked(&mut machine);
     next.blocks("sleep");
     machine.until("it is let go", |compositor| compositor.state().is_locked());
+}
+
+#[test]
+fn an_idle_inhibitor_of_another_user_does_not_keep_the_session_unlocked() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    *logind.asked.of.lock().unwrap() = 1;
+    logind.blocks("idle");
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    machine.rests();
+    locks_soon(&mut machine);
+    machine.until("the session is locked", |compositor| compositor.state().is_locked());
+    // The user has one now too, of which logind says nothing.
+    *logind.asked.of.lock().unwrap() = 0;
+    let begin = Instant::now();
+    machine.until("it is looked for again", |_| begin.elapsed() > Duration::from_secs(12));
+    machine.unlock();
+    stays_unlocked(&mut machine);
 }
 
 #[test]

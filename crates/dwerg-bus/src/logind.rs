@@ -6,6 +6,7 @@ use std::{
     future::{pending, poll_fn},
     pin::Pin,
     sync::{Arc, PoisonError, atomic::Ordering},
+    time::Duration,
 };
 
 use async_io::Timer;
@@ -24,6 +25,13 @@ use zbus::{
 use crate::{AGAIN, Facts, first, forget, names::REST, woken};
 
 const LOGIND: &str = "org.freedesktop.login1";
+
+/// How long an inhibitor of ours goes unseen that comes or goes while another user has one. logind says only when the first
+/// comes and the last goes.
+const LOOKS: Duration = Duration::from_secs(10);
+
+/// What for, who, why, how, and the user and the process that have it.
+type Inhibitor = (String, String, String, String, u32, u32);
 
 #[proxy(
     interface = "org.freedesktop.login1.Manager",
@@ -58,6 +66,8 @@ trait Manager {
     /// What the inhibitors of all users hold off for as long as somebody has them, with colons between: `sleep:idle`.
     #[zbus(property)]
     fn block_inhibited(&self) -> zbus::Result<String>;
+
+    fn list_inhibitors(&self) -> zbus::Result<Vec<Inhibitor>>;
 
     /// True before the machine sleeps, and false when it is awake again or did not sleep after all.
     #[zbus(signal)]
@@ -106,7 +116,7 @@ fn gone() -> zbus::Error {
     zbus::Error::InputOutput(Arc::new(std::io::ErrorKind::BrokenPipe.into()))
 }
 
-/// Passes on whether somebody has an inhibitor against `idle`, over every logind that there is. Ends like [`serve`].
+/// Passes on whether this user or root has an inhibitor against `idle`, over every logind that there is. Ends like [`serve`].
 async fn hears_of_idle(bus: &Connection, teller: &Teller) -> zbus::Result<()> {
     let names = DBusProxy::new(bus).await?;
     let mut owners = names.receive_name_owner_changed_with_args(&[(0, LOGIND)]).await?;
@@ -142,11 +152,32 @@ async fn hears_of_idle(bus: &Connection, teller: &Teller) -> zbus::Result<()> {
 async fn hears_of_idle_from_one(bus: &Connection, tell: impl Fn(bool) -> bool) -> zbus::Result<()> {
     let manager = ManagerProxy::new(bus).await?;
     let mut changes = manager.receive_block_inhibited_changed().await;
-    while tell(manager.block_inhibited().await?.split(':').any(|what| what == "idle")) {
+    let is_idle = |what: &str| what.split(':').any(|what| what == "idle");
+    loop {
+        let (mut ours, mut others) = (false, false);
+        if is_idle(&manager.block_inhibited().await?) {
+            let trusted = [0, rustix::process::geteuid().as_raw()];
+            for (what, _, _, how, user, _) in manager.list_inhibitors().await? {
+                if how == "block" && is_idle(&what) {
+                    // Another user's would keep this session from being locked.
+                    *if trusted.contains(&user) { &mut ours } else { &mut others } = true;
+                }
+            }
+        }
+        if !tell(ours) {
+            return Ok(());
+        }
         Timer::after(REST).await;
-        poll_fn(|cx| Pin::new(&mut changes).poll_next(cx)).await.ok_or_else(gone)?;
+        let changes = async { poll_fn(|cx| Pin::new(&mut changes).poll_next(cx)).await.map(drop).ok_or_else(gone) };
+        let looks = async {
+            if !others {
+                return pending().await;
+            }
+            Timer::after(LOOKS).await;
+            Ok(())
+        };
+        first(changes, looks).await?;
     }
-    Ok(())
 }
 
 /// Passes on what the session `id` is asked and that the machine sleeps, and says there what the compositor has to say. Ends

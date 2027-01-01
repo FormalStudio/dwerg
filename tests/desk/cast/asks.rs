@@ -144,11 +144,15 @@ fn told(results: &HashMap<String, OwnedValue>) -> Vec<(String, String)> {
 }
 
 #[test]
-fn return_accepts_the_shortcuts_when_the_dialog_opens() {
+fn return_accepts_the_shortcuts_only_once_the_user_has_gone_to_them() {
     let (stage, frontend) = open();
     let bound = binds(&frontend, "one");
     wait(&stage, true);
+    // It can have been meant for the app that was in front.
     keys(&stage, &[ENTER]);
+    wait(&stage, true);
+    assert!(!bound.is_finished());
+    keys(&stage, &[TAB, ENTER]);
     wait(&stage, false);
     assert_eq!(bound.join().unwrap().0, 0);
 }

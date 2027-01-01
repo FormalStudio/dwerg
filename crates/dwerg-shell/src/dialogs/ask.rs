@@ -512,11 +512,10 @@ impl Asks {
         let ready = shown.is_ready();
         // Which keys are to be pressed, where the focus is on some.
         let keys = (shown.keys()..shown.dismisses()).contains(&at).then(|| at - shown.keys());
-        let shortcuts = !shown.keys.is_empty() && (at == usize::MAX || keys.is_some());
         match (key, shown.fields.get_mut(at)) {
             ("escape", _) if is_read => drop(self.end(true, cx)),
             ("escape", _) => {}
-            ("enter", _) if shortcuts && modifiers == Default::default() => {
+            ("enter", _) if keys.is_some() && modifiers == Default::default() => {
                 if is_read && !event.is_held {
                     self.answer(0, cx);
                 }
