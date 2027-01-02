@@ -418,7 +418,8 @@ fn a_file_that_the_user_takes_is_in_their_downloads() {
         let takes = async {
             let request = shell.asked().await;
             assert_eq!(request.question.kind, Kind::Receive);
-            let about = About::File { device: "Phone".into(), file: "Photo.jpg".into(), size: Some(1000) };
+            let (device, file) = ("Phone".into(), "Photo.jpg".into());
+            let about = About::File { device, file, size: Some(1000), more: 0, code: None };
             assert_eq!(request.question.about, Some(about));
             request.answer(Answer { checks: vec![true], ..Answer::default() });
         };

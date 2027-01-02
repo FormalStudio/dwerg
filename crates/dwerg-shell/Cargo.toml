@@ -16,6 +16,7 @@ dwerg-plugin-api.workspace = true
 dwerg-protocol = { workspace = true, features = ["client"] }
 dwerg-services.workspace = true
 dwerg-curtain.workspace = true
+dwerg-film.workspace = true
 dwerg-settings.workspace = true
 dwerg-setup.workspace = true
 dwerg-theme.workspace = true

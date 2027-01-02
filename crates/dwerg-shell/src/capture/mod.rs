@@ -208,13 +208,8 @@ impl Tool {
             let mut pictures = Vec::new();
             for request in requests {
                 let windows = request.targets.iter().filter(|_| mode != Mode::Screen).map(|(id, _)| *id).collect();
-                let (pixels, windows) = freeze::take(
-                    source.clone(),
-                    &request.name,
-                    desktop.clone(),
-                    windows,
-                    freeze::Purpose::Still(request.serial),
-                )?;
+                let (pixels, windows) =
+                    freeze::take(source.clone(), &request.name, desktop.clone(), windows, request.serial)?;
                 let preview = (mode != Mode::Screen).then(|| drawable(pixels.clone()));
                 let windows = windows.into_iter().map(|(id, image)| (id, drawable(image))).collect();
                 pictures.push((request, pixels, windows, preview));

@@ -392,6 +392,14 @@ pub const KEYBOARD_LIGHT: &str = "Keyboard Light";
 pub const KEYBOARD: &str = "Keyboard";
 pub const LIGHTS: [&str; 3] = ["Off", "Low", "High"];
 pub const AIRPLANE_MODE: &str = "Airplane Mode";
+/// Files of devices in the same room.
+pub const NEARBY_SHARING: &str = "Nearby Sharing";
+/// The same on a tile, which has less room.
+pub const NEARBY: &str = "Nearby";
+pub const SHARING_SETTINGS: &str = "Sharing Settings";
+pub const UNAVAILABLE: &str = "Unavailable";
+pub const HIDDEN: &str = "Hidden";
+pub const STARTING: &str = "Starting";
 pub const SOUND_OUTPUT: &str = "Sound Output";
 pub const SOUND_INPUT: &str = "Sound Input";
 pub const POWER_MENU: &str = "Power Off Menu";
@@ -449,6 +457,11 @@ pub fn connected(count: usize) -> SharedString {
 
 pub fn percent(percent: u8) -> SharedString {
     format!("{percent}%").into()
+}
+
+/// How long devices nearby see the computer.
+pub fn visible(minutes: u32) -> SharedString {
+    format!("Visible, {minutes} min").into()
 }
 
 /// The time that something is wanted for.

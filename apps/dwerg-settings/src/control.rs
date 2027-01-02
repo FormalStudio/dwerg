@@ -5,6 +5,7 @@ use nd::{native::Role, prelude::*};
 use toml::Value;
 
 use crate::{
+    Model,
     appearance::is_wallpaper,
     bar, gestures, keyboard, prefs,
     providers::{self, PROVIDERS},
@@ -519,6 +520,11 @@ fn nothing(record: &Record) -> &'static str {
     }
 }
 
+/// The same as [`said`], of a list that goes by what is on this computer too.
+pub fn said_here(record: &Record, value: Option<&Value>, model: &Model) -> String {
+    if bar::has_page(record) { bar::said(&record.key, value, model) } else { said(record, value) }
+}
+
 /// A value in words, as the control says it.
 pub fn said(record: &Record, value: Option<&Value>) -> String {
     let more = &record.about.more;
@@ -527,9 +533,6 @@ pub fn said(record: &Record, value: Option<&Value>) -> String {
         let set: Vec<_> = set.map(ToOwned::to_owned).collect();
         let names = if set.is_empty() { keyboard::of_system(&record.key) } else { set };
         return keyboard::labels(&names);
-    }
-    if bar::has_page(record) {
-        return bar::said(&record.key, value);
     }
     if record.key == PROVIDERS {
         return providers::said(value);

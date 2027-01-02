@@ -2,6 +2,8 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    fs,
+    io::Read as _,
     os::fd::OwnedFd,
 };
 
@@ -57,6 +59,9 @@ use crate::{
     surface::{OfX11, root_of},
     xdg::Limits,
 };
+
+/// How much is read of what a process has in its memory, which can be as much as it wants.
+const MAPS: u64 = 1 << 20;
 
 x11rb::atom_manager! {
     /// The names that Smithay's window manager does not tell.
@@ -172,8 +177,8 @@ impl Manager {
         window & !self.wm.connection().setup().resource_id_mask
     }
 
-    /// Whether two windows are of one app: of the same X11 client, or of processes that are the same or were started as one app.
-    /// Wine has the icons of its programs in a process of its own.
+    /// Whether two windows are of one app: of the same X11 client, or of processes that are the same, were started as one app or
+    /// are served by one program. Wine has the icons of its programs in a process of its own.
     pub fn are_of_one_app(&self, one: u32, other: u32) -> bool {
         let clients = [one, other].map(|window| self.client(window));
         if clients[0] == clients[1] {
@@ -187,15 +192,19 @@ impl Manager {
         let [Some(one), Some(other)] = clients.map(number) else { return false };
         // Only what starts an app names its unit like this. That of the session has everything in it.
         let unit = |process: u32| Program::of_process(process).unit.filter(|unit| unit.starts_with("app-"));
-        one == other || unit(one).is_some_and(|its| unit(other) == Some(its))
+        one == other || unit(one).is_some_and(|its| unit(other) == Some(its)) || are_served_by_one(one, other)
+    }
+
+    /// The window that the tray hears with.
+    pub fn tray(&self) -> Option<u32> {
+        self.windows().find(|window| is_tray(window)).map(X11Surface::window_id)
     }
 
     /// Whether the tray says that it has this window in a frame, and that is there and the tray's.
     pub fn is_in_tray(&self, window: &X11Surface) -> bool {
-        let tray = self.windows().find(|window| is_tray(window)).map(X11Surface::window_id);
         frame_of(window)
             .filter(|frame| self.windows.contains_key(frame))
-            .zip(tray)
+            .zip(self.tray())
             .is_some_and(|(frame, tray)| self.client(frame) == self.client(tray))
     }
 
@@ -222,8 +231,26 @@ impl Manager {
         self.focused.is_some()
     }
 
-    /// Gives a window the keyboard as it wants it, or takes it from all.
-    fn focus(&mut self, to: Option<u32>) -> Result<(), ConnectionError> {
+    pub fn is_focus(&self, window: u32) -> bool {
+        self.focused == Some(window)
+    }
+
+    /// The corner of a screen farthest from a point that no window of X11 is on, or else the farthest.
+    pub fn bare_corner(&self, screen: Rectangle<i32, Logical>, from: Point) -> [i16; 2] {
+        let Rectangle { loc, size } = screen;
+        let (right, below) = (loc.x + size.w - 1, loc.y + size.h - 1);
+        let mut corners = [(loc.x, loc.y), (right, loc.y), (loc.x, below), (right, below)];
+        let far = |(x, y): (i32, i32)| (f64::from(x) - from.x).hypot(f64::from(y) - from.y);
+        corners.sort_by(|one, other| far(*other).total_cmp(&far(*one)));
+        let open = || self.windows.values().filter(|known| known.id.is_some() || known.is_icon);
+        let is_bare = |at: &(i32, i32)| !open().any(|known| known.surface.last_configure().contains(*at));
+        let (x, y) = corners.into_iter().find(is_bare).unwrap_or(corners[0]);
+        [x, y].map(|at| at.clamp(i16::MIN.into(), i16::MAX.into()) as i16)
+    }
+
+    /// Gives a window the keyboard as it wants it, or takes it from all. A menu takes it by no model: it says nothing of that,
+    /// since its program grabs the keyboard, and that hears nothing while no window of X11 has it.
+    fn focus(&mut self, to: Option<u32>, is_menu: bool) -> Result<(), ConnectionError> {
         self.focused = to;
         let connection = self.wm.connection();
         let Some((window, surface)) = to.and_then(|to| Some((to, &self.windows.get(&to)?.surface))) else {
@@ -231,10 +258,10 @@ impl Manager {
             return connection.flush();
         };
         let model = surface.input_model();
-        if matches!(model, WmInputModel::Passive | WmInputModel::LocallyActive) {
+        if is_menu || matches!(model, WmInputModel::Passive | WmInputModel::LocallyActive) {
             connection.set_input_focus(InputFocus::NONE, window, x11rb::CURRENT_TIME)?;
         }
-        if matches!(model, WmInputModel::GloballyActive | WmInputModel::LocallyActive) {
+        if !is_menu && matches!(model, WmInputModel::GloballyActive | WmInputModel::LocallyActive) {
             let word = [self.atoms.WM_TAKE_FOCUS, x11rb::CURRENT_TIME, 0, 0, 0];
             let event = ClientMessageEvent::new(32, window, self.atoms.WM_PROTOCOLS, word);
             connection.send_event(false, window, EventMask::NO_EVENT, event)?;
@@ -329,7 +356,7 @@ impl State {
             known.hold_process();
         }
         if hangs.is_some() {
-            self.x11_menu_hangs(id);
+            self.x11_menu_hangs(window, id);
         }
         // It can have a picture already.
         self.commit_window(&surface);
@@ -493,7 +520,12 @@ impl State {
     pub(crate) fn x11_focus(&mut self, surface: Option<&WlSurface>) {
         let to = surface.and_then(|surface| self.xdg.x11_window(self.xdg.window(&root_of(surface))?));
         if self.x11.manager().is_some_and(|manager| manager.focused != to) {
-            let told = self.in_x11(|state| state.x11.manager().map_or(Ok(()), |manager| manager.focus(to)));
+            if self.x11_menu_keeps_focus() {
+                return;
+            }
+            let is_menu = self.x11_menu_has_keys() && self.x11_menu() == to;
+            self.x11_menu_has_focus(to.filter(|_| is_menu));
+            let told = self.in_x11(|state| state.x11.manager().map_or(Ok(()), |manager| manager.focus(to, is_menu)));
             note(told);
         }
     }
@@ -664,6 +696,26 @@ impl State {
             self.window_taken(&surface, serial, sides);
         }
     }
+}
+
+/// Whether two processes run the same file and have some of the same memory, which they can only read. It has no name by which
+/// anybody else could open it, so one program has handed it to both, as Wine's server does to all that run in it.
+fn are_served_by_one(one: u32, other: u32) -> bool {
+    let file = |process: u32| fs::read_link(format!("/proc/{process}/exe")).ok();
+    let handed = |process: u32| -> Option<HashSet<String>> {
+        let mut maps = Vec::new();
+        fs::File::open(format!("/proc/{process}/maps")).ok()?.take(MAPS).read_to_end(&mut maps).ok()?;
+        Some(String::from_utf8_lossy(&maps).lines().filter_map(handed_memory).map(Into::into).collect())
+    };
+    file(one).is_some_and(|its| file(other) == Some(its))
+        && handed(one).zip(handed(other)).is_some_and(|(one, other)| !one.is_disjoint(&other))
+}
+
+/// The number of the memory in a line of `/proc/<pid>/maps`, if that is of this kind.
+fn handed_memory(line: &str) -> Option<&str> {
+    let mut words = line.split_ascii_whitespace().skip(1);
+    let (rights, number, name) = (words.next()?, words.nth(2)?, words.next()?);
+    (rights == "r--s" && name.starts_with("/memfd:")).then_some(number)
 }
 
 /// How wide the shadow is that an app draws around its window: left, top, right and below.
@@ -881,6 +933,10 @@ impl XwmHandler for State {
             return self.x11_answers(&property);
         }
         if matches!(property, WmWindowProperty::StartupId) {
+            // The tray says it once more after each click.
+            if is_tray(&window) {
+                self.x11_pointer_rests();
+            }
             return self.x11_mark_known(&window);
         }
         let Some(id) = self.x11_window(&window).and_then(|known| known.id) else { return };

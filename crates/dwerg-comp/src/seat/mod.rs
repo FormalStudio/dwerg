@@ -431,6 +431,7 @@ impl State {
             // After the pointer has left the surface that it was taken from.
             self.look_below_drag();
         }
+        self.look_at_x11_pointer();
     }
 
     fn send_motion(&mut self, pointer: &PointerHandle<Self>, at: Point, under: Option<(WlSurface, Point)>) {
@@ -496,7 +497,7 @@ impl State {
         };
         let root = under.as_ref().map(|surface| self.xdg.base(&root_of(surface))).or(border);
         let client = root.as_ref().and_then(Resource::client).map(|client| client.id());
-        self.pressed_beside_x11(client.as_ref());
+        self.pressed_beside_x11(root.as_ref());
         // A press beside a menu leaves what the menu hangs from. The popup that types is an exception, so that one press is
         // enough to be back in the app.
         let typists = self.typists_menu().is_some();
@@ -743,7 +744,9 @@ impl State {
             }
             if pressed
                 && !typed.0.is_modifier_key()
-                && (self.is_locked() || keyboard.current_focus().as_ref().is_some_and(is_shells))
+                && (self.is_locked()
+                    || self.x11_menu_has_keys()
+                    || keyboard.current_focus().as_ref().is_some_and(is_shells))
             {
                 self.seats.shell_keys.insert(key);
             }
@@ -836,12 +839,15 @@ impl State {
         let window = || self.xdg.surface(self.desktop.layout().focus()?).cloned();
         let locked = self.is_locked();
         let below = self.shell_focus();
+        let has_shell = below.is_some();
         let below = if locked { below } else { below.or_else(|| self.layer_focus()).or_else(window) };
         if self.seats.below_menus != below {
             self.seats.below_menus.clone_from(&below);
             self.seats.used = None;
             self.dismiss_menus(false);
         }
+        let old = if locked || has_shell { None } else { self.x11_menu_focus(below.as_ref()) };
+        let below = old.or(below);
         let menu = self.menu().filter(|_| !locked).cloned();
         // The switcher needs the seat focus for AT-SPI, even though the compositor handles its keys.
         let focus = if self.is_switching() {

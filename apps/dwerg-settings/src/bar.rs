@@ -15,7 +15,7 @@ use crate::{
     Model,
     appearance::Backdrop,
     control::{Now, Set, pictures},
-    prefs,
+    nearby, prefs,
     row::{dot, trouble},
     windows::window,
 };
@@ -24,8 +24,10 @@ pub const EDGE: &str = "bar.edge";
 pub const PINNED: &str = "dock.pinned";
 pub const TILES: &str = "quick-settings.tiles";
 
+const NEARBY: &str = "nearby";
+
 /// What the tiles of the shell are called.
-const NAMES: [(&str, &str); 11] = [
+const NAMES: [(&str, &str); 12] = [
     ("wired", "Wired"),
     ("wi-fi", "Wi-Fi"),
     ("vpn", "VPN"),
@@ -37,10 +39,16 @@ const NAMES: [(&str, &str); 11] = [
     ("keep-awake", "Keep Awake"),
     ("keyboard-light", "Keyboard Light"),
     ("airplane-mode", "Airplane Mode"),
+    (NEARBY, "Nearby"),
 ];
 
 /// Tiles that the shell has not yet. They keep their places in the list.
 const WAITING: [&str; 1] = ["window-layout"];
+
+/// Whether a tile is not there, for now or on this computer. Its place in the list is kept.
+fn is_missing(id: &str, model: &Model) -> bool {
+    WAITING.contains(&id) || id == NEARBY && matches!(model.nearby().0, nearby::Now::Absent | nearby::Now::Unsupported)
+}
 
 /// Moves a pinned app by one place, or takes it away.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -100,9 +108,9 @@ pub fn has_page(record: &Record) -> bool {
 }
 
 /// How many there are in a list.
-pub fn said(key: &str, value: Option<&Value>) -> String {
+pub fn said(key: &str, value: Option<&Value>, model: &Model) -> String {
     let what = if key == PINNED { "App" } else { "Tile" };
-    match names(key, value).iter().filter(|name| key == PINNED || !WAITING.contains(&&***name)).count() {
+    match names(key, value).iter().filter(|name| key == PINNED || !is_missing(name, model)).count() {
         0 => "None".into(),
         1 => format!("1 {what}"),
         many => format!("{many} {what}s"),
@@ -202,8 +210,8 @@ impl Ordered {
 pub fn tiles(record: &Record, is_locked: bool, model: &Entity<Model>, cx: &App) -> Vec<AnyElement> {
     let state = model.read(cx);
     let written = names(TILES, state.now(TILES));
-    let on: Vec<_> = written.iter().filter(|id| !WAITING.contains(&&***id)).cloned().collect();
-    let off = NAMES.iter().map(|(id, _)| (*id).to_owned()).filter(|id| !on.contains(id));
+    let on: Vec<_> = written.iter().filter(|id| !is_missing(id, state)).cloned().collect();
+    let off = NAMES.iter().map(|(id, _)| (*id).to_owned()).filter(|id| !on.contains(id) && !is_missing(id, state));
     let all: Vec<_> = on.iter().cloned().chain(off).collect();
     let row = |(at, id): (usize, &String)| {
         // A plugin can bring one that has no name here.

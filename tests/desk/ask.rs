@@ -305,8 +305,8 @@ macro_rules! both {
 }
 
 both!(
-    unlock, wrong, new, confirm, wifi, enterprise, vpn, mount, busy, choose, file, service, display, code, pin, number,
-    allow
+    unlock, wrong, new, confirm, wifi, enterprise, vpn, mount, busy, choose, file, quickshare, airdrop, service,
+    display, code, pin, number, allow
 );
 
 #[test]

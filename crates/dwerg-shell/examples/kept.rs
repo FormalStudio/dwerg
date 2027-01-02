@@ -11,6 +11,7 @@ use dwerg_shell::{
     light::Light,
     machine::Machine,
     model::Desktop,
+    nearby::Nearby,
     notifications::{Notifications, Times},
     now_playing::NowPlaying,
     panel::{Clock, Drives, Shown, Status, Tray},
@@ -71,6 +72,7 @@ fn open(cx: &mut App) -> anyhow::Result<()> {
     let shown = Shown {
         privacy: cx.new(|cx| Privacy::new(&sound, &desktop, PathBuf::new(), cx)),
         notices: cx.new(|cx| Notifications::new(desktop.clone(), Times::default(), cx)),
+        nearby: cx.new(|cx| Nearby::new(&desktop, cx)),
         desktop,
         clock: Clock::start(&Settings::default().clock, cx),
         machine: cx.new(|_| Machine::new(|_, _| Task::ready(Ok(None)))),

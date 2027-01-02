@@ -69,8 +69,18 @@ fn question(case: &str) -> Question {
         }
         "choose" => (Kind::Choose, "Connect to “Studio”?", "The server is asking to connect as a guest.", "Connect"),
         "file" => {
-            q.about = Some(About::File { device, file: "Coastline.jpg".into(), size: Some(4_600_000) });
+            let (file, size) = ("Coastline.jpg".into(), Some(4_600_000));
+            q.about = Some(About::File { device, file, size, more: 0, code: None });
             q.checks.push(check("Accept all"));
+            q.cancel = Some("Decline".into());
+            (Kind::Receive, "", "", "Accept")
+        }
+        "quickshare" | "airdrop" => {
+            let (file, size) = ("IMG_4352.jpg".into(), Some(3_200_000));
+            let is_apple = case == "airdrop";
+            let (more, code) = if is_apple { (0, None) } else { (19, Some("4831".into())) };
+            q.about = Some(About::File { device, file, size, more, code });
+            q.note = is_apple.then(|| "AirDrop does not verify this name".into());
             q.cancel = Some("Decline".into());
             (Kind::Receive, "", "", "Accept")
         }

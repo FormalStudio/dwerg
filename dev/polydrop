@@ -1,0 +1,24 @@
+#!/bin/sh
+# Runs the client of crates/dwerg-services/src/nearby.rs against PolyDrop's released service, whose interface has no version
+# and can change with any release. For a new one change the version and both checksums here.
+set -eu
+cd "$(dirname "$0")/.."
+
+version=0.1.0
+case $(uname -m) in
+aarch64 | arm64) arch=aarch64 sum=6e8987cb81d08661373186805008a93ee857fb43b96e5ff97d6062ece904ca7a ;;
+*) arch=x86_64 sum=e8e29edf4feec2fbf7a3ade78d120abbd867c5da44b12689473d55b90d77826d ;;
+esac
+name=PolyDrop-$version-$arch
+folder=target/polydrop
+mkdir -p "$folder"
+if [ ! -f "$folder/$name.tar.xz" ]; then
+    curl -fsSL --retry 5 -o "$folder/$name.part" \
+        "https://github.com/v4sj4n/PolyDrop/releases/download/v$version/$name.tar.xz"
+    mv "$folder/$name.part" "$folder/$name.tar.xz"
+fi
+echo "$sum  $folder/$name.tar.xz" | sha256sum --check --quiet
+tar -xJf "$folder/$name.tar.xz" -C "$folder" "$name/usr/bin/polydropd"
+# The target directory can be elsewhere in the container.
+dev/box sh -c "POLYDROPD=\$PWD/$folder/$name/usr/bin/polydropd cargo nextest run --locked --package dwerg-services \
+    --test nearby --run-ignored only --no-capture"

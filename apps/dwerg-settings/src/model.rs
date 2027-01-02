@@ -26,7 +26,7 @@ use crate::{
     battery_data::Battery,
     fingers,
     machine::{self, Machine, Request, Voice},
-    outputs,
+    nearby, outputs,
     reader::{self, End, Hint, Order, Orders, Reader, Step},
     session,
     shares::{self, Share},
@@ -85,6 +85,8 @@ pub enum News {
     Shares(Vec<Share>),
     /// This one still may, by its id, though it was to ask again.
     StillShares(String),
+    /// PolyDrop does so, and this went wrong with the last change.
+    Nearby(nearby::Now, Option<String>),
     /// What was kept of the session is thrown away, or is not for this reason.
     Forgotten(Result<(), String>),
 }
@@ -199,6 +201,8 @@ pub struct Model {
     shares: Vec<Share>,
     still_shares: Option<String>,
     forgets: Option<Sender<shares::Order>>,
+    nearby: (nearby::Now, Option<String>),
+    nearby_changes: Option<Sender<nearby::Change>>,
     machine: Machine,
     pub(crate) adaptive: crate::headphones::Drafts,
     battery: Option<Battery>,
@@ -256,6 +260,8 @@ impl Model {
             providers: None,
             shares: Vec::new(),
             still_shares: None,
+            nearby: Default::default(),
+            nearby_changes: None,
             forgets: None,
             machine: Machine::default(),
             adaptive: Default::default(),
@@ -380,6 +386,7 @@ impl Model {
             News::Reader(reader) => self.reader = reader,
             News::Shares(shares) => self.shares = shares,
             News::StillShares(id) => self.still_shares = Some(id),
+            News::Nearby(now, wrong) => self.nearby = (now, wrong),
             News::Adding(number, step) => {
                 let Some(adding) = self.adding.as_mut().filter(|adding| adding.number == number) else { return };
                 adding.hear(step, &fingers::style(cx.reduce_motion()));
@@ -466,6 +473,24 @@ impl Model {
         self.still_shares = None;
         if let Some(forgets) = &self.forgets {
             forgets.try_send(shares::Order::Forget(id.to_owned())).ok();
+        }
+        cx.notify();
+    }
+
+    /// Hears of AirDrop and Quick Share from now on.
+    pub fn follow_nearby(&mut self) {
+        self.nearby_changes = Some(nearby::follow(self.writer.news()));
+    }
+
+    /// How PolyDrop does, and what went wrong with the last change.
+    pub fn nearby(&self) -> (&nearby::Now, Option<&str>) {
+        (&self.nearby.0, self.nearby.1.as_deref())
+    }
+
+    /// Changes something of PolyDrop's, or starts it for the page that shows it.
+    pub(crate) fn change_nearby(&self, change: nearby::Change, cx: &mut Context<Self>) {
+        if let Some(changes) = &self.nearby_changes {
+            changes.try_send(change).ok();
         }
         cx.notify();
     }

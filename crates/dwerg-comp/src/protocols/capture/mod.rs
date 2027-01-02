@@ -170,6 +170,8 @@ struct Copying {
     local: bool,
     /// It is video with what plays in it. That may be hidden while the GPU reads it.
     has_song: bool,
+    /// The windows that were not private when it was drawn. One of them may have become that while the GPU reads it.
+    open: Rc<[WindowId]>,
     number: u64,
     client: ClientId,
     answer: Answer,
@@ -509,6 +511,8 @@ impl State {
         let mut begun = Vec::new();
         let mut streams = std::mem::take(&mut self.protocols.captures.streams);
         let mut shared = [None, None];
+        let windows = self.desktop.layout().all_windows().map(|window| window.id);
+        let open: Rc<[_]> = windows.filter(|window| !self.private_window(*window)).collect();
         for stream in &mut streams {
             if self.captured_with(stream.of) != Some(output) || locked && !self.is_given(stream) {
                 continue;
@@ -541,7 +545,7 @@ impl State {
             } else {
                 frame
             };
-            self.draw_stream(stream, picture, (local, has_song), &mut begun);
+            self.draw_stream(stream, picture, (local, has_song), &open, &mut begun);
         }
         self.protocols.captures.streams = streams;
         #[cfg(feature = "test-control")]
@@ -607,11 +611,13 @@ impl State {
     }
 
     /// Draws a stream and begins its copies, which are marked as [`Copying::local`] and [`Copying::has_song`] say.
+    /// The windows are those of [`Copying::open`].
     fn draw_stream(
         &mut self,
         stream: &mut Stream,
         frame: &Frame,
         (local, has_song): (bool, bool),
+        open: &Rc<[WindowId]>,
         begun: &mut Vec<Begun>,
     ) {
         let Some(mut picture) = self.stream_frame(stream, frame, local) else { return };
@@ -664,6 +670,9 @@ impl State {
                 continue;
             };
             (copy.local, copy.has_song) = (local, has_song);
+            if !local {
+                copy.open = open.clone();
+            }
             if waits {
                 stream.changes.send(copy.number);
             }
@@ -715,6 +724,7 @@ impl State {
                 let copy = Copying {
                     local: false,
                     has_song: false,
+                    open: Rc::default(),
                     number: captures.copies,
                     client,
                     answer,
@@ -746,8 +756,10 @@ impl State {
         let copy = copies.swap_remove(at);
         let Stream { of, share, .. } = self.protocols.captures.streams[i];
         // Who films would stop at a failure, so the same ask is drawn again. All of the buffer is old: the GPU may have
-        // written the song into it.
-        if copy.has_song && self.settings.privacy.hide_now_playing {
+        // written into it what is hidden now.
+        let has_hidden = copy.has_song && self.settings.privacy.hide_now_playing
+            || copy.open.iter().any(|window| self.private_window(*window));
+        if has_hidden {
             let Copying { client, answer, buffer, part, waits, .. } = copy;
             let stream = &mut self.protocols.captures.streams[i];
             stream.changes.end(number, false);

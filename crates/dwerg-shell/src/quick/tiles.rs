@@ -10,7 +10,10 @@ use dwerg_ui::gpui::SharedString;
 use nd_adwaita::Glyph;
 use nd_icons::Icon;
 
-use crate::words;
+use crate::{
+    nearby::{Sides, State},
+    words,
+};
 
 /// Something that a tile turns on and off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +30,7 @@ pub(crate) enum What {
     Awake,
     Keys,
     Airplane,
+    Nearby,
 }
 
 impl What {
@@ -46,6 +50,7 @@ impl What {
                 "keep-awake" => Self::Awake,
                 "keyboard-light" => Self::Keys,
                 "airplane-mode" => Self::Airplane,
+                "nearby" => Self::Nearby,
                 // Parts of the shell that bring their own.
                 "window-layout" => continue,
                 other => {
@@ -74,6 +79,7 @@ pub(crate) struct Around<'a> {
     pub is_quiet: bool,
     /// Until when the machine stays awake, as it is written, while the user wants that.
     pub awake: Option<&'a SharedString>,
+    pub nearby: Option<&'a Sides>,
 }
 
 /// A tile as it is now.
@@ -94,7 +100,8 @@ impl Tile {
         order.iter().filter_map(|what| Self::new(*what, around)).collect()
     }
 
-    fn new(what: What, Around { known, is_dark, night, extra, is_quiet, awake }: Around) -> Option<Self> {
+    fn new(what: What, around: Around) -> Option<Self> {
+        let Around { known, is_dark, night, extra, is_quiet, awake, nearby } = around;
         let tile = |icon, title: &'static str, line: Option<SharedString>, is_on, has_menu| {
             Some(Self { what, icon, title: title.into(), line, is_on, has_menu })
         };
@@ -168,12 +175,20 @@ impl Tile {
                 let icon = Glyph::symbolic(Icon::Send, "airplane-mode-symbolic");
                 tile(icon, words::AIRPLANE_MODE, None, radios.are_off(), false)
             }
+            What::Nearby => {
+                let sum = nearby?.sum();
+                let line = (sum != State::Hidden).then(|| sum.says());
+                tile(NEARBY, words::NEARBY, line.clone(), line.is_some(), true)
+            }
         }
     }
 }
 
 /// The user keeps the machine awake.
 const AWAKE: Glyph = Glyph::symbolic(Icon::Eye, "view-reveal-symbolic");
+
+/// Files of devices in the same room.
+const NEARBY: Glyph = Glyph::symbolic(Icon::Share, "folder-publicshare-symbolic");
 
 /// The first wired device with something plugged into it.
 pub(crate) fn wired(network: &Snapshot) -> Option<&dwerg_services::machine::network::Device> {
@@ -312,7 +327,15 @@ mod tests {
         let tiles = |extra| {
             Tile::all(
                 &order,
-                Around { known: &known, is_dark: false, night: None, extra, is_quiet: false, awake: None },
+                Around {
+                    known: &known,
+                    is_dark: false,
+                    night: None,
+                    extra,
+                    is_quiet: false,
+                    awake: None,
+                    nearby: None,
+                },
             )
         };
         assert_eq!(tiles(None).len(), 2);
