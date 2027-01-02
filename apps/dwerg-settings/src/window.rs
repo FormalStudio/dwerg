@@ -36,11 +36,12 @@ use crate::{
     bar::{self, EDGE, PINNED, Pin, Program, TILES, picture},
     bluetooth::{self, Pairs},
     cider::{self, Kept, TOKEN},
-    control::{Now, open, said},
+    control::{Now, open, said_here},
     displays::{self, Displays},
     fingers::{self, AddFinger},
     gestures,
     keyboard::{self, LAYOUTS, MoveLayout, OPTIONS, RemoveLayout},
+    nearby::{self, Change, SHARING},
     network::{self, Joining, PASSWORD, Wish},
     pages::{destination, homes, is_there, page, place, title, working},
     plugins::{self, Plugins},
@@ -404,7 +405,16 @@ impl View {
     /// The window with a page.
     pub fn new(model: Entity<Model>, first: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let searched = cx.new(|cx| TextFieldState::new(window, cx).placeholder("Search Settings"));
-        let seen = |this: &mut Self, model: Entity<Model>, cx: &mut Context<Self>| {
+        let (id, mut had_sharing) = (window.id(), false);
+        let seen = move |this: &mut Self, model: Entity<Model>, cx: &mut Context<Self>| {
+            // PolyDrop may have to start first, and only then there is something to come to.
+            let has_sharing = !nearby::group(&model, false, cx).is_empty();
+            if !std::mem::replace(&mut had_sharing, has_sharing)
+                && has_sharing
+                && this.asked.as_deref() == Some(SHARING)
+            {
+                cx.scroll_into_view(id, &format!("{SHARING}-row"));
+            }
             // Somebody else may have changed the list of which one entry is open.
             let place = |key: &str, was: &Option<Value>, at: usize| model.read(cx).place(key, was.as_ref(), at);
             match this.shown {
@@ -492,6 +502,9 @@ impl View {
         if first == Page::About {
             Self::read_system(cx);
             model.update(cx, Model::read_updates);
+        }
+        if first == Page::Privacy {
+            model.update(cx, |model, cx| model.change_nearby(Change::Open, cx));
         }
         if first == Page::Region {
             Self::read_region(cx);
@@ -593,6 +606,10 @@ impl View {
         }
         if wanted == "workspace-names" {
             return self.choose(workspaces::NAMES, window, cx);
+        }
+        if wanted == SHARING {
+            self.show(Shown::Page(Page::Privacy.id()), window, cx);
+            return self.mark(wanted, window, cx);
         }
         if wanted == TOKEN {
             self.show(Shown::Page(place(Page::Bar).id), window, cx);
@@ -744,6 +761,9 @@ impl View {
                 Self::read_system(cx);
             }
             self.model.update(cx, Model::read_updates);
+        }
+        if self.shown == Shown::Page(Page::Privacy.id()) {
+            self.model.update(cx, |model, cx| model.change_nearby(Change::Open, cx));
         }
         if matches!(self.shown, Shown::Plugins | Shown::Page("plugins" | "windows")) {
             self.plugins.update(cx, Plugins::refresh);
@@ -1442,6 +1462,7 @@ impl View {
                 }
                 if *id == place(Page::Privacy).id {
                     groups.push(shares::group(&self.model, cx));
+                    groups.push(nearby::group(&self.model, self.marked() == Some(SHARING), cx));
                 }
                 if *id == place(Page::Keyboard).id {
                     groups.push(self.to_shortcuts(cx));
@@ -1957,7 +1978,8 @@ impl View {
             let state = model.read(cx);
             let of = state.app(record, key).filter(|app| self.shown != Shown::App((*app).to_owned()));
             let of = of.map(|app| format!(", {}", state.name_of(app))).unwrap_or_default();
-            let [now, then] = [state.value(record, key), state.beneath(record, key).1].map(|value| said(record, value));
+            let says = |value| said_here(record, value, state);
+            let [now, then] = [state.value(record, key), state.beneath(record, key).1].map(says);
             format!("{}{of}: {now} → {then}", record.about.label)
         };
         let displays = self.changed_displays(cx);

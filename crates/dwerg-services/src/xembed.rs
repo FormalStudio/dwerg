@@ -4,7 +4,7 @@
 //! It is a client of the desktop's own Xwayland, on a thread that is there while that runs. The windows with the icons are
 //! mapped, since X11 has no picture of others, and the compositor shows none that is marked as an icon. A click goes to the
 //! window as events of X11, and the menu that its app opens then is placed by the compositor, which was told of the click
-//! before.
+//! before. It also takes X's pointer from the icon when the user's has left that, so it hears when a click is done.
 //!
 //! A number of a window says little: once its program has ended, the next one that connects can get the same. So before a window
 //! is taken in or given back this looks whether it is still the one that was meant. Xwayland lets other programs go on while one
@@ -68,7 +68,8 @@ const MAX_NOTICES: usize = 64;
 const DEEPEST: u32 = 16;
 
 /// What the compositor knows an icon and the frame around it by, with the number of the frame behind it, and the window that it
-/// sends `_DWERG_TRAY` to (`x11/tray.rs` in `dwerg-comp`). It is in `_NET_STARTUP_ID`, which a window manager keeps a copy of.
+/// sends `_DWERG_TRAY` to (`x11/tray.rs` in `dwerg-comp`), on which it is written again after each click. It is in
+/// `_NET_STARTUP_ID`, which a window manager keeps a copy of.
 const ICON: &str = "_DWERG_TRAY_ICON";
 const TRAY: &str = "_DWERG_TRAY";
 
@@ -291,7 +292,10 @@ impl Tray {
                     Woken::X11(ready) => ready?,
                     Woken::Time => {}
                     Woken::Do(Do::End) => return self.let_go(),
-                    Woken::Do(Do::Press { window, button, at }) => note(self.press(window, button, at)),
+                    Woken::Do(Do::Press { window, button, at }) => {
+                        note(self.press(window, button, at));
+                        note(self.has_clicked());
+                    }
                     Woken::Do(Do::Scale(scale)) => {
                         self.scale = scale;
                         let all: Vec<_> = self.icons.keys().copied().collect();
@@ -395,7 +399,10 @@ impl Tray {
                     self.tell(said.window, balloon).await?;
                 }
             }
-            Event::ClientMessage(said) if said.type_ == self.atoms._DWERG_TRAY => self.press_beside()?,
+            Event::ClientMessage(said) if said.type_ == self.atoms._DWERG_TRAY => {
+                self.press_beside()?;
+                self.has_clicked()?;
+            }
             Event::DamageNotify(drawn) => {
                 self.x.damage_subtract(drawn.damage, x11rb::NONE, x11rb::NONE)?;
                 if let Some(icon) = self.icons.get_mut(&drawn.drawable) {
@@ -654,6 +661,12 @@ impl Tray {
             }
             None => tracing::debug!("nobody hears a click on an old icon"),
         }
+        Ok(self.x.flush()?)
+    }
+
+    /// Tells the compositor that X's pointer may be on an icon now.
+    fn has_clicked(&self) -> Done {
+        self.mark(self.owner, TRAY)?;
         Ok(self.x.flush()?)
     }
 

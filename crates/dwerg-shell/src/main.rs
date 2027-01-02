@@ -13,6 +13,7 @@ use dwerg_shell::{
     lock,
     machine::Machine,
     model::Desktop,
+    nearby::Nearby,
     notifications::{Notifications, Times},
     now_playing::NowPlaying,
     panel::{Clock, Drives, Shown, Status, Tray},
@@ -113,16 +114,18 @@ fn main() -> ExitCode {
             tray: cx.new(|cx| Tray::new(true, cx)),
             drives: cx.new(|cx| Drives::new(true, cx)),
             background: cx.new(|cx| Background::new(true, cx)),
+            nearby: cx.new(|cx| Nearby::new(&desktop, cx)),
         };
         surroundings::start(&settings, &shown, cx);
         upkeep::start(&settings, &shown.sound, cx);
-        let machine = shown.machine.clone();
+        let (machine, nearby) = (shown.machine.clone(), shown.nearby.clone());
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);
         shell.update(cx, |shell, cx| {
             let apps = shell.apps();
             shell.after_panels(cx, move |cx| {
-                dialogs::ask::start(desktop.clone(), machine, apps, cx);
+                let asker = dialogs::ask::start(desktop.clone(), machine, apps, cx);
+                nearby.update(cx, |nearby, cx| nearby.start(asker, cx));
                 dialogs::auth::start(desktop, Places::default(), cx);
             })
         });

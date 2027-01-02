@@ -28,7 +28,7 @@ the old ones is to revive them.
 | Boot splash | `FormalStudio/formalboot` | Works on KMS |
 | App store | `FormalStudio/store` | Moved out of this repository on 2026-12-30. Its package is `dwerg-store` |
 | File manager and viewer | Trove | Answers `org.freedesktop.FileManager1` and the previewer |
-| Sharing with phones | [PolyDrop](https://github.com/v4sj4n/PolyDrop) 0.1.0: AirDrop and Quick Share | Runs on the owner's MacBook, where the spec's `hosts/mbp14-linux/airdrop` installs it. How Dwerg and Trove use it is in [nearby-sharing.md](design/nearby-sharing.md), package 3S, with no code yet |
+| Sharing with phones | [PolyDrop](https://github.com/v4sj4n/PolyDrop) 0.1.0: AirDrop and Quick Share | Runs on the owner's MacBook, where the spec's `hosts/mbp14-linux/airdrop` installs it. How Dwerg and Trove use it is in [nearby-sharing.md](design/nearby-sharing.md), package 3S. Both are built and wait for a test with phones |
 | Linux on Apple Silicon | Aurora Silicon on Arch Linux ARM, on the owner's MacBook Pro 14 M4 | Its packages and kernel are pinned in the dotfiles' `fspec.lock` |
 | Current site | `FormalStudio/formalos-website` (Astro, `os.formalsnake.dev`), checked out as `~/Developer/ecosystem/formalsnake-os` | To be replaced |
 

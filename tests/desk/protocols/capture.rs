@@ -75,7 +75,7 @@ impl Buffer {
         Self { file, buffer, size }
     }
 
-    fn image(&self) -> Image {
+    pub(crate) fn image(&self) -> Image {
         let (width, height) = self.size;
         let mut pixels = vec![0; (width * height * 4) as usize];
         self.file.read_exact_at(&mut pixels, 0).unwrap();

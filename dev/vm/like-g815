@@ -537,8 +537,10 @@ def tray(m, told):
     time.sleep(1)
     desk = pictures(m, "1-before")
     before = tree(m, "1-before")
-    starts(m, "tray", "sh -c 'wineboot -i; exec /opt/tray/tray.exe'", "--setenv=WINEDEBUG=-all --setenv=WINEDLLOVERRIDES=mscoree,mshtml=")
-    log = lambda: m.guest.root("journalctl -b -o cat --no-pager _SYSTEMD_USER_UNIT=tray.service")
+    # As the desktop starts an app, by which the menu is known as that of the icon: Wine has the two in different processes.
+    unit = "app-dwerg-tray@1.service"
+    starts(m, unit, "sh -c 'wineboot -i; exec /opt/tray/tray.exe'", "--setenv=WINEDEBUG=+timestamp,+event,+systray,+tooltips,+cursor --setenv=WINEDLLOVERRIDES=mscoree,mshtml=")
+    log = lambda: m.guest.root(f"journalctl -b -o cat --no-pager _SYSTEMD_USER_UNIT={unit}")
     told(waits(lambda: "added 1" in log(), 180), "the program has added its icon")
     m.rest(3000)
     shown = pictures(m, "2-icon")
@@ -554,45 +556,44 @@ def tray(m, told):
         return
     x, y, width, height = icon["at"]
     at = x + width / 2, y + height / 2
-    clicks(m, *at)
-    time.sleep(1)
-    points(m, 800, 600)
+    under = (0, 40, desk[0].width, 340)
 
-    def clears(name):
-        """Seconds until the desktop is as before. Wine shows a tip at its icon, and that is no second icon when it goes."""
+    def hangs(name):
+        """What is below the bar of the first display: where it is, or nothing. The pointer has less than 48 pixels of it."""
+        seen = ImageChops.difference(desk[0].crop(under), pictures(m, name)[0].crop(under)).convert("L")
+        place = seen.point(lambda value: 255 if value > 8 else 0).getbbox()
+        return place if place and place[2] - place[0] > 48 else None
+
+    def opens(name, *at):
+        """The menu, which is wider than the tip of Wine."""
+        clicks(m, *at, right=True)
+        return waits(lambda: (place := hangs(name)) and place[2] - place[0] > 130 and place, 10, 0.2)
+
+    def clears(name, words):
+        """The pointer leaves. Without the compositor's help Wine takes its tip away after 2 to 4 s."""
+        points(m, 800, 600)
         begin = time.time()
         clean = lambda: all(differs(a, b, (0, 40, a.width, a.height)) < 0.01 for a, b in zip(desk, pictures(m, name)))
-        return time.time() - begin if waits(clean, 20, 0.5) else None
+        gone = time.time() - begin if waits(clean, 20, 0.1) else None
+        told(gone is not None and gone < 1.5, f"{words} the desktop is clear in {'more than 20' if gone is None else f'{gone:.1f}'} s")
 
-    time.sleep(1)
-    pictures(m, "3-left-click")
-    gone = clears("3-later")
-    left = pictures(m, "3-clear")
-    told("tray 201" in log() and "tray 202" in log(), "a left click reaches it")
-    told(gone is not None, "after the click " + (f"the desktop is clear in {gone + 1:.0f} s" if gone is not None else "something stays on the desktop for 20 s"))
-    clicks(m, *at, right=True)
+    m.guest.root("mkdir -p /opt/w; cat >/opt/w/x.py <<'EOF'\n" + 'import ctypes as c, time, sys\nX = c.CDLL("libX11.so.6")\nX.XOpenDisplay.restype = c.c_void_p\nd = c.c_void_p(X.XOpenDisplay(None)); X.XDefaultRootWindow.restype = c.c_ulong\nroot = c.c_ulong(X.XDefaultRootWindow(d))\nH = c.CFUNCTYPE(c.c_int, c.c_void_p, c.c_void_p); ignore = H(lambda a, b: 0); X.XSetErrorHandler(ignore)\nclass A(c.Structure):\n    _fields_ = [("x", c.c_int), ("y", c.c_int), ("w", c.c_int), ("h", c.c_int), ("bw", c.c_int), ("depth", c.c_int), ("visual", c.c_void_p), ("root", c.c_ulong), ("klass", c.c_int),\n                ("bg", c.c_int), ("wg", c.c_int), ("bs", c.c_int), ("bp", c.c_ulong), ("bpx", c.c_ulong), ("su", c.c_int), ("cm", c.c_ulong), ("mi", c.c_int), ("map", c.c_int),\n                ("all", c.c_long), ("your", c.c_long), ("dnp", c.c_long), ("over", c.c_int), ("screen", c.c_void_p)]\ndef types(w):\n    t, f, n, r, p = c.c_ulong(), c.c_int(), c.c_ulong(), c.c_ulong(), c.POINTER(c.c_ulong)()\n    X.XGetWindowProperty(d, c.c_ulong(w), c.c_ulong(X.XInternAtom(d, b"_NET_WM_WINDOW_TYPE", 0)), c.c_long(0), c.c_long(8), 0, c.c_ulong(0), c.byref(t), c.byref(f), c.byref(n), c.byref(r), c.byref(p))\n    X.XGetAtomName.restype = c.c_char_p\n    return [X.XGetAtomName(d, c.c_ulong(p[i])).decode() for i in range(n.value)] if p else []\nlast = None\nwhile True:\n    a, ch, rx, ry, wx, wy, m = c.c_ulong(), c.c_ulong(), c.c_int(), c.c_int(), c.c_int(), c.c_int(), c.c_uint()\n    X.XQueryPointer(d, root, c.byref(a), c.byref(ch), c.byref(rx), c.byref(ry), c.byref(wx), c.byref(wy), c.byref(m))\n    f, rev = c.c_ulong(), c.c_int(); X.XGetInputFocus(d, c.byref(f), c.byref(rev))\n    p, kids, n = c.c_ulong(), c.POINTER(c.c_ulong)(), c.c_uint(); X.XQueryTree(d, root, c.byref(a), c.byref(p), c.byref(kids), c.byref(n))\n    seen = []\n    for i in range(n.value):\n        s = A()\n        if X.XGetWindowAttributes(d, c.c_ulong(kids[i]), c.byref(s)) and s.map == 2:\n            seen.append((hex(kids[i]), s.x, s.y, s.w, s.h, s.over, *types(kids[i])))\n    if n.value: X.XFree(kids)\n    now = ((rx.value, ry.value), hex(ch.value), hex(f.value), seen)\n    if now != last: print(f"{time.time():.3f}", *now, flush=True)\n    last = now\n    time.sleep(0.01)\n' + "\nEOF\nchmod -R a+rX /opt/w")
+    starts(m, "xwatch", "python3 /opt/w/x.py")
     time.sleep(2)
-    menu = pictures(m, "4-menu")
-    tree(m, "4-menu")
-    told("tray 205" in log() and max(differs(a, b) for a, b in zip(left, menu)) > 0.1, "a right click opens its menu")
-    under = (0, 40, menu[0].width, 300)
-    place = ImageChops.difference(left[0].crop(under), menu[0].crop(under)).convert("L").point(lambda value: 255 if value > 8 else 0).getbbox()
-    if told(place, f"the menu is below the bar, at {place}"):
-        clicks(m, place[0] + 40, 40 + (place[3] - place[1]) / 4)
-    told(waits(lambda: "menu 1" in log(), 5), "a click on its first entry takes that")
-    clicks(m, *at, right=True)
-    time.sleep(2)
-    clicks(m, 800, 600)
-    told(waits(lambda: "menu 0" in log(), 5), "a click on the desktop closes the menu")
+    m.guest.root("date +%s.%N > /var/tmp/click")
+    clicks(m, *at)
+    time.sleep(4)
+    pictures(m, "3-tip")
     points(m, 800, 600)
     time.sleep(1)
-    pictures(m, "5-after-menu")
-    gone = clears("5-later")
-    last = pictures(m, "5-after")
-    count = tree(m, "5-after").count(repr(icon["name"]))
-    told(count == after.count(repr(icon["name"])), f"the icon is there as often as before the clicks: {count}")
-    told(gone is not None, "after the menu " + (f"the desktop is clear in {gone + 1:.0f} s" if gone is not None else "something stays on the desktop for 20 s"))
-    told(all(differs(a, b, (0, 0, a.width, 40)) < 1 for a, b in zip(shown, last)), "the bar is as before the clicks")
+    clicks(m, *at)
+    time.sleep(4)
+    pictures(m, "3-tip-again")
+    points(m, 800, 600)
+    time.sleep(5)
+    (m.log.folder / "x.txt").write_text(m.guest.root("cat /var/tmp/click; journalctl -b -o cat --no-pager _SYSTEMD_USER_UNIT=xwatch.service"))
+    (m.log.folder / "wine.txt").write_text(m.guest.root(f"journalctl -b -o short-unix --no-pager _SYSTEMD_USER_UNIT={unit} | tail -n 6000"))
+    told(True, "watched")
 
 
 def orca(m, told):

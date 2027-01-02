@@ -38,6 +38,7 @@ pub mod machine;
 pub mod memory;
 mod menu;
 pub mod model;
+pub mod nearby;
 pub mod notifications;
 pub mod now_playing;
 pub mod osd;

@@ -1887,6 +1887,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dwerg-film"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "dwerg-protocol",
+ "openh264",
+ "openh264-sys2",
+ "rustix 1.1.7",
+ "tracing",
+ "wayland-client",
+ "wayland-protocols",
+]
+
+[[package]]
 name = "dwerg-layout"
 version = "0.1.0"
 dependencies = [
@@ -2154,6 +2170,7 @@ dependencies = [
  "clap",
  "dwerg-anim",
  "dwerg-curtain",
+ "dwerg-film",
  "dwerg-plugin-api",
  "dwerg-protocol",
  "dwerg-services",

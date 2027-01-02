@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use dwerg_services::text::one_line;
+pub use dwerg_services::text::clean;
 use dwerg_ui::{
     gpui::{
         AccessibleAction, App, ClickEvent, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
@@ -236,20 +236,6 @@ pub fn button_height(style: &Style) -> Pixels {
 pub fn plain(name: &str) -> SharedString {
     let name = clean(name, LONGEST);
     if name.is_empty() { words::UNKNOWN_APP.into() } else { name.into() }
-}
-
-/// What another program has written, in one line that turns nothing round. Of a longer one the middle is left out, since
-/// a command can have what matters at its end.
-pub fn clean(text: &str, longest: usize) -> String {
-    let line = one_line(text);
-    let letters = line.chars().count();
-    if letters <= longest {
-        return line;
-    }
-    let half = longest / 2;
-    let part = |from| line.chars().skip(from).take(half).collect::<String>();
-    let (start, end) = (part(0), part(letters - half));
-    format!("{} \u{2026} {}", start.trim_end(), end.trim_start())
 }
 
 #[cfg(test)]

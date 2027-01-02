@@ -48,6 +48,7 @@ use dwerg_shell::{
     light::Light,
     machine::Machine,
     model::{Desktop, Overview},
+    nearby::Nearby,
     notifications::{Notifications, Times},
     now_playing::NowPlaying,
     osd,
@@ -421,6 +422,7 @@ fn main() {
             tray: cx.new(|cx| Tray::new(has_tray, cx)),
             drives: cx.new(|cx| Drives::new(has_drives, cx)),
             background: cx.new(|cx| Background::new(has_background, cx)),
+            nearby: cx.new(|cx| Nearby::new(&desktop, cx)),
         };
         let twice = variable("STAGE_RESIZE_TWICE").map(|_| settings.clone());
         if let Some(minutes) = variable("STAGE_LATER") {
@@ -436,7 +438,7 @@ fn main() {
         if follows_surroundings {
             dwerg_shell::surroundings::start(&settings, &shown, cx);
         }
-        let machine = shown.machine.clone();
+        let (machine, nearby) = (shown.machine.clone(), shown.nearby.clone());
         let shell = Shell::start(settings, Some(file), shown, cx);
         changes.reach(&shell, cx);
         if let Some(original) = twice {
@@ -472,7 +474,8 @@ fn main() {
                     if let Some(case) = case {
                         questions::show(case, desktop.clone(), machine, apps, cx);
                     } else if agents {
-                        dialogs::ask::start(desktop.clone(), machine, apps, cx);
+                        let asker = dialogs::ask::start(desktop.clone(), machine, apps, cx);
+                        nearby.update(cx, |nearby, cx| nearby.start(asker, cx));
                     }
                     if let Some(helper) = helper {
                         let places = Places { bus: std::env::var("STAGE_SYSTEM_BUS").ok(), helper: helper.into() };
