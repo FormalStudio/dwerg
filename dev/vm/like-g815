@@ -537,8 +537,10 @@ def tray(m, told):
     time.sleep(1)
     desk = pictures(m, "1-before")
     before = tree(m, "1-before")
-    starts(m, "tray", "sh -c 'wineboot -i; exec /opt/tray/tray.exe'", "--setenv=WINEDEBUG=-all --setenv=WINEDLLOVERRIDES=mscoree,mshtml=")
-    log = lambda: m.guest.root("journalctl -b -o cat --no-pager _SYSTEMD_USER_UNIT=tray.service")
+    # As the desktop starts an app, by which the menu is known as that of the icon: Wine has the two in different processes.
+    unit = "app-dwerg-tray@1.service"
+    starts(m, unit, "sh -c 'wineboot -i; exec /opt/tray/tray.exe'", "--setenv=WINEDEBUG=-all --setenv=WINEDLLOVERRIDES=mscoree,mshtml=")
+    log = lambda: m.guest.root(f"journalctl -b -o cat --no-pager _SYSTEMD_USER_UNIT={unit}")
     told(waits(lambda: "added 1" in log(), 180), "the program has added its icon")
     m.rest(3000)
     shown = pictures(m, "2-icon")
@@ -554,45 +556,87 @@ def tray(m, told):
         return
     x, y, width, height = icon["at"]
     at = x + width / 2, y + height / 2
-    clicks(m, *at)
-    time.sleep(1)
-    points(m, 800, 600)
+    under = (0, 40, desk[0].width, 340)
 
-    def clears(name):
-        """Seconds until the desktop is as before. Wine shows a tip at its icon, and that is no second icon when it goes."""
+    def hangs(name):
+        """What is below the bar of the first display: where it is, or nothing. The pointer has less than 48 pixels of it."""
+        seen = ImageChops.difference(desk[0].crop(under), pictures(m, name)[0].crop(under)).convert("L")
+        place = seen.point(lambda value: 255 if value > 8 else 0).getbbox()
+        return place if place and place[2] - place[0] > 48 else None
+
+    def opens(name, *at):
+        """The menu, which is wider than the tip of Wine."""
+        clicks(m, *at, right=True)
+        return waits(lambda: (place := hangs(name)) and place[2] - place[0] > 130 and place, 10, 0.2)
+
+    def clears(name, words):
+        """The pointer leaves. Without the compositor's help Wine takes its tip away after 2 to 4 s."""
+        points(m, 800, 600)
         begin = time.time()
         clean = lambda: all(differs(a, b, (0, 40, a.width, a.height)) < 0.01 for a, b in zip(desk, pictures(m, name)))
-        return time.time() - begin if waits(clean, 20, 0.5) else None
+        gone = time.time() - begin if waits(clean, 20, 0.1) else None
+        told(gone is not None and gone < 1.5, f"{words} the desktop is clear in {'more than 20' if gone is None else f'{gone:.1f}'} s")
 
+    clicks(m, *at)
+    tip = waits(lambda: hangs("3-tip"), 10, 0.2)
     time.sleep(1)
-    pictures(m, "3-left-click")
-    gone = clears("3-later")
-    left = pictures(m, "3-clear")
+    told(tip and hangs("3-tip-later"), f"Wine shows its tip for as long as the pointer is on the icon, at {tip}")
+    clears("3-clear", "after the tip")
     told("tray 201" in log() and "tray 202" in log(), "a left click reaches it")
-    told(gone is not None, "after the click " + (f"the desktop is clear in {gone + 1:.0f} s" if gone is not None else "something stays on the desktop for 20 s"))
-    clicks(m, *at, right=True)
-    time.sleep(2)
-    menu = pictures(m, "4-menu")
+    place = opens("4-menu", *at)
     tree(m, "4-menu")
-    told("tray 205" in log() and max(differs(a, b) for a, b in zip(left, menu)) > 0.1, "a right click opens its menu")
-    under = (0, 40, menu[0].width, 300)
-    place = ImageChops.difference(left[0].crop(under), menu[0].crop(under)).convert("L").point(lambda value: 255 if value > 8 else 0).getbbox()
-    if told(place, f"the menu is below the bar, at {place}"):
+    if told("tray 205" in log() and place, f"a right click opens its menu below the bar, at {place}"):
         clicks(m, place[0] + 40, 40 + (place[3] - place[1]) / 4)
     told(waits(lambda: "menu 1" in log(), 5), "a click on its first entry takes that")
-    clicks(m, *at, right=True)
-    time.sleep(2)
+    told(opens("5-menu", *at), "the menu opens again")
     clicks(m, 800, 600)
     told(waits(lambda: "menu 0" in log(), 5), "a click on the desktop closes the menu")
-    points(m, 800, 600)
-    time.sleep(1)
-    pictures(m, "5-after-menu")
-    gone = clears("5-later")
+    clears("5-clear", "after the menu")
     last = pictures(m, "5-after")
     count = tree(m, "5-after").count(repr(icon["name"]))
     told(count == after.count(repr(icon["name"])), f"the icon is there as often as before the clicks: {count}")
-    told(gone is not None, "after the menu " + (f"the desktop is clear in {gone + 1:.0f} s" if gone is not None else "something stays on the desktop for 20 s"))
     told(all(differs(a, b, (0, 0, a.width, 40)) < 1 for a, b in zip(shown, last)), "the bar is as before the clicks")
+
+    def keys(log, name, words, *at):
+        taken, closed = (log().count(f"menu {n}") for n in (1, 0))
+
+        def gives_up():
+            clicks(m, 800, 600)
+            waits(lambda: log().count("menu 0") > closed, 10)
+
+        told(opens(f"{name}-arrow", *at), f"the menu {words} opens for the keys")
+        for key in "Down", "Return":
+            m.guest("key", keys=key)
+            time.sleep(0.5)
+        if not told(waits(lambda: log().count("menu 1") == taken + 1, 5), f"the arrow and Enter take the first entry of the menu {words}"):
+            gives_up()
+        points(m, 800, 600)
+        waits(lambda: not hangs(f"{name}-between"), 10, 0.2)
+        closed = log().count("menu 0")
+        told(opens(f"{name}-escape", *at), f"the menu {words} opens for Escape")
+        m.guest("key", keys="Escape")
+        if not told(waits(lambda: log().count("menu 0") == closed + 1, 5), f"Escape closes the menu {words}"):
+            gives_up()
+        points(m, 800, 600)
+        waits(lambda: not hangs(f"{name}-after"), 10, 0.2)
+
+    keys(log, "6", "of the first app", *at)
+    # A second app of the same prefix: the process of the first one has the icons of both.
+    other = "app-dwerg-other@1.service"
+    starts(m, other, "/opt/tray/tray.exe", "--setenv=WINEDEBUG=-all --setenv=WINEDLLOVERRIDES=mscoree,mshtml=")
+    log_of_other = lambda: m.guest.root(f"journalctl -b -o cat --no-pager _SYSTEMD_USER_UNIT={other}")
+    told(waits(lambda: "added 1" in log_of_other(), 60), "a second app has added its icon")
+    m.rest(3000)
+    places = re.findall(re.escape(repr(icon["name"])) + r" \[(\d+), (\d+), (\d+), (\d+)\]", tree(m, "7-two"))
+    for x, y, width, height in (map(int, one) for one in places):
+        at = x + width / 2, y + height / 2
+        clicks(m, *at)
+        if waits(lambda: "tray 201" in log_of_other(), 3):
+            break
+    if told("tray 201" in log_of_other(), f"the icon of the second app is one of {len(places)}"):
+        points(m, 800, 600)
+        waits(lambda: not hangs("7-clear"), 10, 0.2)
+        keys(log_of_other, "7", "of the second app", *at)
 
 
 def orca(m, told):
