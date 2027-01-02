@@ -11,7 +11,7 @@ use zbus::{
     Connection, MatchRule,
     fdo::DBusProxy,
     interface,
-    message::{Header, Type},
+    message::{Body, Header, Type},
 };
 
 use crate::{
@@ -29,40 +29,18 @@ pub(super) struct Panel(Option<Entity<List>>);
 
 #[derive(Default)]
 struct Table {
+    visible: bool,
     entries: Vec<(String, String)>,
     index: i32,
     previous: bool,
     next: bool,
 }
 
-enum Message {
-    List(Table),
-    Show(bool),
-    Cursor(i32),
-}
-
-struct Input(Sender<Message>);
-
-#[interface(name = "org.kde.impanel2")]
-impl Input {
-    #[allow(clippy::too_many_arguments, reason = "Kimpanel's D-Bus signature")]
-    async fn set_lookup_table(
-        &self,
-        labels: Vec<String>,
-        texts: Vec<String>,
-        _attributes: Vec<String>,
-        previous: bool,
-        next: bool,
-        index: i32,
-        _layout: i32,
-        #[zbus(connection)] bus: &Connection,
-        #[zbus(header)] header: Header<'_>,
-    ) -> zbus::fdo::Result<()> {
-        let owner = DBusProxy::new(bus).await?.get_name_owner(SENDER.try_into().map_err(zbus::Error::from)?).await?;
-        if !header.sender().is_some_and(|sender| *sender == *owner) {
-            return Err(zbus::fdo::Error::AccessDenied("Not the current input method".into()));
-        }
-        let entries = texts
+impl Table {
+    fn read(body: &Body) -> Option<Self> {
+        type Call = (Vec<String>, Vec<String>, Vec<String>, bool, bool, i32, i32);
+        let (labels, texts, _, previous, next, index, _): Call = body.deserialize().ok()?;
+        let entries: Vec<_> = texts
             .into_iter()
             .take(32)
             .enumerate()
@@ -71,14 +49,57 @@ impl Input {
                 (label, text.chars().take(256).collect())
             })
             .collect();
-        let _ = self.0.send(Message::List(Table { entries, index, previous, next })).await;
+        Some(Self { visible: !entries.is_empty(), entries, index, previous, next })
+    }
+
+    fn take_in(&mut self, message: Message) {
+        match message {
+            Message::List(table) => *self = table,
+            Message::Show(show) => self.visible = show,
+            Message::Cursor(index) => self.index = index,
+        }
+    }
+}
+
+enum Message {
+    List(Table),
+    Show(bool),
+    Cursor(i32),
+}
+
+/// Answers the calls. [`Says`] is what reads them.
+struct Input;
+
+#[interface(name = "org.kde.impanel2")]
+impl Input {
+    #[allow(clippy::too_many_arguments, reason = "Kimpanel's D-Bus signature")]
+    async fn set_lookup_table(
+        &self,
+        _labels: Vec<String>,
+        _texts: Vec<String>,
+        _attributes: Vec<String>,
+        _previous: bool,
+        _next: bool,
+        _index: i32,
+        _layout: i32,
+        #[zbus(connection)] bus: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<()> {
+        let owner = DBusProxy::new(bus).await?.get_name_owner(SENDER.try_into().map_err(zbus::Error::from)?).await?;
+        if !header.sender().is_some_and(|sender| *sender == *owner) {
+            return Err(zbus::fdo::Error::AccessDenied("Not the current input method".into()));
+        }
         Ok(())
     }
 }
 
-/// Whether the list is shown and which entry is chosen, as the input method said last.
+/// The list, whether it is shown and which entry is chosen, as the input method said last.
+///
+/// The list comes by a call and the rest by signals. All of it is read from one stream, because a change of input method
+/// takes away the list before it and not the one after it, and only the order of the bus tells which is which.
 #[derive(Default)]
 struct Says {
+    list: Option<Table>,
     show: Option<bool>,
     cursor: Option<i32>,
 }
@@ -88,7 +109,12 @@ impl Inbox for Says {
         let body = message.body();
         match message.header().member().map(|member| member.as_str()) {
             // What another input method had to choose from has gone with it.
-            Some("NameOwnerChanged") => *self = Self { show: Some(false), cursor: None },
+            Some("NameOwnerChanged") => *self = Self { list: Some(Table::default()), ..Self::default() },
+            Some("SetLookupTable") => {
+                if let Some(list) = Table::read(&body) {
+                    *self = Self { list: Some(list), ..Self::default() };
+                }
+            }
             Some("ShowLookupTable") => self.show = body.deserialize().ok().or(self.show),
             Some("UpdateLookupTableCursor") => self.cursor = body.deserialize().ok().or(self.cursor),
             _ => {}
@@ -98,17 +124,20 @@ impl Inbox for Says {
 
 impl Says {
     fn take(&mut self) -> Option<Message> {
-        self.show.take().map(Message::Show).or_else(|| self.cursor.take().map(Message::Cursor))
+        let list = self.list.take().map(Message::List);
+        list.or_else(|| self.show.take().map(Message::Show)).or_else(|| self.cursor.take().map(Message::Cursor))
     }
 }
 
 async fn listen(bus: &Connection, tx: Sender<Message>) -> zbus::Result<()> {
-    bus.object_server().at(PATH, Input(tx.clone())).await?;
+    bus.object_server().at(PATH, Input).await?;
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(SENDER)?.path("/kimpanel")?.interface(SENDER)?;
-    let mut signals = hear_from(bus, SENDER, [rule.build()], Says::default()).await?;
+    let calls = MatchRule::builder().msg_type(Type::MethodCall).path(PATH)?.interface("org.kde.impanel2")?;
+    let calls = calls.member("SetLookupTable")?;
+    let mut says = hear_from(bus, SENDER, [rule.build(), calls.build()], Says::default()).await?;
     bus.request_name(PANEL).await?;
     bus.emit_signal(None::<&str>, PATH, PANEL, "PanelCreated", &()).await?;
-    while let Some(msg) = signals.next_of(Says::take).await {
+    while let Some(msg) = says.next_of(Says::take).await {
         if tx.send(msg).await.is_err() {
             break;
         }
@@ -122,7 +151,6 @@ struct List {
     surface: Option<Surface>,
     output: Option<u32>,
     table: Table,
-    visible: bool,
     start: usize,
     count: usize,
 }
@@ -135,7 +163,6 @@ impl Panel {
             surface: None,
             output: None,
             table: Table::default(),
-            visible: false,
             start: 0,
             count: 0,
         });
@@ -153,14 +180,7 @@ impl Panel {
             while let Ok(msg) = rx.recv().await {
                 if to
                     .update(cx, |list, cx| {
-                        match msg {
-                            Message::List(table) => {
-                                list.visible = !table.entries.is_empty();
-                                list.table = table;
-                            }
-                            Message::Show(show) => list.visible = show,
-                            Message::Cursor(index) => list.table.index = index,
-                        }
+                        list.table.take_in(msg);
                         list.show(cx);
                     })
                     .is_err()
@@ -179,7 +199,6 @@ impl Panel {
                 list.output = field
                     .filter(|(_, _, purpose)| !matches!(purpose, Purpose::Password | Purpose::Pin))
                     .map(|(_, output, _)| output);
-                list.visible = false;
                 list.table = Table::default();
                 list.show(cx);
             });
@@ -189,7 +208,7 @@ impl Panel {
 
 impl List {
     fn show(&mut self, cx: &mut Context<Self>) {
-        if !self.visible || self.table.entries.is_empty() || self.output.is_none() {
+        if !self.table.visible || self.table.entries.is_empty() || self.output.is_none() {
             if let Some(surface) = self.surface.take() {
                 surface.close();
                 surface.window().update(cx, |_, window, _| window.remove_window()).ok();
@@ -217,7 +236,7 @@ impl List {
         // Opening the window renders this list synchronously.
         cx.defer(move |cx| {
             let list = view.read(cx);
-            if list.surface.is_some() || !list.visible || list.table.entries.is_empty() || list.output.is_none() {
+            if list.surface.is_some() || !list.table.visible || list.table.entries.is_empty() || list.output.is_none() {
                 return;
             }
             match surface::open_surface(cx, options, |_, _| {}, |_, _| view.clone()) {
@@ -304,5 +323,49 @@ impl Render for List {
             }
         }
         list.child(buttons)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn changed() -> zbus::Message {
+        let changed = zbus::Message::signal("/", "org.freedesktop.DBus", "NameOwnerChanged").unwrap();
+        changed.build(&(SENDER, ":1.1", ":1.2")).unwrap()
+    }
+
+    fn lists(text: &str) -> zbus::Message {
+        let call = zbus::Message::method_call(PATH, "SetLookupTable").unwrap();
+        call.build(&(vec!["1"], vec![text], Vec::<String>::new(), false, false, 0_i32, 0_i32)).unwrap()
+    }
+
+    fn shows(show: bool) -> zbus::Message {
+        zbus::Message::signal("/kimpanel", SENDER, "ShowLookupTable").unwrap().build(&(show,)).unwrap()
+    }
+
+    /// What is shown after these, read one by one or all at once.
+    fn after(messages: &[zbus::Message]) -> Option<String> {
+        let [one_by_one, at_once] = [1, messages.len()].map(|size| {
+            let (mut table, mut says) = (Table::default(), Says::default());
+            for some in messages.chunks(size) {
+                some.iter().for_each(|message| says.put(message));
+                while let Some(message) = says.take() {
+                    table.take_in(message);
+                }
+            }
+            table.entries.pop().filter(|_| table.visible).map(|(_, text)| text)
+        });
+        assert_eq!(one_by_one, at_once);
+        at_once
+    }
+
+    #[test]
+    fn a_change_of_input_method_takes_the_list_before_it_and_not_the_one_after() {
+        assert_eq!(after(&[lists("old")]).as_deref(), Some("old"));
+        assert_eq!(after(&[lists("old"), changed()]), None);
+        assert_eq!(after(&[lists("old"), changed(), shows(true)]), None);
+        assert_eq!(after(&[lists("old"), shows(false), changed(), lists("new")]).as_deref(), Some("new"));
+        assert_eq!(after(&[lists("new"), shows(false)]), None);
     }
 }
