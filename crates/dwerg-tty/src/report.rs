@@ -50,6 +50,10 @@ pub struct Display {
     pub variable: u64,
     /// Why it did not vary when it was last tried.
     pub variable_refused: Option<Refusal>,
+    /// How often it was shown its picture again, for a game below its lowest rate.
+    pub repeated: u64,
+    /// Those frames of such a game that waited for the end of a refresh without a new picture.
+    pub behind_repeat: u64,
     /// Frames by what became of the pointer: `Plane`, or why it was drawn.
     pub pointer: BTreeMap<String, u64>,
     /// Frames by the rows of what ends scanout.

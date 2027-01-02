@@ -30,6 +30,7 @@ use crate::{
     displays::Pipe,
     monitor,
     planes::{Piece, Planes},
+    repeat::Repeat,
     report,
     steps::Steps,
     sunlight::Sunlight,
@@ -60,9 +61,16 @@ pub struct Flight {
     locks: bool,
     /// It was planned as one that can be of a video.
     plays: bool,
+    /// It has a game that fills the display.
+    game: bool,
 }
 
 impl Flight {
+    /// Whether its picture can be shown again until the next one. A film is slow as well, and has [`Steps`] for its even times.
+    fn is_repeatable(&self, varies: bool) -> bool {
+        self.asked_for && self.game && !self.tears && varies
+    }
+
     /// When it was handed over and when it was drawn, of a frame that was seen at a moment.
     pub fn made(&self, seen: Time) -> (Time, Time) {
         // The flip can be heard of before the fence.
@@ -142,6 +150,8 @@ pub struct Screen {
     /// What the next frame is, by the last plan, and whether it can be one of a video.
     kind: Kind,
     plays: bool,
+    /// Whether the frame that was drawn last has a game that fills the display.
+    game: bool,
     /// The picture its mode was set with, until another one is seen.
     pub picture: Option<Picture>,
     /// What its mode is to be set with, if it comes.
@@ -157,6 +167,9 @@ pub struct Screen {
     pub vrr: Vrr,
     pub sunlight: Sunlight,
     pub tint: Tint,
+    pub repeat: Repeat,
+    /// A frame was to be drawn while the kernel had a commit without one and took no other.
+    pub owes: bool,
     /// This frame carries a change of colour space in a separate buffer, outside Smithay's swapchain.
     pub switching: bool,
     /// This frame leaves the overlay planes alone so that the next one can switch the rate.
@@ -202,6 +215,8 @@ impl Pipe for Screen {
         self.early = None;
         self.switching = false;
         self.tint.lost();
+        self.repeat.lost();
+        self.owes = false;
         self.flight.take().is_some_and(|flight| flight.asked_for)
     }
 
@@ -264,6 +279,7 @@ impl Screen {
             lit_at: Time::ZERO,
             kind: Kind::Follows,
             plays: false,
+            game: false,
             picture: None,
             first: None,
             number: 0,
@@ -274,6 +290,8 @@ impl Screen {
             vrr,
             sunlight: Sunlight::default(),
             tint: Tint::default(),
+            repeat: Repeat::default(),
+            owes: false,
             switching: false,
             clears: false,
             window: None,
@@ -299,12 +317,37 @@ impl Screen {
     /// Shows its frames in this colour, once the last one was seen. In the brightness for sunlight they are written in another
     /// way, which none of it is made for.
     pub fn colour(&mut self, card: &DrmDeviceFd, colour: &Arc<Colour>) {
-        if self.flight.is_some() || self.compositor.is_none() {
+        if self.flight.is_some() || self.repeat.is_on_way() || self.compositor.is_none() {
             return;
         }
         let is_bright = self.sunlight.wanted.is_some() || self.sunlight.active.is_some();
         let colour = if is_bright { &Arc::default() } else { colour };
         self.tint.show(card, self.crtc, &self.info.name, colour);
+    }
+
+    /// Whether the kernel has a commit without a frame, and takes no frame before that is seen.
+    pub fn is_taken(&self) -> bool {
+        self.tint.is_on_way() || self.repeat.is_on_way()
+    }
+
+    /// Shows its picture once more, if that is still of use and no frame does it.
+    pub fn show_again(&mut self, card: &DrmDeviceFd, due: Time, is_frame_coming: bool) {
+        let Some(compositor) = self.compositor.as_ref().filter(|compositor| compositor.vrr_enabled()) else { return };
+        let is_busy = self.flight.is_some() || self.is_taken() || self.tore;
+        let now = now();
+        if is_busy || !self.repeat.goes(due, now, is_frame_coming, self.held) {
+            return;
+        }
+        let plane = compositor.surface().plane();
+        self.repeat.send(&self.info.name, now, |repeat| repeat.commit(card, plane));
+    }
+
+    /// It was seen once more.
+    pub fn repeated(&mut self, at: Time) {
+        self.did.repeated += 1;
+        self.clock.restarted(at);
+        // The next frame is a whole number of steps after this one, and not after the one before.
+        self.steps.interrupted();
     }
 
     /// Whether its rate is variable at the moment.
@@ -330,7 +373,7 @@ impl Screen {
                 return Some(Pace::Variable { from: free, steps: None });
             }
             if self.varies() {
-                let last = if pending.is_some() { free } else { self.flipped_at };
+                let last = if pending.is_some() { free } else { self.flipped_at.max(self.repeat.last()) };
                 return Some(Pace::Variable { from: last + period, steps });
             }
             Some(Pace::Fixed { next: self.clock.next(now.max(free))?, period })
@@ -387,6 +430,7 @@ impl Screen {
         };
         compositor.set_output_mode_source(work::mode_source(self.info.mode(), self.info.transform));
         let game = frame.fullscreen.as_ref().is_some_and(|window| window.game);
+        self.game = game;
         self.vrr.saw(game, false);
         self.vrr.override_game(frame.fullscreen.as_ref().and_then(|window| window.variable));
         let mut plain = plain || frame.fullscreen.as_ref().is_some_and(|window| !window.overlays);
@@ -404,10 +448,11 @@ impl Screen {
         if let Some((last, at)) = &self.window
             && compositor.vrr_enabled()
             && picture.as_ref() == Some(last)
-            && frame.time < *at + HELD
+            && let until = self.repeat.holds(*at + HELD)
+            && frame.time < until
         {
             let counters = renderer.counters() - before;
-            let held = Some(*at + HELD);
+            let held = Some(until);
             let (fence, later) = (None, arranged.fences);
             return Ok(Drawn {
                 different: false,
@@ -572,6 +617,7 @@ impl Screen {
             overlaid: false,
             locks: self.locks && drew.is_some(),
             plays: self.plays,
+            game: self.game,
         };
         if !drawing {
             self.costs.note(flight.kind, flight.thread, drew.filter(|drew| *drew).map(|_| Duration::ZERO));
@@ -620,6 +666,12 @@ impl Screen {
             self.clock.flipped(at);
         }
         self.flipped_at = at;
+        if flight.is_repeatable(self.varies()) {
+            let picture = self.window.as_ref().map(|(picture, _)| picture);
+            self.did.behind_repeat += u64::from(self.repeat.seen(flight.began, at, picture, period));
+        } else {
+            self.repeat.rests();
+        }
         let ms = |time: Time| time.since_start().as_secs_f64() * 1000.;
         tracing::trace!(
             output = self.info.name,
@@ -729,10 +781,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_fence_from_before_the_frame_was_reached_when_it_was_handed_over() {
-        let at = |milliseconds| Time::from_start(Duration::from_millis(milliseconds));
-        let flight = Flight {
+    fn at(milliseconds: u64) -> Time {
+        Time::from_start(Duration::from_millis(milliseconds))
+    }
+
+    fn flight() -> Flight {
+        Flight {
             shown_at: at(1016),
             began: at(1000),
             kind: Kind::default(),
@@ -744,9 +798,27 @@ mod tests {
             overlaid: false,
             locks: false,
             plays: false,
-        };
+            game: false,
+        }
+    }
+
+    #[test]
+    fn a_slow_game_is_shown_again_and_a_film_is_not() {
+        let game = || Flight { game: true, ..flight() };
+        assert!(game().is_repeatable(true));
+        assert!(
+            !Flight { plays: true, ..flight() }.is_repeatable(true),
+            "a film at 24 on a display that always varies"
+        );
+        assert!(!game().is_repeatable(false));
+        assert!(!Flight { tears: true, ..game() }.is_repeatable(true));
+        assert!(!Flight { asked_for: false, ..game() }.is_repeatable(true));
+    }
+
+    #[test]
+    fn a_fence_from_before_the_frame_was_reached_when_it_was_handed_over() {
         let made = |fence| {
-            let mut flight = Flight { ..flight };
+            let mut flight = flight();
             flight.finished(at(fence));
             flight.made(at(1016))
         };

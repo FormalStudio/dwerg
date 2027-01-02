@@ -333,6 +333,11 @@ impl State {
         }
     }
 
+    /// Whether an output has something to show that no frame was drawn for yet.
+    pub fn owes_frame(&self, output: OutputId) -> bool {
+        self.frames.outputs.get(&output).is_some_and(Progress::wants)
+    }
+
     /// Whether any output has a frame that is still to be drawn.
     pub(crate) fn has_planned(&self) -> bool {
         self.frames.outputs.values().any(|progress| matches!(progress.stage, Stage::Planned(..)))

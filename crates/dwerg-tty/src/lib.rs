@@ -17,6 +17,7 @@ mod gpus;
 mod monitor;
 mod planes;
 mod priority;
+mod repeat;
 mod report;
 mod screen;
 mod signals;
@@ -77,6 +78,7 @@ use crate::{
     gpus::{Closing, MAIN, Moved, Now, Opened, Place, Shows, Untaken},
     monitor::{Monitor, Wish},
     planes::Planes,
+    repeat::Repeat,
     report::{Report, What},
     screen::{Drawn, Screen},
     work::{Done, Lock, Preparation, Refusal, Work, now, ours},
@@ -981,6 +983,8 @@ impl Tty {
             let planes = Planes::new(&card.gbm, compositor.surface().planes(), &card.formats);
             let mut screen = Screen::new(info, mode, compositor, planes, vrr, what.connector, &card.driver);
             screen.did.hdr = what.monitor.hdr;
+            let monitor = &what.monitor;
+            screen.repeat = Repeat::new(&card.driver, monitor.builtin, monitor.range, monitor::exact_rate(&mode));
             screen.sunlight.panel = panel;
             Ok((Box::new(screen), place))
         });
@@ -1067,11 +1071,17 @@ impl Tty {
     fn flipped(&mut self, on: DeviceId, crtc: crtc::Handle, at: Time, sequence: u64, news: &mut News) {
         let stays = self.displays.screens().any(|screen| screen.info.device == on && screen.crtc == crtc);
         let Some(screen) = self.displays.at(on, crtc) else { return };
-        if screen.tint.landed() {
-            if std::mem::take(&mut screen.tint.owes) {
-                news.redraw.push(screen.info.id);
+        let is_repeat = screen.repeat.landed(at);
+        if screen.tint.landed() || is_repeat {
+            let output = screen.info.id;
+            if std::mem::take(&mut screen.owes) {
+                news.redraw.push(output);
             }
             news.replan = true;
+            if is_repeat {
+                screen.repeated(at);
+                self.repeat_soon(output);
+            }
             return;
         }
         if screen.compositor.is_none() {
@@ -1096,6 +1106,7 @@ impl Tty {
             let kind = if flight.tears { clock - Kind::Vsync } else { clock };
             let made = Some(flight.made(at));
             news.presented.push((output, Presented { at, sequence, kind, seen: true, made }));
+            self.repeat_soon(output);
         } else {
             tracing::info!(output = screen.info.name, mode = ?screen.mode, "a display is lit");
             self.report.step(at, &screen.info.name, What::Link, at - flight.began, None);
@@ -1104,6 +1115,38 @@ impl Tty {
             news.redraw.push(output);
         }
         self.begin(news);
+    }
+
+    /// Waits until the picture of a slow game is to be shown again, if it is.
+    fn repeat_soon(&mut self, output: OutputId) {
+        if let Some(due) = self.displays.lit_mut(output).and_then(|screen| screen.repeat.due()) {
+            self.repeat_at(output, due);
+        }
+    }
+
+    fn repeat_at(&mut self, output: OutputId, due: Time) {
+        let timer = Timer::from_duration(due.since_start().saturating_sub(now().since_start()));
+        let again = move |_, _: &mut (), state: &mut State| {
+            let is_frame_coming = state.owes_frame(output);
+            if let Some(tty) = state.backend::<Tty>() {
+                tty.repeat(output, due, is_frame_coming);
+            }
+            TimeoutAction::Drop
+        };
+        if let Err(error) = self.handle.insert_source(timer, again) {
+            tracing::warn!(%error, "a slow game is shown less evenly");
+        }
+    }
+
+    fn repeat(&mut self, output: OutputId, due: Time, is_frame_coming: bool) {
+        let Some(device) = self.displays.lit_mut(output).map(|screen| screen.info.device) else { return };
+        // The kernel would only answer after a mode is set.
+        if !self.displays.ours(device) || self.displays.sets_modes(device) {
+            return;
+        }
+        if let (Some(screen), Some(card)) = (self.displays.lit_mut(output), self.cards.get(&device)) {
+            screen.show_again(&card.fd, due, is_frame_coming);
+        }
     }
 
     /// Gives each display its colour, where the kernel has nothing of it on its way.
@@ -1340,7 +1383,7 @@ impl Backend for Tty {
         let mut job = |wanted: &Wanted| {
             let device = displays.lit_mut(wanted.output)?.info.device;
             let screen = displays.ours(device).then(|| displays.lit_mut(wanted.output)).flatten()?;
-            if screen.tint.is_on_way() { None } else { screen.job(now, wanted, scanout) }
+            if screen.is_taken() { None } else { screen.job(now, wanted, scanout) }
         };
         let jobs: Vec<_> = wanted.iter().filter_map(&mut job).collect();
         let until = |(device, card): (&DeviceId, &Card)| {
@@ -1361,8 +1404,8 @@ impl Backend for Tty {
         let Card { renderer, fd, gbm, .. } = cards.get_mut(&device).ok_or_else(gone)?;
         let (away, asking, plain) = (displays.sets_modes(device), displays.at_work(device), displays.plain(device));
         let screen = displays.lit_mut(frame.output).ok_or_else(gone)?;
-        if screen.tint.is_on_way() {
-            screen.tint.owes = true;
+        if screen.is_taken() {
+            screen.owes = true;
             return Ok(Submitted { submission: Submission::Held, counters: Counters::default(), way: Way::Busy });
         }
         if let Some(panel) = screen.sunlight.change() {
@@ -1422,6 +1465,10 @@ impl Backend for Tty {
         }
         if !different {
             screen.shown_at = frame.time;
+            screen.held = None;
+            if let Some(due) = screen.repeat.left_over(now()) {
+                self.repeat_at(output, due);
+            }
             if plain {
                 self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
             }

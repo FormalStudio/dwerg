@@ -72,6 +72,8 @@ struct Display {
     missed: u64,
     variable: u64,
     variable_refused: Option<String>,
+    repeated: u64,
+    behind_repeat: u64,
     pointer: BTreeMap<String, u64>,
     scanout: BTreeMap<String, u64>,
     timings: Timings,
@@ -182,6 +184,13 @@ impl Said {
             };
             let refused = display.variable_refused.as_deref().map(refusal).unwrap_or_default();
             writeln!(text, "  variable rate: {variable}{refused}")?;
+            if display.repeated > 0 {
+                let Display { repeated, behind_repeat, .. } = display;
+                writeln!(
+                    text,
+                    "  below its lowest rate: shown again {repeated} times, frames that waited: {behind_repeat}"
+                )?;
+            }
             for (what, counts) in [("pointer", &display.pointer), ("scanout", &display.scanout)] {
                 let counts: Vec<_> = counts.iter().map(|(name, frames)| format!("{name} {frames}")).collect();
                 writeln!(text, "  {what}: {}", if counts.is_empty() { "none seen".into() } else { counts.join(", ") })?;
@@ -285,7 +294,8 @@ mod tests {
                     { "seconds_ago": 0.76, "milliseconds": 34, "waited": 1, "thread": 1, "gpu": 31, "display": 1, "late": 30,
                       "scanout": "SECRET" }] } },
                 "HDMI-A-1": { "mode": "1920x1080@60", "variable_refused": "missing" },
-                "DP-2": { "mode": "2560x1440@144", "variable": 3, "variable_refused": "frame" },
+                "DP-2": { "mode": "2560x1440@144", "variable": 3, "variable_refused": "frame",
+                    "repeated": 20, "behind_repeat": 1 },
                 "DP-3": { "mode": "2560x1440@60", "variable_refused": "SECRET" } },
             "steps": [{ "at": 1.5, "display": "DP-1", "what": "link", "milliseconds": 1234.56, "error": null },
                 { "at": 2.5, "display": "DP-1", "what": "refusal", "milliseconds": 1, "error": "/home/SECRET: no (os error 22)" },
@@ -307,6 +317,7 @@ mod tests {
             "  variable rate: none seen, the driver or the display has no such thing",
             "  variable rate: 3 frames, the driver refused the last frame with it",
             "  variable rate: none seen, the last switch to it failed",
+            "  below its lowest rate: shown again 20 times, frames that waited: 1",
             "  pointer: Plane 90, Transparent 10",
             "  scanout: none seen",
             "  where the time of the last 90 frames went: half of them took up to, 95 of 100 up to",

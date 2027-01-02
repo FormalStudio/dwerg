@@ -47,6 +47,8 @@ pub struct Monitor {
     pub hdr: Option<Hdr>,
     /// Whether its rate can vary, if the driver says so.
     pub can_vary: Option<bool>,
+    /// The lowest and the highest variable rate that it says it takes, in Hz.
+    pub range: Option<(u32, u32)>,
     /// Whether its link has failed since its mode was set, so that it has to be set again.
     pub link_failed: bool,
     /// Whether the kernel lists no mode in the size that the monitor says is its own.
@@ -189,7 +191,8 @@ fn ask(card: &DrmDeviceFd, connector: connector::Handle, wish: impl Fn(&str) -> 
         let property::Value::Blob(blob) = kind.convert_value(*value) else { return None };
         card.get_property_blob(blob).ok().filter(|bytes| !bytes.is_empty())
     };
-    let edid = blob("EDID").and_then(|bytes| Info::parse_edid(&bytes).ok());
+    let bytes = blob("EDID").unwrap_or_default();
+    let edid = Info::parse_edid(&bytes).ok();
     let text = |read: fn(&Info) -> Option<String>| edid.as_ref().and_then(read).unwrap_or_default();
     let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
     // Of the monitors behind one cable, the way through the dock tells them apart.
@@ -227,6 +230,7 @@ fn ask(card: &DrmDeviceFd, connector: connector::Handle, wish: impl Fn(&str) -> 
         cutout: Cutout::read(card, &name),
         hdr: edid.as_ref().and_then(hdr),
         can_vary: number("vrr_capable").map(|is| is == 1),
+        range: freesync(&bytes).or_else(|| edid.as_ref().and_then(range)),
         name,
         link_failed: number("link-status") == Some(FAILED),
         lacks_own_size: edid.as_ref().and_then(|edid| edid.edid()?.detailed_timing_defs().next()).is_some_and(|own| {
@@ -284,6 +288,41 @@ fn hdr(of: &Info) -> Option<Hdr> {
     })
 }
 
+/// The range in AMD's block of an EDID, which says more of a variable rate than that of the monitor's own does.
+fn freesync(edid: &[u8]) -> Option<(u32, u32)> {
+    let extensions = edid.as_chunks::<128>().0.iter().skip(1);
+    for block in extensions.filter(|block| block[0] == CTA_TAG) {
+        let mut rest = block.get(4..usize::from(block[2])).unwrap_or_default();
+        while let Some((head, after)) = rest.split_first() {
+            let Some((data, next)) = after.split_at_checked(usize::from(head & 0x1f)) else { break };
+            if let (VENDOR, [0x1a, 0, 0, version, _, slowest @ 1..=u8::MAX, fastest, more @ ..]) = (head >> 5, data) {
+                // The third version has room for more than 255 Hz, in up to three places.
+                let fastest = match more {
+                    [_, _, _, _, _, _, low, high, rest @ ..] if *version == 3 => {
+                        let top = rest.get(5).map_or(0, |top| u32::from(top & 3) << 10);
+                        u32::from(*low) | (u32::from(high & 3) << 8) | top
+                    }
+                    _ => u32::from(*fastest),
+                };
+                return (fastest > 0).then_some((u32::from(*slowest), fastest));
+            }
+            rest = next;
+        }
+    }
+    None
+}
+
+const CTA_TAG: u8 = 2;
+/// The kind of a data block that begins with the number of a maker.
+const VENDOR: u8 = 3;
+
+/// The range of a monitor's own.
+fn range(of: &Info) -> Option<(u32, u32)> {
+    let range = of.edid()?.display_descriptors().iter().find_map(|descriptor| descriptor.range_limits())?;
+    let hertz = |rate| u32::try_from(rate).ok().filter(|hertz| *hertz > 0);
+    Some((hertz(range.min_vert_rate_hz)?, hertz(range.max_vert_rate_hz)?))
+}
+
 fn properties(card: &DrmDeviceFd, connector: connector::Handle) -> Vec<(String, property::ValueType, u64)> {
     let Ok(set) = card.get_properties(connector) else { return Vec::new() };
     let named = set.iter().filter_map(|(id, value)| {
@@ -334,6 +373,12 @@ pub fn rate(mode: &Mode) -> u64 {
         return u64::from(mode.vrefresh()) * 1000;
     }
     (u64::from(mode.clock()) * 1_000_000 + total / 2) / total
+}
+
+/// Its rate in millionths of a hertz, rounded down.
+pub fn exact_rate(mode: &Mode) -> u64 {
+    let total = u64::from(mode.hsync().2) * u64::from(mode.vsync().2);
+    (u64::from(mode.clock()) * 1_000_000_000).checked_div(total).unwrap_or(u64::from(mode.vrefresh()) * 1_000_000)
 }
 
 /// The size the monitor prefers at its highest rate comes first, then its lower rates, then smaller sizes: what is given
@@ -430,6 +475,7 @@ impl Monitor {
             cutout: None,
             hdr: None,
             can_vary: None,
+            range: None,
             link_failed: false,
             lacks_own_size: false,
         }
@@ -457,6 +503,37 @@ mod tests {
         assert!(lacks((2560, 2880), slowest.into_iter()));
         assert!(!lacks((2560, 2880), slowest.into_iter().chain([(2560, 2880)])));
         assert!(!lacks((1024, 768), slowest.into_iter()));
+    }
+
+    #[test]
+    fn the_variable_rates_are_in_the_block_of_its_maker() {
+        let mut edid = vec![0; 256];
+        // From an ASUS PA278CGV: the formats, the sound, the speakers and the colours come before it.
+        let blocks = [
+            0x02, 0x03, 0x31, 0xf1, 0x48, 0x90, 0x04, 0x03, 0x12, 0x13, 0x1f, 0x40, 0x3f, 0x23, 0x09, 0x07, 0x07, 0x83,
+            0x01, 0x00, 0x00, 0xe2, 0x00, 0x6a, 0x6d, 0x1a, 0x00, 0x00, 0x02, 0x09, 0x30, 0x90,
+        ];
+        edid[128..160].copy_from_slice(&blocks);
+        assert_eq!(freesync(&edid), Some((48, 144)));
+        edid[158] = 0;
+        assert_eq!(freesync(&edid), None, "it does not say");
+        edid[158] = 0x30;
+        edid[152] = 0x7f;
+        edid[130] = 0x20;
+        assert_eq!(freesync(&edid), None, "longer than what it is in");
+        assert_eq!((freesync(&edid[..128]), freesync(&[])), (None, None));
+        let block = [0x1a, 0, 0, 3, 1, 48, 255, 0, 0, 0, 0, 0, 0, 0x68, 1];
+        edid[128..132].copy_from_slice(&[2, 3, 20, 0]);
+        edid[132] = 0x60 | block.len() as u8;
+        edid[133..148].copy_from_slice(&block);
+        assert_eq!(freesync(&edid), Some((48, 360)));
+    }
+
+    #[test]
+    fn a_rate_is_not_rounded_up() {
+        let mode = made(2560, 1440, 144);
+        let (exact, rounded) = (exact_rate(&mode), rate(&mode));
+        assert!((exact + 500) / 1000 == rounded && exact <= 144_000_000, "{exact} {rounded}");
     }
 
     #[test]

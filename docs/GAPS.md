@@ -96,7 +96,7 @@ Left in Smithay: its X11 window manager waits for Xwayland's answers on the main
 | The Store's carousel feels buggy in use, and an install stands at 50% for long (the owner, 2026-12-31) | NativeDesktop `dwerg-kit`, `FormalStudio/store`, the progress of `fspec app` | The kit is at `d36bd09a`, FormalSpec is on main (`1637383`), the Store waits on branch `ui-r7` for its next release |
 | NativeDesktop apps feel like web pages because everything can be selected and gets an outline (the owner, 2026-12-31) | NativeDesktop `dwerg-kit`: an outline only while moving by keyboard | In the kit (`d36bd09a`), which Settings and the Store use |
 | A game on the workspace of a rule is heard and not seen (BeamNG on workspace 9, the owner, 2027-01-01) | `crates/dwerg-comp/src/wm` | In package 3, seen with the game on the MacBook |
-| Variable refresh rate for BeamNG (the owner, 2027-01-01) | `crates/dwerg-tty/src/vrr.rs`, `screen.rs` | It reaches the panel, and the game runs 8 to 11% slower with it (two pairs on package 2, about 25 frames a second, below the panel's 48 Hz). Three pairs on package 3 decide whether frames are repeated below the floor |
+| Variable refresh rate for BeamNG (the owner, 2027-01-01) | `crates/dwerg-tty/src/vrr.rs`, `screen.rs`, `repeat.rs` | It reaches the panel. At about 25 frames a second, below the panel's 48 Hz, frames came unevenly: they met refreshes that the display had begun itself. Dwerg now repeats the picture at even parts of the game's frame time. In the source with tests, to be measured on DP-2. That the game is slower with it is not certain (below) |
 | What the virtual g815 found (`dev/vm/like-g815`, 2027-01-01): a selected search result was not spoken, Ctrl+Alt+Shift+R did nothing, the login screen's account had expired, and FormalBoot held the login screen for 30 s | `dwerg-shell/src/results`, `capture`, `packaging/system/sysusers.conf`, the spec's `boot.star` | In the source with tests, in package 3. The drop-in for FormalBoot is in the spec (`005a7e76`) |
 | Under Wine, the keyboard does not reach the menu of a tray icon (a click does), and Wine's own tip stays 2 to 4 s after the pointer has left the icon (`dev/vm/like-g815`, 2027-01-01) | `crates/dwerg-comp/src/x11/tray.rs`, `crates/dwerg-services/src/xembed.rs` (`send_click` leaves X's pointer on the icon) | Open, for run 8 |
 
@@ -115,8 +115,11 @@ Left in Smithay: its X11 window manager waits for Xwayland's answers on the main
 A recording of the whole display costs more than it should: 2560 by 1440 came out at 20 frames a second, with about 66% of a
 core for `ffmpeg` and 32% for the shell, which copies each frame through memory (`dwerg-shell/src/capture/record.rs`).
 Turning the variable rate on or off takes 265 to 380 ms without a picture on Apple's controller, so a game that leaves for a
-moment keeps it for 3 s. BeamNG at 25 frames a second ran 8 to 11% slower with it than without, below the panel's floor of
-48 Hz: whether Dwerg should repeat frames there is to be decided on the runs with this package.
+moment keeps it for 3 s. BeamNG at 25 frames a second ran 8 to 11% slower with it than without in two pairs on package 2. One
+of them had the processor held back, and runs without it on package 3 were as slow as the slow one of the other (23.7 and 23.9
+against 23.7), so a loss is not shown yet. No buffer, callback or feedback comes back to the game later with it. With package 3
+under Proton it ran at 23 frames a second: 1,042 frames in 45 s, all scanned out, and each of the 208 intervals that were looked
+at was above the 20.8 ms of 48 Hz.
 
 `cast::asks::an_app_hears_what_is_done_with_its_notification` failed once on aarch64 and then passed 100 times. The cause is
 not known, and the test now says which side lost the message.

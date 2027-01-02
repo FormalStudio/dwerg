@@ -113,8 +113,6 @@ pub struct Tint {
     on_way: Option<Arc<Colour>>,
     /// What its driver would not have.
     refused: Option<Arc<Colour>>,
-    /// A frame was to be drawn meanwhile.
-    pub owes: bool,
 }
 
 impl Tint {
