@@ -2,7 +2,7 @@
 //! with a shadow of its own. Pixels that a format or a region tells of are not read. The others are read in memory at once,
 //! or with the GPU, which nothing waits for.
 
-use std::{ops::Range, sync::Arc, time::Duration};
+use std::{collections::HashMap, ops::Range, sync::Arc, time::Duration};
 
 use dwerg_layout::{OutputId, Point, Rect, WindowId};
 use dwerg_render::{ContentId, DeviceId, Offscreen, Reading};
@@ -344,9 +344,10 @@ struct News<'a> {
 impl<'a> News<'a> {
     fn since(seen: &Seen, layers: &'a [Layer<'a>], scale: f64) -> Self {
         let mut news = Self { moved: Vec::new(), drawn: Vec::new(), scale };
+        #[allow(clippy::mutable_key_type, reason = "its hash is made of its number")]
+        let mut gone: HashMap<_, _> = seen.iter().map(|sight| (&sight.surface, sight)).collect();
         for layer in layers {
-            let id = layer.surface.id();
-            let before = seen.iter().find(|sight| sight.surface == id);
+            let before = gone.remove(&layer.surface.id());
             let same = before.filter(|sight| (sight.source, sight.rect) == (layer.source, layer.rect));
             if let Some(Sight { commit, .. }) = same {
                 let damage = with_renderer_surface_state(layer.surface, |state| {
@@ -358,8 +359,7 @@ impl<'a> News<'a> {
                 news.moved.extend(before.map(|sight| sight.rect));
             }
         }
-        let is_gone = |sight: &&Sight| layers.iter().all(|layer| layer.surface.id() != sight.surface);
-        news.moved.extend(seen.iter().filter(is_gone).map(|sight| sight.rect));
+        news.moved.extend(gone.into_values().map(|sight| sight.rect));
         news
     }
 
@@ -622,15 +622,14 @@ impl State {
         window: Rect,
         scale: f64,
     ) -> Vec<Layer<'a>> {
-        let pictures = surfaces.laid(root).0;
-        let layers: Vec<_> = surfaces.seen_in(root).filter(|(surface, ..)| surface.is_alive()).collect();
-        pictures
-            .iter()
-            .filter_map(|laid| {
-                let (surface, node, rect) = *layers.iter().find(|(_, node, _)| *node == laid.node)?;
+        // Both go through the same surfaces in the same order.
+        let layers = surfaces.laid(root).0.into_iter().zip(surfaces.seen_in(root));
+        layers
+            .filter(|(_, (surface, ..))| surface.is_alive())
+            .map(|(laid, (surface, node, rect))| {
                 let solid = solid(surface, rect, window);
                 let rect = on_pixels(rect, scale);
-                Some(Layer { surface, node, content: laid.content, source: laid.source, rect, solid })
+                Layer { surface, node, content: laid.content, source: laid.source, rect, solid }
             })
             .collect()
     }

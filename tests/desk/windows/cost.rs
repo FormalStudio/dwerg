@@ -40,7 +40,8 @@ fn crowded(desk: &Desk, windows: usize, subsurfaces: i32) -> (App, Vec<(Window, 
 /// In processor time, of which the least of many runs is hardly touched by what else the machine does. The two take turns,
 /// so that both have the same machine, and they have as many surfaces, so that the processor's caches hold as much of
 /// either. It is 1 when each subsurface costs the same, and 4 when all the time goes into looking for each among the others
-/// of its window. It was 1.47 to 1.58 when the limit was set, and from 1.74 with one such search in `update_tree`.
+/// of its window. It was 0.94 to 1.15 when the limit was set, all but once under 1.07. With one search by id in
+/// `frames::read` it was from 1.38 on aarch64, and 1.16 to 1.23 on x86_64, where the limit lets that pass.
 #[test]
 fn a_commit_costs_as_much_for_each_subsurface_however_many_there_are() {
     let desks = [Desk::start(&["640x480"]), Desk::start(&["640x480"])];

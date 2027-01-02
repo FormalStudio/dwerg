@@ -17,7 +17,7 @@ limit = 1
 unit = "composited frames for each movement of the pointer over a still desktop"
 
 [commit-of-one-window-with-the-subsurfaces-of-four]
-limit = 1.7
+limit = 1.25
 unit = "times the processor time of the commits of four windows with 400 subsurfaces each, for one with 1600"
 
 [captures-for-nobody]
