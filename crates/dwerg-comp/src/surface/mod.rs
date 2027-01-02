@@ -546,10 +546,8 @@ impl State {
             let points = points(&surface);
             surfaces.push(Shown { surface, node, content, commit, source, rect, points });
         }
-        for (node, content, _) in old.into_values() {
-            self.scene.remove(node);
-            self.remove_picture(content);
-        }
+        self.scene.remove_all(&old.values().map(|(node, ..)| *node).collect::<Vec<_>>());
+        old.into_values().for_each(|(_, content, _)| self.remove_picture(content));
         self.scene.restack_all(parent, &surfaces.iter().map(|shown| shown.node).collect::<Vec<_>>());
         if let Some(tree) = self.surfaces.tree(root) {
             tree.surfaces = surfaces;

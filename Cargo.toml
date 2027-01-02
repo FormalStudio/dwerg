@@ -34,7 +34,7 @@ dwerg-portal = { path = "crates/dwerg-portal" }
 dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
-smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "0c7c89030f7fee2c38e03743743edf5b0247e41a", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "xwayland"] }
+smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "acb34e6f0e7f1959d49dd19313d46a6013c2c8cd", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "xwayland"] }
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
 nd = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "d36bd09a011b1c0bcd336cf096644457a7509a83", default-features = false }

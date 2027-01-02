@@ -8,7 +8,7 @@ use dwerg_layout::{OutputId, Point, Rect, Size};
 use dwerg_scene::{Content, ContentId, Node, NodeId, Snap};
 use smithay::{
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    wayland::compositor::{SurfaceAttributes, with_states},
+    wayland::compositor::{SurfaceAttributes, is_sync_subsurface, with_states},
 };
 
 use super::{Drag, Party, app::Parcel, middle};
@@ -200,8 +200,12 @@ impl State {
         icon.holder.map(|(on, _)| on).or_else(|| self.output_at(self.drag.held.as_ref()?.hand()))
     }
 
-    /// A surface was committed.
+    /// A surface was committed. What its synchronized subsurfaces have committed comes right before it, and is measured
+    /// with it.
     pub(crate) fn commit_icon(&mut self, surface: &WlSurface) {
+        if is_sync_subsurface(surface) {
+            return;
+        }
         let root = root_of(surface);
         let Some(number) = self.icon_of(&root) else { return };
         let still = self.settings.motion.reduced;

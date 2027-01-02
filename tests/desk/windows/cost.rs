@@ -1,6 +1,7 @@
 //! What the commits of an app cost the others.
 
 use dwerg_test::{Desk, budget};
+use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::{
     BLUE, GREEN, app,
@@ -14,40 +15,50 @@ pub fn used(desk: &Desk) -> u64 {
     used.split(' ').next().unwrap().parse().unwrap()
 }
 
-/// Opens a window with this many subsurfaces.
-fn crowded(desk: &Desk, subsurfaces: i32) -> (App, Window) {
+/// Opens windows with this many subsurfaces each, side by side: what an opaque window hides is not drawn.
+fn crowded(desk: &Desk, windows: usize, subsurfaces: i32) -> (App, Vec<(Window, Vec<WlSurface>)>) {
     let mut app = app(desk);
-    let window = window_at(desk, &mut app, "app", (0., 0.), (100, 100), GREEN);
     let buffer = app.buffer((1, 1), |_, _| BLUE);
-    for i in 0..subsurfaces {
-        let part = app.surface();
-        app.subcompositor.get_subsurface(&part, &window.surface, &app.handle, ()).set_position(i % 100, i / 100);
-        part.attach(Some(&buffer), 0, 0);
-        part.commit();
-    }
-    window.surface.commit();
+    let windows = (0..windows).map(|number| {
+        let window = window_at(desk, &mut app, "app", (150. * number as f64, 0.), (100, 100), GREEN);
+        let parts = (0..subsurfaces).map(|i| {
+            let part = app.surface();
+            app.subcompositor.get_subsurface(&part, &window.surface, &app.handle, ()).set_position(i % 100, i / 100);
+            part.attach(Some(&buffer), 0, 0);
+            part.commit();
+            part
+        });
+        let parts = parts.collect();
+        window.surface.commit();
+        (window, parts)
+    });
+    let windows = windows.collect();
     app.sync();
-    (app, window)
+    (app, windows)
 }
 
 /// In processor time, of which the least of many runs is hardly touched by what else the machine does. The two take turns,
-/// so that both have the same machine. It is 4 when each subsurface costs the same, and 16 when each is looked for among
-/// all the others.
+/// so that both have the same machine, and they have as many surfaces, so that the processor's caches hold as much of
+/// either. It is 1 when each subsurface costs the same, and 4 when all the time goes into looking for each among the others
+/// of its window. It was 1.47 to 1.58 when the limit was set, and from 1.74 with one such search in `update_tree`.
 #[test]
 fn a_commit_costs_as_much_for_each_subsurface_however_many_there_are() {
     let desks = [Desk::start(&["640x480"]), Desk::start(&["640x480"])];
-    let mut windows = [crowded(&desks[0], 400), crowded(&desks[1], 1600)];
+    let mut windows = [crowded(&desks[0], 4, 400), crowded(&desks[1], 1, 1600)];
     let mut least = [u64::MAX; 2];
     for _ in 0..40 {
-        for ((desk, (app, window)), least) in desks.iter().zip(&mut windows).zip(&mut least) {
+        for ((desk, (app, windows)), least) in desks.iter().zip(&mut windows).zip(&mut least) {
             let before = used(desk);
-            window.surface.commit();
+            for (window, parts) in windows.iter() {
+                parts.iter().for_each(WlSurface::commit);
+                window.surface.commit();
+            }
             app.sync();
             *least = (*least).min(used(desk) - before);
         }
     }
-    let [few, many] = least;
-    budget!("protocols", "commit-of-four-times-the-subsurfaces", (many as f64 / few as f64).round() as u32);
+    let [four, one] = least;
+    budget!("protocols", "commit-of-one-window-with-the-subsurfaces-of-four", one as f64 / four as f64);
 }
 
 #[test]

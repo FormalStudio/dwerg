@@ -16,9 +16,9 @@ unit = "frames that show a switcher or an OSD with the content of another serial
 limit = 1
 unit = "composited frames for each movement of the pointer over a still desktop"
 
-[commit-of-four-times-the-subsurfaces]
-limit = 7
-unit = "times the processor time of the commit of a window with 1600 subsurfaces over one with 400"
+[commit-of-one-window-with-the-subsurfaces-of-four]
+limit = 1.7
+unit = "times the processor time of the commits of four windows with 400 subsurfaces each, for one with 1600"
 
 [captures-for-nobody]
 limit = 0

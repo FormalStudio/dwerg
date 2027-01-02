@@ -147,12 +147,21 @@ impl Scene {
 
     /// Takes a node away with its children.
     pub fn remove(&mut self, id: NodeId) {
-        let Some(entry) = self.nodes.remove(&id) else { return };
-        if let Some(parent) = entry.parent.and_then(|p| self.nodes.get_mut(&p)) {
-            parent.children.retain(|c| *c != id);
+        self.remove_all(&[id]);
+    }
+
+    /// Takes some nodes away with their children. At once, since one at a time would look through all the others for each.
+    pub fn remove_all(&mut self, ids: &[NodeId]) {
+        let gone: BTreeSet<_> = ids.iter().copied().collect();
+        let parents: BTreeSet<_> = gone.iter().filter_map(|id| self.nodes.get(id)?.parent).collect();
+        for parent in parents {
+            if let Some(parent) = self.nodes.get_mut(&parent) {
+                parent.children.retain(|child| !gone.contains(child));
+            }
         }
-        for child in entry.children {
-            self.remove(child);
+        let mut left: Vec<_> = gone.into_iter().collect();
+        while let Some(entry) = left.pop().map(|id| self.nodes.remove(&id)) {
+            left.extend(entry.into_iter().flat_map(|entry| entry.children));
         }
     }
 
@@ -800,6 +809,23 @@ mod tests {
         assert_eq!(rect(&scene), Rect::new(20., 0., 40., 20.));
         scene.progress_mut(progress).unwrap().jump(3.);
         assert_eq!(rect(&scene), Rect::new(40., 0., 60., 20.));
+    }
+
+    #[test]
+    fn nodes_of_two_parents_go_at_once_with_their_children_and_the_others_keep_their_order() {
+        let (mut scene, _, root) = scene();
+        let add = |scene: &mut Scene, parent| {
+            scene.insert(parent, Node::new(Rect::default(), Content::Color(Color::default().into()))).unwrap()
+        };
+        let [first, second, third] = [(); 3].map(|()| add(&mut scene, root));
+        let [inner, other] = [(); 2].map(|()| add(&mut scene, first));
+        let deep = add(&mut scene, inner);
+        let below = add(&mut scene, second);
+        // One is below another that goes too, and one is gone already.
+        scene.remove_all(&[inner, second, below, second]);
+        scene.remove_all(&[inner]);
+        assert_eq!((scene.children(root), scene.children(first)), (&[first, third][..], &[other][..]));
+        assert!([inner, second, deep, below].iter().all(|gone| scene.node(*gone).is_none()));
     }
 
     #[test]
