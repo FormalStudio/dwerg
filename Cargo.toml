@@ -24,6 +24,7 @@ dwerg-ui = { path = "crates/dwerg-ui" }
 dwerg-shell = { path = "crates/dwerg-shell" }
 dwerg-services = { path = "crates/dwerg-services" }
 dwerg-curtain = { path = "crates/dwerg-curtain" }
+dwerg-film = { path = "crates/dwerg-film" }
 dwerg-settings = { path = "crates/dwerg-settings" }
 dwerg-setup = { path = "crates/dwerg-setup" }
 dwerg-setup-ui = { path = "crates/dwerg-setup-ui" }
@@ -102,6 +103,8 @@ libdisplay-info = "0.4"
 material-colors = "0.5"
 moxcms = "0.8.2"
 openh264 = "0.9.10"
+# What the wrapper does not say of an encoder.
+openh264-sys2 = { version = "0.9.10", default-features = false }
 pam-sys2 = "1"
 pipewire = "0.10.1"
 png = "0.18"
@@ -158,6 +161,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 1
 
+# It converts every pixel of a recording.
+[profile.dev.package.dwerg-film]
+opt-level = 2
+
 [profile.release]
 debug = "line-tables-only"
 lto = "thin"
@@ -185,7 +192,7 @@ dwerg = ["dwerg-bus", "dwerg-comp", "dwerg-curtain", "dwerg-settings", "dwerg-tt
 dwerg-ui = ["dwerg-layout", "nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
 dwerg-shell = [
   "nd-system", "async-channel",
-  "dwerg-anim", "dwerg-curtain", "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-setup", "dwerg-theme",
+  "dwerg-anim", "dwerg-curtain", "dwerg-film", "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-setup", "dwerg-theme",
   "dwerg-plugin-api",
   "nd-gpui", "nd-theme", "nd-adwaita", "nd-icons", "anyhow", "async-io", "clap", "fast_image_resize", "icu_normalizer",
   "image", "libc", "pam-sys2", "resvg", "rustix", "serde", "serde_json", "tempfile", "tracing", "tracing-subscriber", "uuid",
@@ -216,6 +223,7 @@ dwerg-settings-app = [
 ]
 dwerg-theme = ["image", "jxl-oxide", "material-colors", "serde", "serde_json", "tempfile", "thiserror", "toml"]
 dwerg-curtain = ["libc", "rustix", "serde", "serde_json", "tempfile", "tracing", "tracing-subscriber"]
+dwerg-film = ["dwerg-protocol", "anyhow", "async-channel", "async-io", "openh264", "openh264-sys2", "rustix", "tracing", "wayland-client", "wayland-protocols"]
 dwerg-session = ["dwerg-curtain", "dwerg-settings", "dwerg-setup", "dwerg-theme", "zbus", "async-channel", "async-io", "clap", "futures-lite", "libc", "rustix", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = [
   "dwerg-calls", "dwerg-protocol", "dwerg-settings", "dwerg-theme", "async-channel", "async-io", "async-lock", "futures-lite", "gbm", "image", "pipewire", "reis",

@@ -4,10 +4,11 @@ use dwerg_comp::control::Command;
 use dwerg_portal::picture::Want;
 use dwerg_protocol::client::dwerg_surface_v1::{Attach, Driver, DwergSurfaceV1, Kind};
 use dwerg_test::{Desk, Image, Role};
+use wayland_client::protocol::wl_shm::Format;
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::Options;
 
 use crate::{
-    protocols::capture::{Stream, opaque, screencopy},
+    protocols::capture::{Buffer, Stream, old_frame, opaque, screencopy},
     sharing::picture,
     windows::{
         BLUE, GREEN, RED, app,
@@ -380,9 +381,14 @@ fn a_nested_desktop_file_covers_the_app_by_its_launcher_id() {
 
 /// What Dwerg's own recorder is given of the first display.
 pub(crate) fn recorder(desk: &Desk) -> Stream {
+    recorder_of(desk, 0)
+}
+
+/// Of a window alone, or of the first display when that is none.
+fn recorder_of(desk: &Desk, window: u32) -> Stream {
     let app = shell(desk);
     let desktop = app.shell.as_ref().unwrap().get_desktop(&app.handle, ());
-    let source = desktop.recording_source(1, 0, &app.handle, ());
+    let source = desktop.recording_source(1, window, &app.handle, ());
     Stream::new(app, &source, Options::empty())
 }
 
@@ -530,4 +536,60 @@ fn a_recording_goes_on_without_the_song_that_is_hidden_during_a_copy() {
     settings(&desk, "privacy.hide-now-playing = false");
     assert!(film.comes(&desk));
     assert!(opaque(film.image()) == local);
+}
+
+/// Of a display, of the window alone, and of who uses the protocol that came before.
+#[test]
+fn a_recording_goes_on_without_the_window_that_becomes_private_during_a_copy() {
+    let desk = Desk::start(&["320x240"]);
+    settings(&desk, "");
+    let mut client = app(&desk);
+    let window = window_at(&desk, &mut client, "org.example.Note", (30., 30.), (160, 90), INK);
+    let _other = window_at(&desk, &mut client, "org.example.Public", (200., 30.), (90, 90), GREEN);
+    let menu = client.bare_popup(Some(&window.xdg), &client.below((60, 40), (10, 70, 10, 20)));
+    client.show_popup(&menu, (60, 40), MENU);
+    desk.frame();
+    let id = desk.report().windows.iter().find(|(_, app, _)| app == "org.example.Note").unwrap().0;
+
+    let mut film = recorder(&desk);
+    let mut alone = recorder_of(&desk, id);
+    let mut print = Stream::output(&desk, Options::empty());
+    let mut old = shell(&desk);
+    let buffer = Buffer::new(&old, SIZE, Format::Xrgb8888);
+    let frame = old_frame(&old, 0);
+    old.sync();
+    desk.control(&Command::HoldCopies(true));
+    for stream in [&mut film, &mut alone, &mut print] {
+        stream.ask(None);
+    }
+    frame.copy(&buffer.buffer);
+    old.sync();
+    desk.control(&Command::Reset);
+    // Its own display draws all of them in one turn.
+    assert!((0..20).any(|_| {
+        desk.frame();
+        desk.report().frames.iter().any(|frame| frame.captured > 0)
+    }));
+    settings(&desk, "apps.'org.example.Note'.private = true");
+    desk.control(&Command::HoldCopies(false));
+    old.sync();
+    assert!(!film.is_answered() && !alone.is_answered(), "the picture with the window is given");
+    assert_eq!((old.last(&frame, "Ready"), old.last(&frame, "Failed")), (None, None));
+    assert!(print.comes(&desk) && film.comes(&desk) && alone.comes(&desk));
+    old.sync();
+    assert!(old.last(&frame, "Ready").is_some());
+    assert!(print.image().bounds(rgba(INK)).is_some(), "the user's own still keeps it");
+    for image in [film.image(), alone.image(), buffer.image()] {
+        absent(&image, INK);
+        absent(&image, MENU);
+    }
+    assert!(film.image().at(50, 50)[..3] == rgba(COVER)[..3]);
+    assert!(film.image().bounds(rgba(GREEN)).is_some());
+
+    // It is told of nothing twice, and of what comes after.
+    film.ask(None);
+    assert!(!film.comes(&desk));
+    settings(&desk, "");
+    assert!(film.comes(&desk));
+    assert!(film.image().bounds(rgba(INK)).is_some());
 }
