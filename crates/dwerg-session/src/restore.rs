@@ -3,10 +3,13 @@
 
 use std::{collections::BTreeSet, io::ErrorKind, path::Path, time::Duration};
 
+use async_io::Timer;
+use futures_lite::future;
 use zbus::{
     Connection,
     connection::Builder,
-    fdo::{DBusProxy, RequestNameFlags},
+    export::ordered_stream::OrderedStreamExt,
+    fdo::{self, DBusProxy, RequestNameFlags},
     interface,
     zvariant::OwnedObjectPath,
 };
@@ -33,6 +36,10 @@ const SCREEN_SAVER: &str = "org.gnome.ScreenSaver";
 const PROMPTERS: [&str; 2] = ["org.gnome.keyring.SystemPrompter", "org.gnome.keyring.PrivatePrompter"];
 /// By this one the compositor knows from whom it may take the other.
 const LOGIN: &str = "org.dwerg.Login";
+
+/// It shows the computer to the devices near it, and has to hide it before its session's bus goes.
+const POLYDROP: &str = "io.github.v4sj4n.PolyDrop";
+const SOON: Duration = Duration::from_secs(2);
 
 struct Login;
 
@@ -106,6 +113,9 @@ pub fn restore() -> Result<(), Failure> {
         if let Err(error) = keep_prompter(&bus).await {
             tracing::warn!("gcr's prompter can start before the end: {error}");
         }
+        if let Err(error) = hide(&bus).await {
+            tracing::warn!("devices nearby can see the computer for a while still: {error}");
+        }
         let manager = ManagerProxy::new(&bus).await?;
         // After a crash systemd leaves it running when one of its services is just starting, and then no desktop can start.
         let stopped = manager.stop_unit(ANY, "replace").await.map(drop).map_err(Failure::from);
@@ -116,6 +126,51 @@ pub fn restore() -> Result<(), Failure> {
         let autostart = autostart::forget(&manager).await;
         stopped.and(environment).and(services).and(autostart)
     })
+}
+
+/// Hides the computer from the devices near it. The one that runs is called by its own name, so that none is started, and
+/// one that takes its place meanwhile is called as well.
+async fn hide(bus: &Connection) -> zbus::Result<()> {
+    let names = DBusProxy::new(bus).await?;
+    let mut changes = names.receive_name_owner_changed_with_args(&[(0, POLYDROP)]).await?;
+    let all = async {
+        loop {
+            let service = match names.get_name_owner(POLYDROP.try_into()?).await {
+                Ok(service) => service,
+                Err(fdo::Error::NameHasNoOwner(_)) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            let hides = async |protocol: &str| {
+                let (path, interface) = ("/io/github/v4sj4n/PolyDrop", "io.github.v4sj4n.PolyDrop1");
+                let asked = (protocol, 0_u32);
+                bus.call_method(Some(&service), path, Some(interface), "SetVisibility", &asked).await.map(drop)
+            };
+            let both = async {
+                let (airdrop, quick_share) = future::zip(hides("airdrop"), hides("quickshare")).await;
+                // The bus says that the name has another owner before it says who that is.
+                match names.get_name_owner(POLYDROP.try_into()?).await {
+                    Ok(now) if now == service => airdrop.and(quick_share).map(Some),
+                    _ => Ok(None),
+                }
+            };
+            let other = async {
+                while let Some(change) = changes.next().await {
+                    if change.args()?.new_owner().as_ref().is_none_or(|new| new.as_str() != service.as_str()) {
+                        return Ok(None);
+                    }
+                }
+                future::pending().await
+            };
+            if let Some(()) = future::or(other, both).await? {
+                return Ok(());
+            }
+        }
+    };
+    let late = async {
+        Timer::after(SOON).await;
+        Err(zbus::Error::Failure("PolyDrop does not answer".into()))
+    };
+    future::or(all, late).await
 }
 
 /// Takes back what the session has set. Nothing the second time.
@@ -237,8 +292,6 @@ pub mod tests {
         pin::Pin,
     };
 
-    use zbus::export::ordered_stream::OrderedStreamExt;
-
     use super::*;
 
     pub fn with_a_bus(does: impl AsyncFnOnce(&dyn Fn() -> Pin<Box<dyn Future<Output = Connection>>>)) {
@@ -255,6 +308,73 @@ pub mod tests {
         }));
         daemon.kill().unwrap();
         daemon.wait().unwrap();
+    }
+
+    struct PolyDrop(async_channel::Sender<String>);
+
+    #[interface(name = "io.github.v4sj4n.PolyDrop1")]
+    impl PolyDrop {
+        fn set_visibility(&self, protocol: &str, seconds: u32) -> fdo::Result<()> {
+            self.0.try_send(format!("{protocol} {seconds}")).unwrap();
+            if protocol == "airdrop" { Err(fdo::Error::Failed("It is not there.".into())) } else { Ok(()) }
+        }
+    }
+
+    #[test]
+    fn at_the_end_of_the_session_the_computer_is_hidden_from_devices_nearby() {
+        with_a_bus(async |connect| {
+            let (service, end) = (connect().await, connect().await);
+            // Without it there is nothing to hide, and nothing that is waited for.
+            hide(&end).await.unwrap();
+            let (tells, told) = async_channel::unbounded();
+            service.object_server().at("/io/github/v4sj4n/PolyDrop", PolyDrop(tells)).await.unwrap();
+            service.request_name(POLYDROP).await.unwrap();
+            hide(&end).await.unwrap_err();
+            let mut all = [told.try_recv().unwrap(), told.try_recv().unwrap()];
+            all.sort();
+            assert_eq!(all, ["airdrop 0", "quickshare 0"], "one that refuses keeps the other from nothing");
+        });
+    }
+
+    /// Writes down what it is asked, and answers nothing.
+    struct Silent(async_channel::Sender<String>);
+
+    #[interface(name = "io.github.v4sj4n.PolyDrop1")]
+    impl Silent {
+        async fn set_visibility(&self, protocol: String, seconds: u32) {
+            self.0.try_send(format!("{protocol} {seconds}")).unwrap();
+            future::pending().await
+        }
+    }
+
+    #[test]
+    fn who_takes_the_place_of_a_silent_one_at_the_end_is_hidden_too() {
+        with_a_bus(async |connect| {
+            let (first, second, end) = (connect().await, connect().await, connect().await);
+            let (tells, told) = async_channel::unbounded();
+            let path = "/io/github/v4sj4n/PolyDrop";
+            first.object_server().at(path, Silent(tells.clone())).await.unwrap();
+            second.object_server().at(path, Silent(tells)).await.unwrap();
+            first.request_name(POLYDROP).await.unwrap();
+            // It waits for the name, so nobody is without one in between.
+            let none: [RequestNameFlags; 0] = [];
+            second.request_name_with_flags(POLYDROP, none.into_iter().collect()).await.unwrap();
+            let both = async || {
+                let mut both = [told.recv().await.unwrap(), told.recv().await.unwrap()];
+                both.sort();
+                assert_eq!(both, ["airdrop 0", "quickshare 0"]);
+            };
+            let replaces = async {
+                both().await;
+                first.release_name(POLYDROP).await.unwrap();
+                both().await;
+                // One that ends without an answer shows nothing any more.
+                second.close().await.unwrap();
+            };
+            // Who is not called is not waited for longer than that takes.
+            let hides = async { hide(&end).await.unwrap() };
+            future::zip(hides, replaces).await;
+        });
     }
 
     /// As the compositor takes it, and ends in whatever way.

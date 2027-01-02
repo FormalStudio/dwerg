@@ -32,6 +32,7 @@ pub mod live;
 pub mod location;
 pub mod machine;
 pub mod media;
+pub mod nearby;
 pub mod network;
 pub mod notices;
 mod notify;

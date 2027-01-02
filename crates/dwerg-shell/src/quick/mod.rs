@@ -25,6 +25,7 @@ use dwerg_services::{
         network::{ConnectionState, Failure, Security, WifiNetwork},
         power::Profile,
     },
+    nearby::Order,
 };
 use dwerg_settings::Value;
 use dwerg_ui::{
@@ -257,6 +258,7 @@ pub(crate) fn open(
         .detach();
         cx.observe(&shown.clock, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.background, |quick, _, cx| quick.look(cx)).detach();
+        cx.observe(&shown.nearby, |quick, _, cx| quick.look(cx)).detach();
         cx.observe(&shown.status, |quick, _, cx| {
             quick.hang(cx);
             quick.bar_request(cx);
@@ -411,6 +413,7 @@ impl Quick {
                     cx.notify();
                 });
                 self.shown.light.update(cx, |light, cx| light.look(cx));
+                self.shown.nearby.read(cx).order(Order::Open);
                 // The menu of the power button has all of its rows when it opens, of which the keyboard gets the first.
                 self.ask(Ask::Able, cx);
                 self.read_users(cx);
@@ -754,6 +757,16 @@ impl Quick {
                 let desktop = self.shown.desktop.read(cx);
                 return desktop.keep_awake(desktop.awake.is_none().then_some(None));
             }
+            What::Nearby => {
+                let nearby = self.shown.nearby.read(cx);
+                match nearby.sides().map(|sides| sides.turned()) {
+                    Some(Some(order)) => nearby.order(order),
+                    // Its menu says why, and where that can be changed.
+                    Some(None) => self.open_menu(Some(Menu::Of(What::Nearby)), cx),
+                    None => {}
+                }
+                return;
+            }
         };
         if let Some(ask) = ask {
             self.ask(ask, cx);
@@ -818,6 +831,15 @@ impl Quick {
                 }
                 return;
             }
+            Does::Nearby(protocol) => {
+                let nearby = self.shown.nearby.read(cx);
+                match nearby.sides().and_then(|sides| sides.turned_one(protocol)) {
+                    Some(order) => nearby.order(order),
+                    None => self.open_sharing(cx),
+                }
+                return;
+            }
+            Does::Sharing => return self.open_sharing(cx),
             Does::Suspend => {
                 self.close();
                 Some(Ask::Suspend(upkeep::usual_sleep(cx)))
@@ -842,6 +864,11 @@ impl Quick {
         if let Some(ask) = ask {
             self.ask(ask, cx);
         }
+    }
+
+    fn open_sharing(&self, cx: &mut Context<Self>) {
+        self.close();
+        self.apps.update(cx, |apps, cx| apps.setting("nearby-sharing", false, cx));
     }
 
     fn choose_network(&mut self, network: WifiNetwork, joins: bool, cx: &mut Context<Self>) {
@@ -1071,6 +1098,7 @@ impl Quick {
             inputs: &facts.inputs,
             apps: &facts.apps,
             away: &facts.away,
+            nearby: facts.nearby.as_ref(),
         })
     }
 
@@ -1085,6 +1113,7 @@ impl Quick {
                 night: facts.night,
                 extra: facts.extra,
                 awake: facts.awake_until.as_ref(),
+                nearby: facts.nearby.as_ref(),
             },
         )
     }

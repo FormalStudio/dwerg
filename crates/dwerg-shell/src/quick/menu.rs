@@ -16,6 +16,7 @@ use dwerg_services::{
         power::{Keys, Profile},
         session::{Able, End},
     },
+    nearby::Protocol,
 };
 use dwerg_ui::gpui::SharedString;
 use nd_adwaita::Glyph;
@@ -26,7 +27,10 @@ use super::{
     layout::Level,
     tiles::{What, profile_icon, signal_icon, signal_step},
 };
-use crate::words;
+use crate::{
+    nearby::{Sides, State},
+    words,
+};
 
 /// How many networks there are before the user asks for all.
 const NETWORKS: usize = 8;
@@ -82,6 +86,10 @@ pub enum Does {
     Open(SharedString),
     /// Has an app without a window end, by the id of its sandbox.
     Quit { id: String, instances: Vec<String>, force: bool },
+    /// Shows the computer to the devices of one kind or hides it, and where neither can be opens the settings.
+    Nearby(Protocol),
+    /// Opens the settings for that.
+    Sharing,
 }
 
 impl Does {
@@ -200,6 +208,7 @@ pub struct From<'a> {
     pub inputs: &'a [Choice],
     pub apps: &'a [Playing],
     pub away: &'a [Away],
+    pub nearby: Option<&'a Sides>,
 }
 
 impl Menu {
@@ -215,6 +224,7 @@ impl Menu {
             Self::Of(What::Profile) => words::POWER_MODE,
             Self::Of(What::Awake) => words::KEEP_AWAKE,
             Self::Of(What::Keys) => words::KEYBOARD_LIGHT,
+            Self::Of(What::Nearby) => words::NEARBY_SHARING,
             Self::Of(_) => "",
             Self::Away => words::BACKGROUND_APPS,
         }
@@ -239,6 +249,7 @@ impl Menu {
             Self::Of(What::Profile) => profiles(from.known),
             Self::Of(What::Awake) => awake(from.is_awake),
             Self::Of(What::Keys) => from.known.keys.map(keys).unwrap_or_default(),
+            Self::Of(What::Nearby) => from.nearby.map(nearby).unwrap_or_default(),
             Self::Of(_) => Vec::new(),
             Self::Away => away(from.away),
         }
@@ -413,6 +424,27 @@ fn devices(all: &[Choice], way: Way) -> Vec<Line> {
     all.iter().map(row).collect()
 }
 
+/// A row for AirDrop and one for Quick Share, and what went wrong under it.
+fn nearby(all: &Sides) -> Vec<Line> {
+    let side = |side: &crate::nearby::Side| {
+        let mark = match side.state {
+            State::Visible(_) => Mark::Chosen,
+            State::Starting => Mark::Busy,
+            State::Off | State::Missing | State::Hidden => Mark::None,
+        };
+        let row = Row::new(Does::Nearby(side.protocol), None, side.protocol.name()).mark(mark);
+        let row = Row { detail: Some(side.state.says()), ..row };
+        let trouble = side.trouble.clone().map(|trouble| Line::Words(trouble.into()));
+        std::iter::once(Line::Row(row)).chain(trouble)
+    };
+    let mut lines: Vec<_> = all.0.iter().flat_map(side).collect();
+    if !lines.is_empty() {
+        lines.push(Line::Rule);
+    }
+    lines.push(Line::Row(Row::new(Does::Sharing, None, words::SHARING_SETTINGS)));
+    lines
+}
+
 fn away(all: &[Away]) -> Vec<Line> {
     let line = |away: &Away| {
         let opens = Row::new(Does::Open(away.app.id.clone()), None, away.app.name.clone());
@@ -491,7 +523,30 @@ mod tests {
             inputs: &[],
             apps: &[],
             away: &[],
+            nearby: None,
         }
+    }
+
+    #[test]
+    fn nearby_sharing_has_a_row_for_each_kind_of_device_and_what_went_wrong_under_it() {
+        let of = |all: &[(Protocol, State, Option<&str>)]| {
+            let side = |(protocol, state, trouble): &(_, _, Option<&str>)| crate::nearby::Side {
+                protocol: *protocol,
+                state: *state,
+                trouble: trouble.map(Into::into),
+            };
+            nearby(&Sides(all.iter().map(side).collect()))
+        };
+        let (apple, other) = (Protocol::AirDrop, Protocol::QuickShare);
+        let lines = of(&[(apple, State::Hidden, Some("The radio is in use.")), (other, State::Visible(8), None)]);
+        assert_eq!(labels(&lines), ["AirDrop", "\"The radio is in use.\"", "[Quick Share]", "-", "Sharing Settings"]);
+        let details = |lines: Vec<Line>| {
+            let rows = lines.into_iter().flat_map(Line::rows);
+            rows.filter_map(|row| row.detail).map(|detail| detail.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(details(lines), ["Hidden", "Visible, 8 min"]);
+        assert_eq!(details(of(&[(apple, State::Starting, None), (other, State::Off, None)])), ["Starting", "Off"]);
+        assert_eq!(labels(&of(&[])), ["Sharing Settings"]);
     }
 
     #[test]

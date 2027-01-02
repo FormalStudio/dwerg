@@ -158,8 +158,12 @@ impl Presses {
 /// What the user has done with a notification.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// A button of it, and what lets an app come to the front.
-    Pressed(String),
+    /// The button of this key.
+    Pressed {
+        key: String,
+        /// What lets an app come to the front.
+        token: String,
+    },
     /// It is gone.
     Closed,
 }
@@ -167,7 +171,7 @@ pub(crate) enum Outcome {
 impl From<Said> for Outcome {
     fn from(said: Said) -> Self {
         match said {
-            Said::Pressed { token, .. } => Self::Pressed(token),
+            Said::Pressed { key, token } => Self::Pressed { key, token },
             Said::Closed => Self::Closed,
         }
     }
@@ -473,6 +477,10 @@ mod tests {
     const CLOSED: &str = "NotificationClosed";
     const PRESSED: &str = "ActionInvoked";
 
+    fn pressed() -> Option<Outcome> {
+        Some(Outcome::Pressed { key: "show".into(), token: String::new() })
+    }
+
     fn ends(ids: std::ops::Range<u32>) -> impl Iterator<Item = Says> {
         ids.map(|id| (CLOSED, id))
     }
@@ -532,16 +540,15 @@ mod tests {
     #[test]
     fn an_offer_that_may_have_ended_before_it_has_its_number_is_shown_once_more() {
         assert_eq!(offered(7, &[(CLOSED, 7)], &[]), (None, 2));
-        assert_eq!(offered(7, &[(CLOSED, 7)], &[(PRESSED, 7)]).0, Some(Outcome::Pressed(String::new())));
+        assert_eq!(offered(7, &[(CLOSED, 7)], &[(PRESSED, 7)]).0, pressed());
         assert_eq!(offered(7, &[(CLOSED, 7)], &[(CLOSED, 7)]).0, Some(Outcome::Closed));
         // With more after it, it was the end of the one that it takes the place of.
         assert_eq!(offered(7, &[(CLOSED, 7), (CLOSED, 7)], &[]), (Some(Outcome::Closed), 1));
-        assert_eq!(offered(7, &[(CLOSED, 7), (PRESSED, 7)], &[]), (Some(Outcome::Pressed(String::new())), 1));
+        assert_eq!(offered(7, &[(CLOSED, 7), (PRESSED, 7)], &[]), (pressed(), 1));
     }
 
     #[test]
     fn what_is_said_of_others_takes_nothing_of_an_offer_away() {
-        let pressed = || Some(Outcome::Pressed(String::new()));
         let with = |first| [(first, 7)].into_iter().chain(ends(100..1100)).collect::<Vec<_>>();
         assert_eq!(offered(0, &with(CLOSED), &[]), (Some(Outcome::Closed), 1));
         assert_eq!(offered(0, &with(PRESSED), &[]), (pressed(), 1));
@@ -557,14 +564,13 @@ mod tests {
     #[test]
     fn what_is_said_first_of_an_offer_counts_however_much_is_said_of_others() {
         let many = || (100..200 + MAX_OTHERS).map(|id| (PRESSED, id));
-        let pressed = Some(Outcome::Pressed(String::new()));
         let early: Vec<_> = [(PRESSED, 7), (CLOSED, 7)].into_iter().chain(many()).collect();
-        assert_eq!(offered(0, &early, &[]), (pressed, 1));
+        assert_eq!(offered(0, &early, &[]), (pressed(), 1));
         let early: Vec<_> = [(CLOSED, 7), (PRESSED, 7)].into_iter().chain(many()).collect();
         assert_eq!(offered(0, &early, &[]), (Some(Outcome::Closed), 1));
         // The number that it is to have keeps its place.
         let early: Vec<_> = many().chain([(CLOSED, 7), (PRESSED, 7)]).collect();
-        assert_eq!(offered(7, &early, &[]), (Some(Outcome::Pressed(String::new())), 1));
+        assert_eq!(offered(7, &early, &[]), (pressed(), 1));
     }
 
     #[test]

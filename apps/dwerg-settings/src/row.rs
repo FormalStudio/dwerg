@@ -84,8 +84,11 @@ pub fn row(said: Said, record: &'static Record, key: &str, model: &Entity<Model>
     if has_page(record) && !said.is_chosen {
         let open = Choose(key.to_owned().into());
         let press = open.clone();
-        let value =
-            if keyboard::has_page(record) { keyboard::said(key, state) } else { control::said(record, now.value) };
+        let value = if keyboard::has_page(record) {
+            keyboard::said(key, state)
+        } else {
+            control::said_here(record, now.value, state)
+        };
         let button = icon_button(key.to_owned(), Icon::ChevronRight)
             .tooltip(format!("{name}, {value}"))
             .focusable()
@@ -198,7 +201,7 @@ struct Source {
 
 impl Source {
     fn of(record: &Record, key: &str, model: &Model, is_locked: bool) -> Option<Self> {
-        let default = || format!("Default · {}", control::said(record, model.default_value(record)));
+        let default = || format!("Default · {}", control::said_here(record, model.default_value(record), model));
         let (from, spoken) = match model.origin(key) {
             Origin::Default => return None,
             Origin::Managed(name) => (format!("Set by {name}"), format!("set by {name}")),
@@ -207,10 +210,10 @@ impl Source {
         };
         let (back, undo) = match (model.origin(key), model.beneath(record, key)) {
             (Origin::User, (Origin::Managed(name), value)) => {
-                (format!("{name} · {}", control::said(record, value)), Some("Remove My Override"))
+                (format!("{name} · {}", control::said_here(record, value, model)), Some("Remove My Override"))
             }
             (Origin::User, (Origin::Plugin(name), value)) => {
-                (format!("{name} · {}", control::said(record, value)), Some("Remove My Override"))
+                (format!("{name} · {}", control::said_here(record, value, model)), Some("Remove My Override"))
             }
             (Origin::User, _) => (default(), Some("Use Default")),
             _ => (default(), None),

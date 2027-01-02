@@ -16,7 +16,7 @@ use std::{
 
 use async_io::block_on;
 use dwerg_comp::control;
-use dwerg_test::{Desk, Image, golden, program};
+use dwerg_test::{Desk, Image, golden, patience, program};
 use zbus::{
     Connection, connection, fdo, interface,
     zvariant::{OwnedValue, Value},
@@ -29,6 +29,7 @@ use crate::{
     quick::{
         fake::{Asks, Fake},
         laptop,
+        polydrop::PolyDrop,
     },
     stage::{DOWN, ENTER},
 };
@@ -969,6 +970,31 @@ fn the_pages_of_the_system_have_what_is_theirs() {
             more = format!("-{name}");
         }
         wrong.extend(golden::check("3G", &format!("settings-{page}{more}-{style}"), &app.picture()).err());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The app is asked for the group before PolyDrop runs.
+#[test]
+fn nearby_sharing_is_come_to_once_polydrop_runs() {
+    let mut wrong = Vec::new();
+    for (desktop, style, more) in [(DESKTOP, "light", ""), ("480x760", "dark", "-narrow")] {
+        let app = Settings::open_at(desktop, "nearby-sharing", style, "");
+        app.picture();
+        let polydrop = block_on(async { PolyDrop::new(app.bus.connect().await).await });
+        block_on(polydrop.is(|mock| mock.is_on = [false, true]));
+        let before = app.desk.capture(1);
+        block_on(polydrop.runs());
+        app.desk.until("the group is there", |_| app.desk.capture(1) != before);
+        // The mark on the group goes by the real clock.
+        let begin = Instant::now();
+        wrong.extend(loop {
+            let picture = if desktop == DESKTOP { app.without_its_scroll_bar() } else { app.picture() };
+            let looks = golden::check("3G", &format!("settings-nearby{more}-{style}"), &picture);
+            if looks.is_ok() || begin.elapsed() > patience() {
+                break looks.err();
+            }
+        });
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

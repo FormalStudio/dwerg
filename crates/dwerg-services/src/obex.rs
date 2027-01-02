@@ -43,8 +43,8 @@ const PATH: &str = "/org/dwerg/obex";
 const OFTEN: Duration = Duration::from_secs(1);
 
 const ICON: &str = "bluetooth-active-symbolic";
-const STOP: [&str; 2] = ["cancel", "Cancel"];
-const SHOW: [&str; 2] = ["show", "Show in Folder"];
+pub(crate) const STOP: [&str; 2] = ["cancel", "Cancel"];
+pub(crate) const SHOW: [&str; 2] = ["show", "Show in Folder"];
 
 /// Which way a file goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,24 +317,25 @@ impl Signals {
 }
 
 /// Those of a notification. They live for ever, or the compiler could not send what shows them to another thread.
-type Buttons = &'static [[&'static str; 2]];
+pub(crate) type Buttons = &'static [[&'static str; 2]];
 
-/// The notification of what goes on.
-struct Notice {
+/// The notification of files on their way.
+pub(crate) struct Notice {
     user: Connection,
-    id: Shown,
+    icon: &'static str,
+    pub id: Shown,
     title: String,
     /// When it was shown last, and with how much.
     last: Option<(Instant, u8)>,
 }
 
 impl Notice {
-    fn new(user: &Connection, title: String) -> Self {
-        Self { user: user.clone(), id: Shown::default(), title, last: None }
+    pub fn new(user: &Connection, icon: &'static str, title: String) -> Self {
+        Self { user: user.clone(), icon, id: Shown::default(), title, last: None }
     }
 
     /// Says how much of it is done, though not each time that it is told.
-    async fn runs(&mut self, body: &str, done: u64, all: Option<u64>) {
+    pub async fn runs(&mut self, body: &str, done: u64, all: Option<u64>) {
         let percent = all.filter(|all| *all > 0).map_or(0, |all| (done.min(all) as u128 * 100 / all as u128) as u8);
         // The shell takes a whole one for the end.
         let percent = percent.min(99);
@@ -347,11 +348,12 @@ impl Notice {
 
     async fn shows(&mut self, body: &str, buttons: Buttons, progress: Option<u8>) {
         let (replaces, title) = (Some(&self.id), &*self.title);
-        let what = Notification { replaces, icon: ICON, title, body, buttons, progress, ..Notification::default() };
+        let what =
+            Notification { replaces, icon: self.icon, title, body, buttons, progress, ..Notification::default() };
         self.id = notify::show(&self.user, what).await;
     }
 
-    async fn ends(&mut self, title: String, body: &str, buttons: Buttons) {
+    pub async fn ends(&mut self, title: String, body: &str, buttons: Buttons) {
         self.title = title;
         self.shows(body, buttons, None).await;
     }
@@ -451,11 +453,11 @@ impl Drop for Sends {
     }
 }
 
-fn many(count: usize) -> String {
+pub(crate) fn many(count: usize) -> String {
     if count == 1 { "1 file".into() } else { format!("{count} files") }
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
@@ -483,7 +485,7 @@ pub async fn send(
         }
     };
     let mut presses = Presses::new(user).await.map_err(failed)?;
-    let mut notice = Notice::new(user, format!("Sending to {}", to.name));
+    let mut notice = Notice::new(user, ICON, format!("Sending to {}", to.name));
     let all: u64 = sizes.iter().sum();
     notice.runs("Connecting", 0, None).await;
     let mut sends = Sends { user: user.clone(), begins: None, session: None, notice: notice.id.clone() };
@@ -688,7 +690,7 @@ impl Agent {
         }
         let mut asked = self.asker.ask(Question {
             kind: Kind::Receive,
-            about: Some(About::File { device: device.to_owned(), file: file.to_owned(), size }),
+            about: Some(About::File { device: device.to_owned(), file: file.to_owned(), size, more: 0, code: None }),
             title: format!("Take a File from \u{201c}{device}\u{201d}?"),
             message: size.map_or_else(|| file.to_owned(), |size| format!("{file}, {}", bytes(size))),
             checks: vec![Check { label: "Take all that it sends now".into(), on: false }],
@@ -784,7 +786,7 @@ impl Taking {
     }
 
     async fn run(mut self) {
-        let mut notice = Notice::new(&self.user, format!("Receiving from {}", self.device));
+        let mut notice = Notice::new(&self.user, ICON, format!("Receiving from {}", self.device));
         match self.comes(&mut notice).await {
             Ok(path) => {
                 self.says(Progress::Done(path.clone()));
@@ -842,18 +844,22 @@ impl Taking {
             ..Notification::default()
         };
         let Some(offer) = Offer::new(&self.user, what).await else { return };
-        let Some(Outcome::Pressed(token)) = offer.outcome().await else { return };
-        if let Err(error) = show(&self.user, path, &token).await {
+        let Some(Outcome::Pressed { token, .. }) = offer.outcome().await else { return };
+        if let Err(error) = show(&self.user, &[path], &token).await {
             tracing::warn!("a file that was received is not shown: {}", name_of(&error));
         }
     }
 }
 
-/// Has the user's file manager show a file in its folder.
-async fn show(user: &Connection, file: &Path, token: &str) -> zbus::Result<()> {
-    let Ok(uri) = url::Url::from_file_path(file) else { return Ok(()) };
+/// Has the user's file manager show files in their folder.
+pub(crate) async fn show(user: &Connection, files: &[impl AsRef<Path>], token: &str) -> zbus::Result<()> {
+    let uris: Vec<_> = files.iter().filter_map(|file| url::Url::from_file_path(file).ok()).collect();
+    let uris: Vec<_> = uris.iter().map(url::Url::as_str).collect();
+    if uris.is_empty() {
+        return Ok(());
+    }
     let (name, path) = ("org.freedesktop.FileManager1", "/org/freedesktop/FileManager1");
-    user.call_method(Some(name), path, Some(name), "ShowItems", &(vec![uri.as_str()], token)).await.map(drop)
+    user.call_method(Some(name), path, Some(name), "ShowItems", &(uris, token)).await.map(drop)
 }
 
 /// Asks the user about each file that a device sends, and puts what they take into the folder, which is [`downloads`]. It
@@ -1007,7 +1013,7 @@ mod tests {
                         }
                     }
                 };
-                let mut notice = Notice::new(&user, "Receiving from Phone".into());
+                let mut notice = Notice::new(&user, ICON, "Receiving from Phone".into());
                 let mut comes = Box::pin(taking.comes(&mut notice));
                 let begun = async {
                     leaves.await;
