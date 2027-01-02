@@ -95,14 +95,18 @@ pub enum About {
         /// What it wants, for the user.
         service: &'static str,
     },
-    /// A device sends a file.
+    /// A device sends one or more files.
     File {
         /// Its name.
         device: String,
         /// The name of the file, made safe.
         file: String,
-        /// How many bytes it says to have.
+        /// How many bytes it says to have, with those that come with it.
         size: Option<u64>,
+        /// How many more come with it.
+        more: usize,
+        /// What both devices show, for the user to see that they are the two that are meant.
+        code: Option<String>,
     },
 }
 

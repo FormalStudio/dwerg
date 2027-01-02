@@ -3,7 +3,7 @@
 #![allow(dead_code, reason = "each test needs a part of it")]
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, os::fd::AsRawFd, time::Duration};
 
 use async_channel::{Receiver, Sender};
 use async_io::Timer;
@@ -11,7 +11,7 @@ use futures_lite::future::or;
 use zbus::{
     Connection, interface,
     object_server::SignalEmitter,
-    zvariant::{OwnedObjectPath, OwnedValue},
+    zvariant::{OwnedFd, OwnedObjectPath, OwnedValue},
 };
 
 type Hints = HashMap<String, OwnedValue>;
@@ -82,6 +82,15 @@ impl Portal {
     fn open_uri(&self, _parent: &str, uri: &str, options: Hints) -> OwnedObjectPath {
         let token = options.get("activation_token").map(|token| String::try_from(token.try_clone().unwrap()).unwrap());
         self.0.try_send(format!("open {uri} {}", token.unwrap_or_default()).trim_end().to_owned()).unwrap();
+        OwnedObjectPath::try_from("/request").unwrap()
+    }
+
+    fn open_file(&self, _parent: &str, file: OwnedFd, options: Hints) -> OwnedObjectPath {
+        let token = options.get("activation_token").map(|token| String::try_from(token.try_clone().unwrap()).unwrap());
+        let file = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
+        self.0
+            .try_send(format!("open {} {}", file.display(), token.unwrap_or_default()).trim_end().to_owned())
+            .unwrap();
         OwnedObjectPath::try_from("/request").unwrap()
     }
 }

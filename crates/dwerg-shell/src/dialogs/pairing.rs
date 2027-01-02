@@ -48,30 +48,34 @@ pub fn code(question: &Question) -> Option<(&str, usize)> {
     match &question.about {
         Some(About::Pairing { wants: Wants::Confirm(code), .. }) => Some((code, 0)),
         Some(About::Pairing { wants: Wants::Type { code, typed }, .. }) => Some((code, *typed)),
+        Some(About::File { code: Some(code), .. }) => Some((code, 0)),
         _ => None,
     }
 }
 
-pub fn spoken(code: &str) -> String {
-    let digits = dialog::clean(code, 16).chars().map(|digit| digit.to_string()).collect::<Vec<_>>();
-    format!("Pairing code {}", digits.join(" "))
+pub fn spoken(question: &Question) -> Option<String> {
+    let digits = dialog::clean(code(question)?.0, 16).chars().map(|digit| digit.to_string()).collect::<Vec<_>>();
+    let what = if matches!(question.about, Some(About::File { .. })) { "Code" } else { "Pairing code" };
+    Some(format!("{what} {}", digits.join(" ")))
 }
 
-pub fn digits((code, typed): (&str, usize), style: &Style) -> Stateful<Div> {
+pub fn digits(question: &Question, style: &Style) -> Option<Stateful<Div>> {
+    let (code, typed) = code(question)?;
     let text = dialog::clean(code, 16);
     let width = if text.chars().count() > 8 { px(21.) } else { px(33.) };
     let cells = text.chars().enumerate().map(|(at, c)| {
         let opacity = if at < typed { 0.45 } else { 1. };
         style.text(div(), Type::Heading).w(width).text_center().opacity(opacity).child(c.to_string())
     });
-    div()
+    let digits = div()
         .id("code")
         .role(Role::Label)
-        .aria_value(spoken(code))
+        .aria_value(spoken(question)?)
         .flex()
         .flex_none()
         .justify_center()
         .items_center()
         .h(style.em(40.))
-        .children(cells)
+        .children(cells);
+    Some(digits)
 }

@@ -199,11 +199,11 @@ pub struct Asks {
 }
 
 /// Makes the dialog, closed, and has everything but polkit ask through it for as long as the shell is there. The shell has
-/// to have started, since that sets the [`Look`].
-pub fn start(desktop: Entity<Desktop>, machine: Entity<Machine>, apps: Entity<Apps>, cx: &mut App) -> Entity<Asks> {
-    let (asks, asker) = listen(desktop, machine, apps, cx);
-    cx.background_spawn(agents::serve(asker)).detach();
-    asks
+/// to have started, since that sets the [`Look`]. What is returned is for callers in this process.
+pub fn start(desktop: Entity<Desktop>, machine: Entity<Machine>, apps: Entity<Apps>, cx: &mut App) -> Asker {
+    let (_, asker) = listen(desktop, machine, apps, cx);
+    cx.background_spawn(agents::serve(asker.clone())).detach();
+    asker
 }
 
 /// Opens the same queue for callers in this process.
@@ -856,9 +856,7 @@ impl Render for Asks {
         if !question.message.is_empty() {
             description.push(dialog::clean(&question.message, LONGEST));
         }
-        if let Some((code, _)) = pairing::code(question) {
-            description.push(pairing::spoken(code));
-        }
+        description.extend(pairing::spoken(question));
         card.aria_label(text(&question.title))
             .aria_description(description.join(" "))
             .on_key_down(cx.listener(|asks, event, window, cx| asks.key(event, window, cx)))
@@ -868,7 +866,7 @@ impl Render for Asks {
             .children(app)
             .children(has_about.then_some(about))
             .children(question.note.as_ref().map(|note| line(text(note)).id("note").role(Name::Status)))
-            .children(pairing::code(question).map(|code| pairing::digits(code, &style)))
+            .children(pairing::digits(question, &style))
             .children(list(fields.collect()))
             .children(strength)
             .children(list(checks.collect()))

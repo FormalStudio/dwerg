@@ -14,9 +14,13 @@ use fake::{Fake, Joins, NO_ADDRESS, NO_SECRETS};
 #[path = "../../crates/dwerg-services/tests/monitor/mod.rs"]
 pub mod monitor;
 
+#[path = "../../crates/dwerg-services/tests/polydrop/mod.rs"]
+pub mod polydrop;
+
 mod away;
 mod capture;
 mod headphones;
+mod nearby;
 mod night;
 mod users;
 
@@ -58,7 +62,7 @@ pub fn laptop() -> Fake {
 
 /// The usual ones without the night light.
 const TILES_HERE: &str = "['wired', 'wi-fi', 'vpn', 'bluetooth', 'power-mode', 'dark-style', 'do-not-disturb', \
-                          'keep-awake', 'keyboard-light', 'airplane-mode', 'window-layout']";
+                          'keep-awake', 'keyboard-light', 'airplane-mode', 'window-layout', 'nearby']";
 
 /// The first row of tiles under the buttons and the two sliders.
 const TILES: f64 = 149.;

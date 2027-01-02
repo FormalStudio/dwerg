@@ -51,6 +51,7 @@ use crate::{
     look::Look,
     machine::Machine,
     model::{Desktop, LockKeys, Overview, Seen},
+    nearby::Nearby,
     notifications::{LIST, Notifications},
     now_playing::{self, Ground, NowPlaying, Seat},
     osd,
@@ -118,6 +119,8 @@ pub struct Shown {
     pub drives: Entity<Drives>,
     /// The apps without a window.
     pub background: Entity<Background>,
+    /// AirDrop and Quick Share.
+    pub nearby: Entity<Nearby>,
 }
 
 #[derive(PartialEq)]

@@ -13,6 +13,7 @@ use dwerg_ui::gpui::{App, SharedString};
 use super::layout::Level;
 use crate::{
     apps::{Apps, Found, one_line},
+    nearby::Sides,
     panel::Shown,
 };
 
@@ -51,6 +52,8 @@ pub(super) struct Facts {
     pub is_quiet: bool,
     /// The installed apps that run without a window, by their names.
     pub away: Vec<Away>,
+    /// How the computer is shown to the devices near it, where that can be.
+    pub nearby: Option<Sides>,
 }
 
 impl Facts {
@@ -86,6 +89,7 @@ impl Facts {
             awake_until: shown.awake_until(cx),
             is_quiet: shown.notices.read(cx).is_quiet(),
             away,
+            nearby: shown.nearby.read(cx).sides(),
         }
     }
 
